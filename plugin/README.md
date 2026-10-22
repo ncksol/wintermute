@@ -1,4 +1,57 @@
-# Swarm dashboard
+# Wintermute
+
+Wintermute is one Copilot plugin with two parts that are released and updated together:
+
+- the orchestrator agents for the GitHub Copilot app, which plan work and hand it to child sessions and sub-agents;
+- the swarm dashboard, which shows what those sessions and sub-agents are doing.
+
+Each release is listed in the [CHANGELOG](CHANGELOG.md).
+
+## Install
+
+```bash
+copilot plugin marketplace add ncksol/ai_tools
+copilot plugin install wintermute@ai-tools
+```
+
+Then start new sessions, or restart the Copilot app, to get the agents; a session that was already running keeps the agents it started with. Reloading extensions in a session, or restarting the app, loads the dashboard canvas. The plugin has no npm dependencies, and the canvas runs on the Node.js that ships with Copilot. The browser launcher and the commands below need Node.js 18 or later.
+
+## Update
+
+```bash
+copilot plugin update wintermute@ai-tools
+```
+
+Then start new sessions, or restart the app, to get the updated agents: a running session keeps the agents it started with. Reloading extensions in a session, or restarting the app, refreshes the dashboard canvas. A dashboard server that already runs on the port keeps serving the old version until no session hosts it any more (see [Troubleshooting](#troubleshooting)). Agent changes in this repository reach you only through a plugin update, not through `git pull`.
+
+## Moving from swarm-dashboard
+
+Before 0.2.0 the dashboard was the `swarm-dashboard` plugin and the agents were loose files that you linked or copied into `~/.copilot/agents/`. To move to `wintermute`:
+
+1. Remove the six agents from `~/.copilot/agents/`. The plugin's agents answer only to their `wintermute:` IDs. Old copies there stay separate agents under the bare names, with the same names in the agent picker, and run the old prompts, which start bare-named workers. Once your clone pulls this release, the symlinks also point at files that no longer exist.
+2. Run `copilot plugin uninstall swarm-dashboard@ai-tools`. Two installed plugins that both register the `swarm-dashboard` canvas would clash.
+3. Run `copilot plugin install wintermute@ai-tools`.
+4. Restart the app, or reload extensions in every open session. Any session that still runs the old extension can keep hosting the 0.1.x dashboard server on port 7927, with no out-of-date notice. A session keeps the agents it started with until the app restarts, so if you only reload extensions, start a new session for orchestrator work.
+5. With a dashboard canvas open, check that `curl -s http://127.0.0.1:7927/api/health` reports `"version":"0.2.0"`. An older version means a session still hosts the old server: restart the app.
+
+The [CHANGELOG](CHANGELOG.md) entry for 0.2.0 has the commands. The canvas id (`swarm-dashboard`), the port and the run history in `~/.copilot/swarm-dashboard/` stay the same, so past runs stay in History, including runs of the agents under their old plain names.
+
+## The agents
+
+The agents are in `com.github.copilot/agents/`. Copilot names a plugin agent `<plugin>:<file name>`, so their IDs are `wintermute:<name>`. The agent picker and the composer's **+** menu show the plain name.
+
+| Agent | ID | What it does |
+| --- | --- | --- |
+| `orchestrator` | `wintermute:orchestrator` | Plans, delegates and tracks multi-PR work, with no shell, file-editing, search, web or MCP tools. Hands owned work to child sessions and one-off jobs to `orchestrator-worker` sub-agents. |
+| `session-orchestrator` | `wintermute:session-orchestrator` | Like `orchestrator`, but delegates only to child sessions, which run as `session-worker`. |
+| `hands-on-orchestrator` | `wintermute:hands-on-orchestrator` | Like `orchestrator`, but may do a quick job itself, and commits small edits on its own session branch. |
+| `hands-on-session-orchestrator` | `wintermute:hands-on-session-orchestrator` | The same change made to `session-orchestrator`. |
+| `orchestrator-worker` | `wintermute:orchestrator-worker` | Does one-off jobs for `orchestrator` and `hands-on-orchestrator`, which start it through `task`. Hidden from the picker. |
+| `session-worker` | `wintermute:session-worker` | The agent every child session of `session-orchestrator` and `hands-on-session-orchestrator` runs as. Hidden from the picker. |
+
+Run an orchestrator as the session's agent in the GitHub Copilot app: pick it before your first message, from the composer's **+** menu or with `/agent`. Where a tool or CLI flag takes an agent ID, use the `wintermute:` ID. A bare name never resolves to a plugin agent, so the orchestrators start their workers by these IDs, and the workers must come from this plugin too.
+
+## The swarm dashboard
 
 A watch-only dashboard for agentic swarms in the GitHub Copilot app. A swarm is a session that has started child sessions, such as an orchestrator that hands each unit of work to its own session. Before its first child session, an `orchestrator`, `session-orchestrator`, `hands-on-orchestrator` or `hands-on-session-orchestrator` session is a swarm once it has started a `task` sub-agent, or while it waits on a tagged question, such as its plan question, so that the question shows under "Needs you". Sub-agents alone don't make other sessions swarms. The dashboard shows what every session and sub-agent is doing, how far it has got, what it costs and what needs you, so you can follow the work at a glance instead of reading transcripts.
 
@@ -15,15 +68,6 @@ It opens as a canvas in the app's side panel, or in any browser through a small 
 - Detail panel: one unit's current activity, why it counts as stuck or waiting, its latest report, sub-agents, PR and monitor (for a sub-agent: its type, mode and effort), and recent activity.
 - History: finished runs with their duration, cost and outcomes, and a summary of each run.
 
-## Install
-
-```bash
-copilot plugin marketplace add ncksol/ai_tools
-copilot plugin install swarm-dashboard@ai-tools
-```
-
-Then restart your Copilot sessions, or ask Copilot to reload extensions, so the canvas loads. The plugin has no npm dependencies, and the canvas runs on the Node.js that ships with Copilot. The browser launcher and the commands below need Node.js 18 or later.
-
 ## Open the dashboard
 
 In the Copilot app, ask the agent to open the Swarm dashboard canvas. An orchestrator can open it itself with `open_canvas` and the canvas id `swarm-dashboard`, for example when it starts its first child session. The canvas shows the swarm of the session it was opened in. If that session is in no swarm, the canvas says so, offers the live swarms in its swarm picker, and shows the session's swarm as soon as the session joins one. To show a particular swarm, pass its root session id as input: `{ "swarm": "<root session id>" }`.
@@ -31,7 +75,7 @@ In the Copilot app, ask the agent to open the Swarm dashboard canvas. An orchest
 In a browser, run the launcher from the plugin folder and open the address it prints:
 
 ```bash
-cd ~/.copilot/installed-plugins/ai-tools/swarm-dashboard   # or ghcp/plugins/swarm-dashboard in a clone
+cd ~/.copilot/installed-plugins/ai-tools/wintermute   # or ghcp/plugins/wintermute in a clone
 npm start
 ```
 
@@ -80,7 +124,10 @@ Run these from the plugin folder.
 | `npm start` | Serve the dashboard for browsers (`--port`, `--demo`, `--still`) |
 | `npm run snapshot -- --list` | Print the swarms as JSON; `--swarm <id>`, `--history` and `--run <id>` print the rest |
 | `npm test` | Run the unit tests |
-| `npm run validate` | Check the plugin's manifests, files and marketplace entry |
+| `npm run validate` | Check the plugin's manifests, files and marketplace entry, the six agents and their worker IDs, and that the CHANGELOG has an entry for the current version |
+| `npm run release:bump -- <version\|patch\|minor\|major>` | Advance the single package version and prepare its changelog section |
+| `npm run release:publish -- --dry-run` | Check release readiness and preview the tag and notes without publishing |
+| `npm run release:publish` | Tag the current main commit, push only that tag and create its GitHub Release |
 | `npm run check:layout` | Check every view, in the light and the dark theme, for overlap, clipped text, type, spacing and contrast at every width, and that live updates leave the page steady, that History refreshes in place when a run finishes or the page reconnects, and that the theme button switches and remembers the theme, in a local headless Chrome, Chromium or Edge (set `CHROME_PATH` to choose one); `-- --live <url>` checks a running dashboard, and `-- --engine webkit` runs the same checks in WebKit (see below) |
 | `node scripts/check-cockpit.mjs` | Run only the cockpit's checks: the scene, the panels' arrangement, type, spacing and contrast, motion, the links between the windows and the regular view's speed, in a local headless Chrome, Chromium or Edge (set `CHROME_PATH` to choose one) (`--engine webkit`, `--only <check>`, `--screenshots <dir>`); `npm run check:layout` runs them too |
 | `node scripts/cockpit-gpu.mjs` | Measure the cockpit's GPU time per frame on this machine for High and Balanced (`--engine webkit`) |
@@ -97,12 +144,43 @@ PLAYWRIGHT_CORE=<folder>/node_modules/playwright-core npm run check:layout -- --
 
 Without Playwright or its WebKit build the check says so and skips. `npm test` and `npm run validate` never need it.
 
+## Releases
+
+Agents and dashboard ship as one version. Any change to either requires a version bump in `plugin.json`, `package.json` and the `wintermute` entry in the root marketplace, with notes in [CHANGELOG.md](CHANGELOG.md). The commands require Node.js 18 or later and no npm dependencies. Publishing also requires Git, authenticated `gh`, and permission to push tags and create releases.
+
+Before merging a change, run from `ghcp/plugins/wintermute`:
+
+```bash
+npm run release:bump -- patch
+# Replace the new CHANGELOG.md TODO with release notes.
+npm test && npm run validate
+```
+
+Use `minor` for features and, while the package is 0.x, incompatible changes to agent IDs, invocation behaviour, the canvas ID or report/dashboard contracts. Use `patch` for compatible fixes; `major` advances to the next major version. You can also give an explicit stable SemVer such as `0.3.0`. Leading zeroes, `v` prefixes, prerelease/build suffixes and versions that do not increase are rejected. The bump command preserves an existing changelog section for the chosen version, and does not commit, tag or publish. Review and commit the three version changes and the completed notes with the implementation. Run `npm run check:layout` too when dashboard UI files change.
+
+After merging, publish from a clean, up-to-date `main` checkout, not a feature branch or an installed plugin copy. Start at the repository root:
+
+```bash
+git switch main
+git fetch origin
+git merge --ff-only origin/main
+cd ghcp/plugins/wintermute
+npm run release:publish -- --dry-run
+npm run release:publish
+```
+
+The publisher runs the plugin validator, requires finished notes for the current version, and requires HEAD to match both local `origin/main` and the live remote main ref. It refuses dirty trees (including untracked files) and tags that already exist locally or on origin. Before changing any refs, it checks `gh` authentication for origin's host and confirms that `gh` can resolve origin's repository. Origin must be an HTTPS or SSH GitHub URL with an owner/name path and no custom port. The dry run performs the same read-only checks, including network queries to origin and GitHub, and prints the planned tag and notes; it creates no refs, pushes nothing and creates no release.
+
+A publish creates the annotated tag `wintermute-vX.Y.Z` on HEAD, pushes only that tag, and creates a GitHub Release using only that version's changelog section. The release explicitly targets origin's host and repository, regardless of `GH_REPO`, `GH_HOST` or `gh`'s default repository. The root marketplace continues to track main through its relative source path: tags and GitHub Releases are release records, not a separate installation channel or a gate on plugin updates. Updating the plugin does not replace already-running sessions or an old dashboard server; follow the update/restart guidance above.
+
+Publishing is not atomic across Git and GitHub. If a push or GitHub Release creation fails, the command reports the failure and retains the annotated tag; rerunning refuses that existing tag. Inspect the local tag, origin tag and GitHub Release first. After resolving the cause, push only the retained tag if it never reached origin, or create the missing release with `gh release create wintermute-vX.Y.Z --repo <host>/<owner>/<repo> --verify-tag --title "Wintermute vX.Y.Z" --notes-file <file-containing-that-changelog-section>`, using origin's host and repository for `--repo`. Never move or overwrite an already-published tag.
+
 ## Troubleshooting
 
 - "Port 7927 is used by another program" or "… is in use and not answering": see [The port](#the-port).
 - "Port 7927 serves the dashboard with sample data": a launcher started with `--demo` holds the port. Stop it with Ctrl+C in its terminal, or start it with `--port <n>`.
 - "Disconnected · retrying" in a browser: no dashboard server is running. Start the launcher or open the canvas. In the canvas the page recovers by itself within a few seconds; if it does not, close and reopen the canvas.
-- Old behaviour after an update: restart the app, or reload extensions in every session, so that no session still serves the previous version. An open dashboard page reloads itself once when it reconnects to a server with new dashboard files, and keeps its tab, swarm and open panel. A canvas that finds an older dashboard on the port says so in the extension log.
+- Old behaviour after an update: restart the app, or reload extensions in every session, so that no session still serves the previous version; a dashboard started separately in a browser has to be restarted by whoever started it. An open dashboard or cockpit page reloads itself once when it reconnects to a server with new dashboard files, and keeps its tab, swarm and open panel. A canvas that finds an older dashboard on the port says so in the extension log and, from 0.2.0 on, shows an out-of-date notice in the regular view and the cockpit (an older running dashboard from before 0.2.0 is replaced by the migration's app restart or extension reload in every open session; see [Moving from swarm-dashboard](#moving-from-swarm-dashboard)).
 - Pages that never load: browsers allow about six open connections per site, and each open dashboard page holds one. With more than about six dashboard tabs or canvases open at once, the extra pages wait; close the ones you do not need. The server itself serves at most 32 live pages at once. It disconnects a page that stops taking updates for 30 seconds, and that page reconnects by itself.
 - "1 data warning" at the top right: some Copilot data could not be read, for example after a Copilot update changed a file format. Hover over it for details. The rest of the dashboard still works.
 
@@ -113,6 +191,7 @@ Without Playwright or its WebKit build the check says so and skips. `npm test` a
 | `engine/` | Reads Copilot's local data into swarm snapshots and run summaries |
 | `server/` | The local server, live updates, the shared port and the canvas host |
 | `ui/` | The dashboard page: plain ES modules and CSS, no build step |
+| `com.github.copilot/agents/` | The six orchestrator agents |
 | `com.github.copilot/extensions/swarm-dashboard/` | The canvas extension |
 | `scripts/` | The launcher, the snapshot command, the layout check and the validator |
 | `tests/` | Unit tests and synthetic fixtures |

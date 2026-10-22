@@ -1,6 +1,6 @@
 {
-  "name": "swarm-dashboard",
-  "version": "0.1.7",
+  "name": "wintermute",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -9,6 +9,8 @@
   "scripts": {
     "test": "node --test tests/*.test.mjs",
     "validate": "node scripts/validate-plugin.mjs",
+    "release:bump": "node scripts/release-bump.mjs",
+    "release:publish": "node scripts/release-publish.mjs",
     "start": "node scripts/swarm-dashboard.mjs",
     "check:layout": "node scripts/check-layout.mjs",
     "snapshot": "node scripts/swarm-snapshot.mjs"
