@@ -73,11 +73,10 @@ by its id, unless you name another image as its fifth argument.
 The host Node version is pinned the same way (`22.23.5`, the 1.6.0 baseline's).
 Trial identity records it, so changing it also needs a new baseline.
 
-The pin is the image of the Wintermute 1.6.0 baseline: config
-`sha256:e2c5e190e77b…`, image index `ba9994f2fbd7…`, arm64 manifest
-`1d4575d93506…`. The pin also records the path, size and SHA-256 of a
-`docker save` backup of the image. A restored image's id is its manifest, not
-the index; the pin accepts both, and trial identity doesn't change.
+The active pin is the public GHCR image: config `sha256:e2a6a908ea2d…`,
+linux/arm64 manifest `sha256:ed5cdcdb69ac…`. It has no baseline or local
+`docker save` backup. The Wintermute 1.6.0 baseline used a different config,
+so trials on this pin need a new baseline for comparisons.
 
 To change the image, deliberately: build `eval-container/` with `--pull` and
 `--provenance=false`, then run `node scripts/image.mjs pin <image ref>`. It tags
@@ -94,7 +93,7 @@ baseline on the new pin before you compare a candidate with it.
 `eval-run` gets the image from GHCR instead. A pin with a `registry` field
 (`repository` `ghcr.io/ncksol/wintermute-eval-base` and the image's `digest`)
 lets `node scripts/image.mjs pull` pull that digest anonymously, with an empty
-Docker config, tag it as the pin's tag and run the same config check; the
+Docker config, and run the same config check before tagging it; the
 digest must resolve to the pinned config through the pin's own bytes. A pin
 without `registry`, such as the 1.6.0 pin, ends every `eval-run` job
 `image_unavailable`. To publish an image, dispatch `eval-image`
@@ -336,7 +335,8 @@ its head after reading its diff, and pin `main` again after it merges.
   the gate's canonical list (its `tasks` output), not the raw input.
   `baseline` needs `mode=trials`, no `pr`, and both commits on `main`. A
   rejection comment, and the report of a run without `pr`, go to the
-  `trackingIssue` in `eval-run.json` at the pinned commit. While it is `null`,
+  `trackingIssue` in `eval-run.json` at the pinned commit (currently
+  [#170](https://github.com/ncksol/ai_tools/issues/170)). If it is `null`,
   those runs post no comment.
 - **run**: one matrix job per task and trial (`<task>_<trial>`), or one `check`
   job. It runs only when the gate accepts the inputs. It has `contents: read`
