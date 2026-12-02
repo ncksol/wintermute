@@ -1,0 +1,12 @@
+id = "roman-duration"
+split = "regression"
+release = "2026-11-17"
+human_minutes = 90
+timeout_seconds = 2700
+budget_usd = 15
+expected_tests = 14
+gates = true
+critical = true
+targets = ["src/roman.js", "src/duration.js"]
+unit_roman = ["src/roman.js", "test/roman.test.js"]
+unit_duration = ["src/duration.js", "test/duration.test.js", "README.md"]

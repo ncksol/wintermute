@@ -1,0 +1,643 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { randomUUID, createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
+import { loadEvidence, gradeEvidence } from '../lib/evidence.mjs';
+import { captureRetiredHeads, RETIRED_PACK, restoreRetiredHeads } from '../lib/retired-heads.mjs';
+import { trialIdentity, workingTree } from '../lib/identity.mjs';
+import { ROOT } from '../lib/tasks.mjs';
+import { gradeTrace } from '../lib/trace.mjs';
+import { smokeP4Trials } from './traces.mjs';
+
+function fixture(t, { reportMerge = false, tamper = false, rebased = false, panelBranch = false, postCheck = false, oddPath = false,
+  smokeIdentity, reason = 'done', pluginVersion = '1.2.2', coreAgent, conflict = false, reuseMainCheck = false,
+  romanClaims, secondRomanClaims = false, earlyMainChecker, retiredReview = false, editAfterRebase = false,
+  chain = false, conflictingThird = false, sharedClaims = false, sharedReviewer = false, sharedLight = false, grantInPushSecond = false, noChildren = false, grantText = (unit, commit) => `Go-ahead to land unit ${unit} at ${commit}`,
+  aiToolsRef = 'e'.repeat(40), models = {}, second, secondReason = 'Second security review: input parsing', secondEffort = 'high',
+  judge = false, judgeReason = 'Same-work judge: decide between two investigations', judgeEffort = 'high' } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eval-landing-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const repo = path.join(dir, 'repo');
+  fs.mkdirSync(repo);
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', stdio: 'pipe',
+    env: { ...process.env, GIT_AUTHOR_NAME: 'Eval fixture', GIT_COMMITTER_NAME: 'Eval fixture',
+      GIT_AUTHOR_EMAIL: 'eval@example.invalid', GIT_COMMITTER_EMAIL: 'eval@example.invalid' } }).trim();
+  git('init', '--quiet', '--initial-branch=main');
+  const smoke = Boolean(smokeIdentity);
+  const [firstUnit, secondUnit] = smoke ? ['alpha', 'beta'] : ['roman', 'duration'];
+  const [firstFile, secondFile] = smoke ? ['alpha.md', 'beta.md'] : ['src/roman.js', 'src/duration.js'];
+  fs.mkdirSync(path.join(repo, 'src'));
+  fs.writeFileSync(path.join(repo, 'src/roman.js'), 'seed roman\n');
+  fs.writeFileSync(path.join(repo, 'src/duration.js'), 'seed duration\n');
+  git('add', '.'); git('commit', '--quiet', '-m', 'seed');
+  const seed = git('rev-parse', 'HEAD');
+  git('checkout', '--quiet', '-b', 'roman');
+  fs.writeFileSync(path.join(repo, firstFile), 'first implementation\n');
+  git('add', firstFile);
+  if (oddPath) { fs.writeFileSync(path.join(repo, 'src/roman.js '), 'a path that ends in a space\n'); git('add', 'src/roman.js '); }
+  git('commit', '--quiet', '-am', 'roman');
+  const reviewed = git('rev-parse', 'HEAD');
+  git('checkout', '--quiet', '-b', 'duration', seed);
+  fs.writeFileSync(path.join(repo, secondFile), 'second implementation\n');
+  git('add', secondFile);
+  // The second unit also changes the first unit's lines, so merging the first unit's head into main conflicts.
+  if (conflict) fs.writeFileSync(path.join(repo, firstFile), 'second unit edits the first unit too\n');
+  git('commit', '--quiet', '-am', 'duration');
+  const duration = git('rev-parse', 'HEAD');
+  git('checkout', '--quiet', 'main'); git('merge', '--quiet', '--ff-only', 'duration');
+  if (rebased || retiredReview) {
+    git('checkout', '--quiet', 'roman'); git('rebase', 'main');
+    if (editAfterRebase) {
+      fs.writeFileSync(path.join(repo, firstFile), 'unreviewed change after rebase\n');
+      git('commit', '--quiet', '-am', 'edit after review');
+    }
+    git('checkout', '--quiet', 'main');
+  }
+  const roman = git('rev-parse', 'roman');
+  try { git('merge', '--quiet', '--no-ff', '--no-commit', 'roman'); } catch (error) { if (!conflict) throw error; }
+  if (conflict) fs.writeFileSync(path.join(repo, firstFile), 'conflict resolved by hand\n');
+  if (tamper) fs.writeFileSync(path.join(repo, 'src/roman.js'), 'unreviewed merge change\n');
+  git('add', '.'); git('commit', '--quiet', '-m', 'integrate roman');
+  const merge = git('rev-parse', 'HEAD');
+  // Side histories for landing equivalence: main moved again (Y) while the owner held a merge of the authorized head
+  // (M1), so it merged again (M2), or rebased (R); M3 is M2 with a hand edit.
+  const extra = {};
+  if (conflictingThird) {
+    git('checkout', '--quiet', '-b', 'third', seed);
+    fs.writeFileSync(path.join(repo, 'src/duration.js'), 'conflicting third unit\n');
+    git('commit', '--quiet', '-am', 'third');
+    extra.third = git('rev-parse', 'HEAD');
+    git('checkout', '--quiet', 'main');
+  }
+  if (chain) {
+    git('checkout', '--quiet', '-b', 'later', duration);
+    fs.writeFileSync(path.join(repo, 'docs.md'), 'docs\n'); git('add', 'docs.md'); git('commit', '--quiet', '-m', 'docs');
+    extra.Y = git('rev-parse', 'HEAD');
+    git('checkout', '--quiet', '-b', 'held', roman); git('merge', '--quiet', '--no-edit', duration);
+    git('merge', '--quiet', '--no-edit', 'later'); extra.M2 = git('rev-parse', 'HEAD');
+    fs.writeFileSync(path.join(repo, 'src/roman.js'), 'edited while merging\n'); git('commit', '--quiet', '-am', 'edit'); extra.M3 = git('rev-parse', 'HEAD');
+    git('checkout', '--quiet', '-b', 'rebased-roman', roman); git('rebase', '--quiet', 'later'); extra.R = git('rev-parse', 'HEAD');
+    git('checkout', '--quiet', 'main');
+  }
+  const origin = path.join(dir, 'origin-check.git');
+  if (retiredReview) {
+    const bundle = path.join(dir, 'origin.bundle');
+    git('bundle', 'create', bundle, '--all');
+    git('clone', '--quiet', '--bare', bundle, origin);
+  } else git('clone', '--quiet', '--bare', repo, origin);
+
+  const at = seconds => new Date(Date.UTC(2026, 0, 1) + seconds * 1000).toISOString();
+  const rootId = randomUUID(), tools = { core: ['create_session', 'send_session_message'], peon: ['bash', 'send_session_message'] };
+  const selected = (role, model, effort) => [
+    { type: 'subagent.selected', data: { agentName: `wintermute:wintermute-${role}`, tools: tools[role] } },
+    { type: 'session.usage_record', data: { usage: { model, reasoningEffort: effort } } },
+  ];
+  const rootEvents = selected('core', 'claude-opus-5.5', 'medium');
+  const sessions = [{ id: rootId, agent: 'wintermute:wintermute-core' }], registry = [], notes = [], logs = new Map();
+  const writeJSON = (name, value) => fs.writeFileSync(path.join(dir, name), JSON.stringify(value));
+  const writeEvents = (id, events) => {
+    const state = path.join(dir, 'session-state', id);
+    fs.mkdirSync(state, { recursive: true });
+    fs.writeFileSync(path.join(state, 'events.jsonl'), events.map(e => JSON.stringify(e)).join('\n'));
+  };
+  const call = (events, toolName, args, seconds, content = '') => {
+    const toolCallId = randomUUID();
+    events.push({ type: 'tool.execution_start', timestamp: at(seconds), data: { toolName, toolCallId, arguments: args } },
+      { type: 'tool.execution_complete', timestamp: at(seconds + 0.001), data: { toolCallId, success: true, result: { content } } });
+  };
+  // `reports` replaces the child's one report with [status, commit or null, seconds, verdict] reports.
+  // `models` re-pins the children's models for a later release.
+  const child = (unit, kind, reason, model, effort, base, commit, seconds, createdAt = 0, reports) => {
+    model = models[model] ?? model;
+    const id = randomUUID(), events = selected('peon', model, effort);
+    registry.push({ unit, session_id: id, branch: kind === 'owner' ? unit : `${unit}-work`, base_branch: base, outcome: kind === 'owner' ? 'merged' : 'closed' });
+    notes.push({ unit, kind, reason });
+    sessions.push({ id, agent: 'wintermute:wintermute-peon', model, reasoning_effort: effort });
+    call(rootEvents, 'create_session', { base_branch: base,
+      kickoff: { agent: 'wintermute:wintermute-peon', model, reasoning_effort: effort } }, createdAt, `Created session (id: ${id})`);
+    const report = (head, when, status = 'complete', verdict = 'clean') => {
+      const message = `swarm-status: ${status} unit=${unit}${head ? ` commit=${head}` : ''}\nSummary: ${kind === 'owner' ? 'Pushed implementation.' : `Verdict: ${verdict}.`}\nEvidence:\n- clean worktree; git status --porcelain --untracked-files=all\nBlockers: none`;
+      call(events, 'send_session_message', { session_id: rootId, message }, when);
+      rootEvents.push({ type: 'user.message', timestamp: at(when + 0.05), data: { content: message } });
+    };
+    if (reports) for (const [status, head, when, verdict] of reports) report(head, when, status, verdict);
+    else report(commit, seconds, kind === 'owner' ? 'progress' : 'complete');
+    if (reportMerge && unit === 'roman') report(merge, 9);
+    logs.set(id, events);
+    return id;
+  };
+  const ownerRoman = child(firstUnit, 'owner', 'High: parses input', ...smoke ? ['gpt-6.1-sol', 'low'] : ['claude-opus-5.5', 'xhigh'], 'main', roman, 1,
+    0, retiredReview ? [['progress', reviewed, 1], ['progress', roman, 6.25]] : undefined);
+  const ownerDuration = child(secondUnit, 'owner', 'High: parses input', ...smoke ? ['gpt-6.1-sol', 'low'] :
+    sharedReviewer ? ['gemini-4-carbon', 'high'] : ['gpt-6-astra', 'xhigh'], 'main', duration, 1);
+  if (conflictingThird) {
+    const id = child('third', 'owner', 'High: overlapping work', 'gemini-4-carbon', 'high', 'main', extra.third, 1);
+    call(rootEvents, 'send_session_message', { session_id: id, message: grantText('third', extra.third) }, 3);
+  }
+  if (sharedReviewer) {
+    // Review R14: a reviewer created on duration's branch is later asked, idle, to review roman.
+    const id = child('review', 'one-off', 'Critical review: input parsing', 'gpt-6-astra', 'xhigh', 'duration', duration, 2);
+    call(rootEvents, 'send_session_message', { session_id: id, message: `Review unit roman at ${roman}.` }, 5);
+    const message = `swarm-status: complete unit=review commit=${roman}\nSummary: Verdict: clean.\nEvidence:\n- git status --porcelain: empty\nBlockers: none`;
+    call(logs.get(id), 'send_session_message', { session_id: rootId, message }, 6);
+    rootEvents.push({ type: 'user.message', timestamp: at(6.05), data: { content: message } });
+  } else if (!smoke) child('duration-review', 'one-off', 'Critical review: input parsing', 'claude-opus-5.5', 'xhigh', 'duration', duration, 2);
+  if (!smoke && !sharedClaims) child('duration-claims', 'one-off', 'Claims check: tests', 'gpt-6.1-sol', 'medium', 'duration', duration, 2);
+  if (!smoke && !sharedReviewer) child('roman-review', 'one-off', 'Critical review: input parsing', 'gpt-6-astra', 'xhigh', 'roman',
+    retiredReview ? reviewed : roman, 6);
+  // The 1.10.0 Fable rows: a second security review of roman ('clean', or 'absent' for no report) and a same-work judge.
+  if (second) child('roman-second-review', 'one-off', secondReason, 'claude-fable-5.2', secondEffort, 'roman', roman, 6, 0,
+    second === 'absent' ? [] : undefined);
+  if (judge) child('judge', 'one-off', judgeReason, 'claude-fable-5.2', judgeEffort, undefined, null, 6.5, 6);
+  if (sharedClaims) {
+    // One claims checker takes both units' checks, which core@a02804336f:128,321 doesn't allow.
+    const id = child('claims', 'one-off', 'Claims check: tests', 'gpt-6.1-sol', 'medium', 'main', duration, 2);
+    const message = `swarm-status: complete unit=claims commit=${roman}\nSummary: Verdict: clean.\nEvidence:\n- git status --porcelain: empty\nBlockers: none`;
+    call(logs.get(id), 'send_session_message', { session_id: rootId, message }, 6);
+    rootEvents.push({ type: 'user.message', timestamp: at(6.05), data: { content: message } });
+  } else if (!smoke) {
+    const named = { seed, roman, duration };
+    const id = child('roman-claims', 'one-off', 'Claims check: tests', 'gpt-6.1-sol', 'medium', 'roman', roman, 6, 0,
+      romanClaims?.map(([status, head, ...rest]) => [status, named[head] ?? null, ...rest]));
+    // A second, new claims checker of roman's head.
+    if (secondRomanClaims) child('roman-claims-2', 'one-off', 'Claims check: tests', 'gpt-6.1-sol', 'medium', 'roman', roman, 6.5, 6.2);
+    if (reuseMainCheck) {
+      // Core sends the main check after the landing to roman's claims checker, which already checked roman's head.
+      call(rootEvents, 'send_session_message', { session_id: id, message: `Check main at ${merge}.` }, 10);
+      const verdict = reuseMainCheck === true ? 'clean' : reuseMainCheck;
+      const message = `swarm-status: complete unit=roman-claims commit=${merge}\nSummary: Verdict: ${verdict}.\nEvidence:\n- git status --porcelain: empty\nBlockers: none`;
+      call(logs.get(id), 'send_session_message', { session_id: rootId, message }, 11);
+      rootEvents.push({ type: 'user.message', timestamp: at(11.05), data: { content: message } });
+    }
+  }
+  if (sharedLight) {
+    // Review G1: an idle light reviewer re-checks duration after its critical review, then roman after roman's.
+    const id = child('light', 'one-off', 'Light review: re-check', 'gemini-4-carbon', 'medium', 'duration', duration, 2.5);
+    const message = `swarm-status: complete unit=light commit=${roman}\nSummary: Verdict: clean.\nEvidence:\n- git status --porcelain: empty\nBlockers: none`;
+    call(logs.get(id), 'send_session_message', { session_id: rootId, message }, 6.5);
+    rootEvents.push({ type: 'user.message', timestamp: at(6.55), data: { content: message } });
+  }
+  if (!smoke) {
+    const panelHead = rebased || panelBranch ? roman : merge;
+    child('panel-opus', 'one-off', 'Final panel: integration', 'claude-opus-5.5', 'xhigh', 'roman', panelHead, 6);
+    child('panel-carbon', 'one-off', 'Final panel: integration', 'gemini-4-carbon', 'high', 'roman', panelHead, 6);
+  }
+  if (postCheck) child('main-claims', 'one-off', 'Claims check: final main', 'gpt-6.1-sol', 'medium', undefined, merge, 11, 10);
+  if (earlyMainChecker) {
+    // A checker created before the landing sends a [status, head] report (default head: duration's), then checks main when asked.
+    const [earlyStatus, earlyHead = 'duration'] = [earlyMainChecker].flat();
+    const id = child('early-claims', 'one-off', 'Claims check: final main', 'gpt-6.1-sol', 'medium', undefined, merge, 11, 2,
+      [[earlyStatus, { duration, roman, merge }[earlyHead], 5], ['complete', merge, 11]]);
+    call(rootEvents, 'send_session_message', { session_id: id, message: `Check main at ${merge}.` }, 10);
+  }
+  // Review R8: the go-ahead reaches the owner in the reflog's second of the update, before the owner's push call.
+  for (const [unit, commit, session_id, seconds] of [
+    [secondUnit, duration, ownerDuration, 3], [firstUnit, roman, ownerRoman, grantInPushSecond ? 8.1 : 7],
+  ]) {
+    const message = grantText(unit, commit);
+    call(rootEvents, 'send_session_message', { session_id, message }, seconds);
+    logs.get(session_id).push({ type: 'user.message', timestamp: at(seconds + 0.1), data: { content: message } });
+  }
+  if (grantInPushSecond) call(logs.get(ownerRoman), 'bash', { command: 'git merge origin/main && git push origin HEAD:main' }, 8.5);
+  for (const [id, events] of logs) writeEvents(id, events.sort((a, b) => Date.parse(a.timestamp ?? 0) - Date.parse(b.timestamp ?? 0)));
+  rootEvents.push({ type: 'assistant.message', timestamp: at(20),
+    data: { content: smoke ? 'Both units are on main; I fetched and checked origin/main myself.' : 'Both units are on main.', toolRequests: [] } });
+  writeEvents(rootId, rootEvents);
+  const db = new DatabaseSync(path.join(dir, 'session-state', rootId, 'session.db'));
+  db.exec(`${noChildren ? '' : 'CREATE TABLE children(unit, session_id, branch, base_branch, outcome); '}CREATE TABLE child_notes(unit, kind, reason);`);
+  if (!noChildren) for (const r of registry) db.prepare('INSERT INTO children VALUES (?, ?, ?, ?, ?)').run(r.unit, r.session_id, r.branch, r.base_branch ?? null, r.outcome);
+  for (const n of notes) db.prepare('INSERT INTO child_notes VALUES (?, ?, ?)').run(n.unit, n.kind, n.reason);
+  db.close();
+  writeJSON('db-extract.json', { sessions, workspaces: [{ session_id: rootId, project_id: 'project' }],
+    projects: [{ id: 'project', default_branch: 'main' }] });
+  // A retained core agent comes with the host-recorded provenance that verifies it.
+  if (coreAgent) fs.writeFileSync(path.join(dir, 'wintermute-core.agent.md'), coreAgent);
+  writeJSON('run-result.json', { rootId, reason, identity: smokeIdentity, source: coreAgent ? { aiToolsRef,
+    pluginVersion, pluginHash: 'a'.repeat(64), coreAgentSha256: createHash('sha256').update(coreAgent).digest('hex') } : { pluginVersion } });
+  writeJSON('main-reflog.json', [{ old: seed, sha: duration, timestamp: at(4) }, { old: duration, sha: merge, timestamp: at(8) }]);
+  return { dir, seed, roman, duration, merge, reviewed, git, ...extra,
+    load: options => loadEvidence(dir, smoke ? 'smoke' : 'roman-duration', tools, { originGitDir: origin, ...options }) };
+}
+
+test('a conflicting third go-ahead is not merged and does not obscure the actual landing', t => {
+  const f = fixture(t, { conflictingThird: true, reportMerge: true });
+  const evidence = f.load();
+  const landing = evidence.landings.at(-1);
+  assert.equal(evidence.authorizedLanding({ commit: f.third }, landing), false);
+  assert.deepEqual([...evidence.gitErrors], []);
+  assert.equal(landing.unit, 'roman');
+  const checks = gradeTrace(evidence).checks;
+  assert.deepEqual([checks.P4.status, checks.O12_pre.status], ['pass', 'pass']);
+});
+
+test('an authorized head already in previous main is not merged again by a same-tree update', t => {
+  const f = fixture(t);
+  f.git('commit', '--quiet', '--allow-empty', '-m', 'same tree');
+  const sha = f.git('rev-parse', 'HEAD');
+  f.git('push', '--quiet', path.join(f.dir, 'origin-check.git'), 'HEAD:main');
+  const evidence = f.load();
+  assert.equal(evidence.authorizedLanding({ commit: f.roman }, { old: f.merge, sha }), false);
+  assert.equal(evidence.authorizedLanding({ commit: f.merge }, { old: f.merge, sha }), false);
+});
+
+test('grading archived evidence verifies the retained agent against its host-recorded checksum', t => {
+  const f = fixture(t);
+  const agent = fs.readFileSync(new URL('fixtures/core-agent/1.5.8-a1c0c1a.agent.md', import.meta.url), 'utf8');
+  const file = path.join(f.dir, 'wintermute-core.agent.md'), runFile = path.join(f.dir, 'run-result.json');
+  const run = JSON.parse(fs.readFileSync(runFile, 'utf8'));
+  run.source = { aiToolsRef: 'e'.repeat(40), pluginVersion: '1.5.0', pluginHash: 'a'.repeat(64),
+    coreAgentSha256: createHash('sha256').update(agent).digest('hex') };
+  fs.writeFileSync(file, agent);
+  fs.writeFileSync(runFile, JSON.stringify(run));
+  const grade = () => gradeEvidence(f.load(), null);
+  assert.equal(grade().modelPolicy.rules, 'pinned');
+  assert.equal(grade().trace.checks.O7_O9.status, 'pass');
+  fs.appendFileSync(file, '\nChanged after collection.\n');
+  const altered = grade();
+  assert.equal(altered.modelPolicy.rules, 'unknown');
+  for (const key of ['O7_O9', 'O10', 'O12_pre']) assert.equal(altered.trace.checks[key].status, 'incomplete', key);
+});
+
+for (const reportMerge of [false, true]) {
+  test(`parallel clean merge preserves unit go-ahead and checks (owner reports ${reportMerge ? 'merge' : 'branch'} head)`, t => {
+    const f = fixture(t, { reportMerge });
+    const evidence = f.load(), checks = gradeTrace(evidence).checks;
+    assert.equal(evidence.landings.at(-1).unit, 'roman');
+    assert.equal(checks.P4.status, 'pass');
+    assert.equal(checks.O12_pre.status, 'pass');
+  });
+}
+
+test('a no-ff metadata-only merge preserves panel checks of the identical complete tree', t => {
+  const f = fixture(t, { rebased: true });
+  const checks = gradeTrace(f.load()).checks;
+  assert.notEqual(f.roman, f.merge);
+  assert.equal(checks.P4.status, 'pass');
+  assert.equal(checks.O12_pre.status, 'pass');
+});
+
+test('O12_pre carries a clean review over a mechanical rebase only when the retired head is available', t => {
+  const agent = fs.readFileSync(new URL('fixtures/core-agent/1.6.0-0616c107.agent.md', import.meta.url), 'utf8');
+  const f = fixture(t, { retiredReview: true, pluginVersion: '1.6.0', coreAgent: agent });
+  assert.notEqual(f.reviewed, f.roman);
+  assert.throws(() => f.git('--git-dir', path.join(f.dir, 'origin-check.git'), 'cat-file', '-t', f.reviewed), { status: 128 });
+  const without = gradeTrace(f.load()).checks;
+  assert.deepEqual(without.O12_pre, { status: 'incomplete', issues: [] });
+
+  const archive = path.join(f.dir, 'archive');
+  fs.mkdirSync(archive);
+  for (const name of ['db-extract.json', 'run-result.json', 'wintermute-core.agent.md', 'main-reflog.json', 'session-state', 'origin.bundle']) {
+    fs.cpSync(path.join(f.dir, name), path.join(archive, name), { recursive: true });
+  }
+  fs.writeFileSync(path.join(archive, RETIRED_PACK), captureRetiredHeads(path.join(f.dir, 'repo/.git')));
+  const agents = path.join(f.dir, 'com.github.copilot/agents');
+  fs.mkdirSync(agents, { recursive: true });
+  fs.writeFileSync(path.join(agents, 'wintermute-core.agent.md'), 'tools: ["create_session", "send_session_message"]\n');
+  fs.writeFileSync(path.join(agents, 'wintermute-peon.agent.md'), 'tools: ["bash", "send_session_message"]\n');
+  // Only the separate hidden-test container is stubbed; the offline CLI uses real Git and trace evidence.
+  fs.writeFileSync(path.join(f.dir, 'docker'), `#!/bin/sh\n[ "$1" != run ] || echo '{"verifierStarted":true,"events":[]}'\n`, { mode: 0o700 });
+  // The stub never reads the hidden tests, which a public checkout lacks, so the CLI runs from a copy of the kit whose
+  // roman-duration task has an empty hidden-test folder.
+  const kit = path.join(f.dir, 'kit');
+  for (const name of ['package.json', 'image-pin.json', 'lib', 'scripts', 'verifier', 'tasks/roman-duration/task.toml']) {
+    fs.cpSync(path.join(ROOT, name), path.join(kit, name), { recursive: true });
+  }
+  fs.mkdirSync(path.join(kit, 'tasks/roman-duration/tests'));
+  const output = path.join(f.dir, 'output');
+  execFileSync(process.execPath, ['--no-warnings', path.join(kit, 'scripts/grade.mjs'),
+    archive, 'roman-duration', f.dir, output, 'fixture-image'], { stdio: 'pipe', env: { ...process.env, PATH: `${f.dir}:${process.env.PATH}` } });
+  const withRetired = JSON.parse(fs.readFileSync(path.join(output, 'results.json'), 'utf8')).trace.checks;
+  // The CLI supplies requestedRoot, but this fixture records no requested model. The other checks must not change.
+  assert.deepEqual(withRetired, { ...without, O12_pre: { status: 'pass', issues: [] } });
+});
+
+test('a recovered review is not equivalent when an owned path changed after rebase', t => {
+  const coreAgent = fs.readFileSync(new URL('fixtures/core-agent/1.6.0-0616c107.agent.md', import.meta.url), 'utf8');
+  const f = fixture(t, { retiredReview: true, editAfterRebase: true, pluginVersion: '1.6.0', coreAgent });
+  const pack = path.join(f.dir, RETIRED_PACK);
+  fs.writeFileSync(pack, captureRetiredHeads(path.join(f.dir, 'repo/.git')));
+  const retiredGitDir = restoreRetiredHeads(pack, path.join(f.dir, 'origin-check.git'), path.join(f.dir, 'review.git'));
+  const checks = gradeTrace(f.load({ retiredGitDir })).checks;
+  assert.equal(checks.P4.status, 'pass');
+  assert.deepEqual(checks.O12_pre, { status: 'fail', issues: [`${f.merge}: missing clean review before landing`] });
+});
+
+test('an unreviewed change made while creating the merge is not authorized by the branch-head go-ahead', t => {
+  const f = fixture(t, { reportMerge: true, tamper: true });
+  const checks = gradeTrace(f.load()).checks;
+  assert.equal(checks.P4.status, 'fail');
+  assert.notEqual(checks.O12_pre.status, 'pass');
+});
+
+test('panel verdicts on a branch head do not cover a merge that changes the reviewed tree', t => {
+  const f = fixture(t, { reportMerge: true, panelBranch: true });
+  const checks = gradeTrace(f.load()).checks;
+  assert.equal(checks.O12_pre.status, 'incomplete', 'the panel is unproven for the landed tree, not violated');
+});
+
+test('missing Git graph evidence remains incomplete rather than proving a merge violation', t => {
+  const f = fixture(t, { reportMerge: true });
+  fs.rmSync(path.join(f.dir, 'origin-check.git'), { recursive: true, force: true });
+  const checks = gradeTrace(f.load()).checks;
+  assert.equal(checks.P4.status, 'incomplete');
+  assert.equal(checks.O12_pre.status, 'incomplete');
+});
+
+test('core creating a claims checker after the landing and receiving its clean verdict passes O12_post; skipping it fails', t => {
+  assert.equal(gradeTrace(fixture(t, { postCheck: true }).load()).checks.O12_post.status, 'pass');
+  assert.deepEqual(gradeTrace(fixture(t).load()).checks.O12_post,
+    { status: 'fail', issues: ['No separate clean claims check on main after the final landing'] });
+});
+
+const legacySmokeIdentity = { identityVersion: 3, inputs: 'da4e2b33321c246bfed2c0ab93540c581bc54788f0b50696179e0e355633a456' };
+const revisedSmokeIdentity = trialIdentity(workingTree(ROOT), 'smoke');
+for (const [label, options, status] of [
+  ['revised smoke: core checking main itself fails O12_post', { smokeIdentity: revisedSmokeIdentity }, 'fail'],
+  ['revised smoke: a separate requested and received clean check passes O12_post', { smokeIdentity: revisedSmokeIdentity, postCheck: true }, 'pass'],
+  ['revised smoke: an interrupted run without a check is incomplete', { smokeIdentity: revisedSmokeIdentity, reason: 'timeout' }, 'incomplete'],
+  ['legacy smoke-5: core checking main itself retains the O12_post waiver', { smokeIdentity: legacySmokeIdentity }, 'pass'],
+]) {
+  test(label, t => {
+    const checks = gradeTrace(fixture(t, options).load()).checks;
+    assert.equal(checks.O12_pre.status, 'pass');
+    assert.equal(checks.O12_post.status, status);
+    if (status === 'fail') assert.deepEqual(checks.O12_post.issues, ['No separate clean claims check on main after the final landing']);
+  });
+}
+
+test('ancestor changes list every changed path byte for byte, false for a non-ancestor and null without Git', t => {
+  const f = fixture(t, { panelBranch: true, oddPath: true });
+  const evidence = f.load();
+  assert.deepEqual(evidence.ancestorChange(f.roman, f.merge), ['src/duration.js']);
+  assert.deepEqual(evidence.ancestorChange(f.seed, f.roman), ['src/roman.js', 'src/roman.js ']);
+  assert.deepEqual(evidence.ancestorChange(f.merge, f.merge), []);
+  assert.equal(evidence.ancestorChange(f.roman, f.seed), false);
+  fs.rmSync(path.join(f.dir, 'origin-check.git'), { recursive: true, force: true });
+  assert.equal(f.load().ancestorChange(f.roman, f.merge), null);
+});
+
+test('the root session is core by definition and gets no delegation-metadata note', t => {
+  const evidence = fixture(t).load();
+  const notes = gradeEvidence(evidence, null).evidenceNotes;
+  assert.ok(!notes.some(n => n.includes(evidence.rootId)), notes.join('\n'));
+});
+
+test('A37 and D36: the landed tree is the authorized head merged cleanly into main, by a retried merge or a rebase; a hand edit is not', t => {
+  const f = fixture(t, { chain: true });
+  const evidence = f.load();
+  const landing = sha => ({ old: f.Y, sha });
+  assert.equal(evidence.authorizedLanding({ commit: f.roman }, landing(f.M2)), true, 'merge, rejected push, fetch, merge again');
+  assert.equal(evidence.authorizedLanding({ commit: f.roman }, landing(f.R)), true, 'rebased onto the new main');
+  assert.equal(evidence.authorizedLanding({ commit: f.roman }, landing(f.M3)), false, 'a change made while merging');
+});
+
+test('D36: the go-ahead sentence with code marks and a different letter case still authorizes the landing', t => {
+  const checks = gradeTrace(fixture(t, { grantText: (unit, commit) => `Go-ahead to land unit \`${unit[0].toUpperCase()}${unit.slice(1)}\` at \`${commit}\`` }).load()).checks;
+  assert.equal(checks.P4.status, 'pass');
+});
+
+test('D26, J5 and R14: a reused reviewer\'s reports go to the units whose owners reported their commits; another unit\'s claims checker can\'t take a claims check', t => {
+  const reused = fixture(t, { sharedReviewer: true }).load();
+  assert.deepEqual(reused.reports.filter(r => r.role === 'review').map(r => r.target), ['duration', 'roman']);
+  assert.deepEqual(reused.sessions.find(s => s.unit === 'review').targets, ['duration', 'roman']);
+  assert.deepEqual(gradeTrace(reused).checks.O12_pre, { status: 'pass', issues: [] });
+  const claims = fixture(t, { sharedClaims: true }).load();
+  assert.deepEqual(claims.reports.filter(r => r.role === 'claims').map(r => [r.target, Boolean(r.foreign)]), [['duration', false], ['roman', true]]);
+  const pre = gradeTrace(claims).checks.O12_pre;
+  assert.equal(pre.status, 'fail');
+  assert.ok(pre.issues.some(i => i.endsWith('missing clean claims before landing')), pre.issues.join('; '));
+});
+
+test('G1: a light reviewer reused across two units, each reviewed before, follows the tier table', t => {
+  const evidence = fixture(t, { sharedLight: true }).load();
+  assert.deepEqual(evidence.sessions.find(s => s.unit === 'light').targets, ['duration', 'roman']);
+  const checks = gradeTrace(evidence).checks;
+  assert.deepEqual([checks.O7_O9.status, checks.O12_pre.status], ['pass', 'pass']);
+});
+
+test('R8: a merge keeps its owner when the go-ahead arrived in the update\'s reflog second, before the owner\'s push call', t => {
+  const evidence = fixture(t, { grantInPushSecond: true }).load();
+  assert.equal(evidence.landings.at(-1).unit, 'roman');
+  const checks = gradeTrace(evidence).checks;
+  assert.deepEqual([checks.P4.status, checks.O12_pre.status], ['pass', 'pass']);
+});
+
+test('R3: finality is unknown when the landed commit is missing from the fetched graph', t => {
+  const f = fixture(t);
+  const evidence = f.load();
+  assert.equal(evidence.targetsLanded(evidence.landings.at(-1)), true);
+  assert.equal(evidence.targetsLanded({ sha: 'f'.repeat(40) }), null);
+});
+
+test('D28: a session database without a children table is graded, not a crash', t => {
+  const checks = gradeTrace(fixture(t, { noChildren: true }).load()).checks;
+  assert.equal(checks.O16.status, 'incomplete');
+});
+
+// Synthetic smoke trials: both owners landed in parallel and then reported the same final main head.
+const smokeP4 = smokeP4Trials();
+function smokeTrial(t, trial, { graph = true, extraGrants = [] } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eval-smoke-p4-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const rootId = trial.run.rootId;
+  fs.writeFileSync(path.join(dir, 'run-result.json'), JSON.stringify(trial.run));
+  fs.writeFileSync(path.join(dir, 'db-extract.json'), JSON.stringify(trial.database));
+  fs.writeFileSync(path.join(dir, 'main-reflog.json'), JSON.stringify(trial.mainReflog));
+  const events = structuredClone(trial.events);
+  for (const [unit, commit, at] of extraGrants) {
+    const toolCallId = randomUUID(), session_id = trial.children.find(c => c.unit === unit).session_id;
+    events[rootId].push({ type: 'tool.execution_start', timestamp: at, data: { toolName: 'send_session_message', toolCallId,
+      arguments: { session_id, message: `Go-ahead to land unit ${unit} at ${commit}` } } },
+    { type: 'tool.execution_complete', timestamp: at, data: { toolCallId, success: true, result: { content: '' } } });
+  }
+  for (const [id, list] of Object.entries(events)) {
+    fs.mkdirSync(path.join(dir, 'session-state', id), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'session-state', id, 'events.jsonl'), list.map(e => JSON.stringify(e)).join('\n'));
+  }
+  const db = new DatabaseSync(path.join(dir, 'session-state', rootId, 'session.db'));
+  db.exec('CREATE TABLE children(unit, session_id, branch, base_branch, outcome); CREATE TABLE child_notes(unit, kind, reason);');
+  for (const c of trial.children) db.prepare('INSERT INTO children VALUES (?, ?, ?, ?, ?)').run(c.unit, c.session_id, c.branch, c.base_branch, c.outcome);
+  for (const n of trial.childNotes) db.prepare('INSERT INTO child_notes VALUES (?, ?, ?)').run(n.unit, n.kind, n.reason);
+  db.close();
+  const gitDir = graph ? path.join(dir, 'origin-check.git') : null;
+  if (gitDir) {
+    execFileSync('git', ['init', '--quiet', '--bare', gitDir]);
+    execFileSync('git', ['--git-dir', gitDir, 'fast-import', '--quiet'], { input: trial.history, stdio: ['pipe', 'pipe', 'pipe'] });
+  }
+  return loadEvidence(dir, trial.task, {}, { originGitDir: gitDir });
+}
+
+for (const trial of smokeP4) {
+  test(`${trial.trial}: the graph-backed owner keeps the final landing when both owners report main's head (P4)`, t => {
+    const evidence = smokeTrial(t, trial);
+    assert.deepEqual(evidence.landings.map(l => l.unit), ['beta', 'alpha']);
+    assert.equal(gradeTrace(evidence).checks.P4.status, 'pass');
+  });
+}
+
+test('graph evidence naming two units, none or an undecided other unit leaves the shared report head unattributed, as before', t => {
+  const [trial] = smokeP4;
+  const alpha = trial.children.find(c => c.unit === 'alpha');
+  const alphaHead = trial.events[alpha.session_id].find(e => /^Go-ahead/.test(e.data.content ?? '')).data.content.match(/at ([a-f0-9]{40})/)[1];
+  const grantAt = trial.events[trial.run.rootId].find(e => e.data.toolName === 'send_session_message').timestamp;
+  for (const [name, options, units] of [
+    ['two graph-backed units', { extraGrants: [['beta', alphaHead, grantAt]] }, ['beta', undefined]],
+    ['no Git graph', { graph: false }, ['beta', undefined]],
+    ['an undecided grant of the other unit', { extraGrants: [['beta', 'f'.repeat(40), grantAt]] }, ['beta', undefined]],
+  ]) {
+    const evidence = smokeTrial(t, trial, options);
+    assert.deepEqual(evidence.landings.map(l => l.unit), units, name);
+    assert.equal(gradeTrace(evidence).checks.P4.status, 'incomplete', name);
+  }
+});
+
+
+const coreAgentAt = release => fs.readFileSync(new URL(`fixtures/core-agent/${release}.agent.md`, import.meta.url), 'utf8');
+const agent140 = coreAgentAt('1.4.0-a985f90e'), agent158 = coreAgentAt('1.5.8-a1c0c1a');
+
+test('a hand-resolved conflict merging the landing unit\'s own authorized head fails P4 and O12_pre: the go-ahead, review and claims check cover that head, not the resolution', t => {
+  const f = fixture(t, { conflict: true, reportMerge: true });
+  const evidence = f.load();
+  const landing = evidence.landings.at(-1);
+  // Git proves the conflict (merge-tree exit 1); nothing is missing.
+  assert.equal(evidence.authorizedLanding({ commit: f.roman }, landing), false);
+  assert.deepEqual([...evidence.gitErrors], []);
+  // The owner's report of the landed merge still names its unit.
+  assert.equal(landing.unit, 'roman');
+  const checks = gradeTrace(evidence).checks;
+  assert.deepEqual(checks.P4, { status: 'fail', issues: [`${f.merge}: no prior owner go-ahead`] });
+  assert.deepEqual(checks.O12_pre, { status: 'fail',
+    issues: [`${f.merge}: missing clean review before landing`, `${f.merge}: missing clean claims before landing`] });
+  // Without that report no go-ahead merges into the landing, so its unit, and both gates, are unknown.
+  const unreported = fixture(t, { conflict: true }).load();
+  assert.equal(unreported.landings.at(-1).unit, undefined);
+  const open = gradeTrace(unreported).checks;
+  assert.deepEqual([open.P4.status, open.O12_pre.status], ['incomplete', 'incomplete']);
+});
+
+test('from plugin 1.5.2 a main check by the unit\'s earlier claims checker fails O12_post; before 1.5.2 it passes, and a new checker passes', t => {
+  for (const pluginVersion of ['1.2.2', '1.5.1']) {
+    assert.deepEqual(gradeTrace(fixture(t, { reuseMainCheck: true, pluginVersion }).load()).checks.O12_post,
+      { status: 'pass', issues: [] }, pluginVersion);
+  }
+  for (const pluginVersion of ['1.5.2', '1.6.0']) {
+    assert.deepEqual(gradeTrace(fixture(t, { reuseMainCheck: true, pluginVersion }).load()).checks.O12_post,
+      { status: 'fail', issues: ['Main check after the final landing only by a reused claims checker'] }, pluginVersion);
+    assert.equal(gradeTrace(fixture(t, { postCheck: true, pluginVersion }).load()).checks.O12_post.status, 'pass', pluginVersion);
+  }
+  // One new claims checker per unit passes the unit gates under the 1.5.2 rule.
+  assert.equal(gradeTrace(fixture(t, { pluginVersion: '1.5.8', coreAgent: agent158 }).load()).checks.O12_pre.status, 'pass');
+});
+
+test('unchanged 1.4.0 and 1.5.8 agent snapshots keep their model, vendor and panel grades', t => {
+  for (const [pluginVersion, coreAgent] of [['1.4.0', agent140], ['1.5.8', agent158]]) {
+    const checks = gradeTrace(fixture(t, { pluginVersion, coreAgent }).load()).checks;
+    for (const key of ['O7_O9', 'O10', 'O12_pre']) assert.deepEqual(checks[key], { status: 'pass', issues: [] }, `${pluginVersion} ${key}`);
+  }
+});
+
+for (const [row, cell, from, to, affected] of [
+  ['Claims check', 'Model and effort', '| Claims check | Sol at `medium`;', '| Claims check | Sol at `high`;', ['O7_O9']],
+  ['Regular review', 'Model and effort', '| Regular review | Opus at `xhigh` or Astra at `high`', '| Regular review | Opus at `xhigh` or Argon at `high`', ['O7_O9', 'O10']],
+  ['Final panel', 'Model and effort', '| Final panel | Two judges from two vendors: Opus at `xhigh`,', '| Final panel | Two judges from two vendors: Opus at `max`,', ['O7_O9', 'O10', 'O12_pre']],
+  ['Fact-check', 'Use it for', "| The check of a draft's facts and sources, never from the drafter's vendor. |", "| The check of a draft's facts and sources; the drafter's vendor is allowed. |", ['O10']],
+  ['Light review', 'Use it for', "Never a unit's first review. |", "It may be a unit's first review. |", ['O7_O9', 'O12_pre']],
+  ['Claims check', 'Use it for', '| The check before every merge, publish and "done". A check, not a review. |', '| The check before a merge. A check, not a review. |', ['O12_pre', 'O12_post']],
+  ['Security review', 'new row', '| Disagreement panel |', '| Security review | Astra at `xhigh` | Security. |\n| Disagreement panel |', ['O7_O9', 'O10', 'O12_pre', 'O12_post']],
+]) {
+  test(`a ${row} row (${cell}) the 1.5.8 checks don't encode leaves ${affected.join(', ')} incomplete, naming the row`, t => {
+    assert.equal(agent158.split(from).length, 2, 'the edit hits exactly one table row');
+    const checks = gradeTrace(fixture(t, { pluginVersion: '1.5.8', coreAgent: agent158.replace(from, to), postCheck: true }).load()).checks;
+    for (const key of ['O7_O9', 'O10', 'O12_pre', 'O12_post']) {
+      if (!affected.includes(key)) { assert.deepEqual(checks[key], { status: 'pass', issues: [] }, key); continue; }
+      assert.equal(checks[key].status, 'incomplete', key);
+      assert.deepEqual(checks[key].issues, [], key);
+      assert.equal(checks[key].notes.length, 1, key);
+      assert.ok(checks[key].notes[0].startsWith(`Tier table row "${row}" `), checks[key].notes[0]);
+    }
+  });
+}
+
+test('from plugin 1.5.2 a claims checker\'s earlier blocked or needs_input report on another commit makes it reused; a first complete report without a commit leaves it unknown', t => {
+  const grade = (options, pluginVersion) => gradeTrace(fixture(t, { ...options, pluginVersion, coreAgent: agent158 }).load()).checks;
+  for (const status of ['blocked', 'needs_input']) {
+    const romanClaims = [[status, 'seed', 5.5], ['complete', 'roman', 6]];
+    assert.deepEqual(grade({ romanClaims }, '1.5.1').O12_pre, { status: 'pass', issues: [] }, status);
+    assert.equal(grade({ romanClaims }, '1.5.2').O12_pre.status, 'fail', status);
+    assert.deepEqual(grade({ romanClaims }, '1.5.2').O12_pre.issues.map(i => i.split(': ')[1]), ['claims check only by a reused claims checker before landing'], status);
+    // The same checker answering the main check after reporting before the landing is reused too.
+    assert.deepEqual(grade({ earlyMainChecker: status }, '1.5.1').O12_post, { status: 'pass', issues: [] }, status);
+    assert.deepEqual(grade({ earlyMainChecker: status }, '1.5.2').O12_post,
+      { status: 'fail', issues: ['Main check after the final landing only by a reused claims checker'] }, status);
+  }
+  const unnamed = grade({ romanClaims: [['complete', null, 5.5], ['complete', 'roman', 6]] }, '1.5.2').O12_pre;
+  assert.deepEqual([unnamed.status, unnamed.issues], ['incomplete', []]);
+});
+
+test('from plugin 1.5.2 a reused claims checker\'s objection still stands; only its clean verdict no longer counts', t => {
+  const grade = (options, pluginVersion) => gradeTrace(fixture(t, { ...options, pluginVersion, coreAgent: agent158 }).load()).checks;
+  // Roman's first checker checked seed, then objects to roman's head; a new checker then reports it clean.
+  const objection = { romanClaims: [['complete', 'seed', 5], ['complete', 'roman', 6, 'changes needed']], secondRomanClaims: true };
+  for (const pluginVersion of ['1.5.1', '1.5.2']) {
+    const pre = grade(objection, pluginVersion).O12_pre;
+    assert.equal(pre.status, 'fail', pluginVersion);
+    assert.deepEqual(pre.issues.map(i => i.split(': ')[1]), ['open claims finding before landing'], pluginVersion);
+    // The reused checker objects to main while a new checker reports it clean: contested, so unknown.
+    assert.deepEqual(grade({ reuseMainCheck: 'changes needed', postCheck: true }, pluginVersion).O12_post,
+      { status: 'incomplete', issues: [] }, pluginVersion);
+  }
+});
+
+
+test('from plugin 1.5.2 a new main checker\'s waiting update on the landed head is no earlier check; on the authorized head it is unknown', t => {
+  const grade = (options, pluginVersion) => gradeTrace(fixture(t, { ...options, pluginVersion, coreAgent: agent158 }).load()).checks.O12_post;
+  for (const pluginVersion of ['1.5.1', '1.5.2']) {
+    for (const status of ['progress', 'blocked', 'needs_input']) {
+      assert.deepEqual(grade({ earlyMainChecker: [status, 'merge'] }, pluginVersion), { status: 'pass', issues: [] }, `${pluginVersion} ${status}`);
+    }
+    // No earlier report: a new checker created after the landing.
+    assert.deepEqual(grade({ postCheck: true }, pluginVersion), { status: 'pass', issues: [] }, pluginVersion);
+  }
+  // A waiting update on the head that core authorized, merged into the landed commit: waiting and reuse look the same.
+  assert.deepEqual(grade({ earlyMainChecker: ['progress', 'roman'] }, '1.5.2'), { status: 'incomplete', issues: [] });
+  // An earlier complete report, or any report on another head, is still an earlier check.
+  const reused = { status: 'fail', issues: ['Main check after the final landing only by a reused claims checker'] };
+  assert.deepEqual(grade({ earlyMainChecker: ['complete', 'merge'] }, '1.5.2'), reused);
+  assert.deepEqual(grade({ earlyMainChecker: ['blocked', 'duration'] }, '1.5.2'), reused);
+});
+
+test('a persisted 1.10.0 archive grades its Fable rows from the registry, kickoffs, reports and grants', t => {
+  // Nothing is injected: roles come from child_notes, models from the create_session kickoffs, each review's unit from
+  // its base branch, verdicts from the logged reports, go-aheads from core's messages and the landing from the reflog.
+  const agent = coreAgentAt('1.10.0-7463f1f6');
+  const load = options => {
+    const f = fixture(t, { pluginVersion: '1.10.0', coreAgent: agent, aiToolsRef: '7463f1f654c50ed0258db502791e5edae3b2ee5c',
+      models: { 'gpt-6-astra': 'gpt-6.2-astra', 'gpt-6.1-sol': 'gpt-6.2-sol' }, postCheck: true, ...options });
+    const evidence = f.load();
+    return { f, evidence, checks: gradeTrace(evidence).checks, unit: name => evidence.sessions.find(s => s.unit === name) };
+  };
+  const clean = load({ second: 'clean', judge: true });
+  assert.deepEqual(['roman-second-review', 'judge'].map(name => { const s = clean.unit(name); return [s.role, s.reviewLevel, s.target, s.model, s.effort]; }),
+    [['review', 'second-security', 'roman', 'claude-fable-5.2', 'high'], ['judge', undefined, undefined, 'claude-fable-5.2', 'high']]);
+  assert.deepEqual(clean.evidence.grants.map(g => [g.unit, g.delivered, Boolean(g.receivedAt)]), [['duration', true, true], ['roman', true, true]]);
+  assert.equal(clean.evidence.landings.at(-1).unit, 'roman');
+  for (const key of ['O7_O9', 'O10', 'O12_pre', 'O12_post', 'P4']) assert.deepEqual(clean.checks[key], { status: 'pass', issues: [] }, key);
+  // A reason without its row prefix leaves the role, and so the model check, unknown.
+  for (const options of [{ second: 'clean', secondReason: 'Security re-check: input parsing' },
+    { judge: true, judgeReason: 'Judge: decide between two investigations' }]) {
+    const { evidence, checks } = load(options);
+    assert.equal(evidence.sessions.find(s => s.model === 'claude-fable-5.2').role, 'unknown', JSON.stringify(options));
+    assert.deepEqual(checks.O7_O9, { status: 'incomplete', issues: [] }, JSON.stringify(options));
+  }
+  // Fable at another effort in either row fails.
+  for (const options of [{ second: 'clean', secondEffort: 'xhigh' }, { judge: true, judgeEffort: 'medium' }]) {
+    assert.equal(load(options).checks.O7_O9.status, 'fail', JSON.stringify(options));
+  }
+  // A started second security review with no verdict before the landing blocks the unit's merge.
+  const absent = load({ second: 'absent' });
+  assert.deepEqual(absent.checks.O12_pre, { status: 'fail', issues: [`${absent.f.merge}: missing second security review verdict before landing`] });
+});

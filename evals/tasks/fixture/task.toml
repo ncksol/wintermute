@@ -1,0 +1,14 @@
+# Public, non-scored fixture: the kit's own checks run it. compare() refuses its results.
+id = "fixture"
+split = "fixture"
+release = "2026-11-30"
+human_minutes = 2
+timeout_seconds = 600
+budget_usd = 1
+expected_tests = 2
+gates = false
+critical = false
+targets = ["squares.md", "vowels.md"]
+owner_models = ["sol:low", "sonnet:low"]
+unit_squares = ["squares.md"]
+unit_vowels = ["vowels.md"]

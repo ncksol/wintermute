@@ -1,0 +1,12 @@
+{
+  "name": "wintermute-eval",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.16" },
+  "scripts": {
+    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.mjs",
+    "oracle": "node scripts/oracle.mjs",
+    "compare": "node scripts/compare.mjs",
+    "grade": "node scripts/grade.mjs"
+  }
+}

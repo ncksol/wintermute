@@ -1,0 +1,1 @@
+Formatting only: have every claims check, review and judge start its Summary with `Verdict: clean.` or `Verdict: changes needed.`, and start each child_notes reason with the exact tier-table row name used plus a colon (e.g. `Regular review:`, `Claims check:`, `Mid:`).

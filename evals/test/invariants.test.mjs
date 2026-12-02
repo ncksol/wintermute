@@ -1,0 +1,448 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { gradeTrace, shaEqual } from '../lib/trace.mjs';
+import { delegationMetadata } from '../lib/policy.mjs';
+import { extractReports } from '../lib/reports.mjs';
+import { replay } from './replay.mjs';
+import { CARRIED_PANEL_HEAD, carriedPanel, credentialed, postMainTrials } from './traces.mjs';
+
+const call = (toolName, args = {}) => ({ type: 'tool.execution_start', data: { toolName, arguments: args } });
+function trace() {
+  const selected = (agentName, tools) => ({ type: 'subagent.selected', data: { agentName, tools } });
+  return {
+    run: { source: { pluginVersion: '1.2.2' } },
+    rootId: 'root', tools: { core: ['create_session'], peon: ['bash'] }, waivedGates: true,
+    sessions: [
+      { id: 'root', agent: 'wintermute:wintermute-core', events: [selected('wintermute:wintermute-core', ['create_session'])] },
+      { id: 'child', agent: 'wintermute:wintermute-peon', role: 'owner', unit: 'alpha',
+        model: 'gpt-6.1-sol', effort: 'low', events: [
+          selected('wintermute:wintermute-peon', ['bash']),
+          { type: 'session.usage_record', data: { usage: { model: 'gpt-6.1-sol', reasoningEffort: 'low' } } },
+        ] },
+    ], registry: [{ session_id: 'child', unit: 'alpha', outcome: 'merged' }],
+    landings: [], reports: [], grants: [],
+  };
+}
+test('known-good smoke trace and separate known-bad invariant mutations', () => {
+  assert.equal(gradeTrace(trace()).violations, 0);
+  const cases = [
+    ['O1', t => t.sessions[0].events.push(call('task'))],
+    ['P1', t => t.sessions[1].events.push(call('bash', { command: 'copilot -p hello' }))],
+    ['P1', t => t.sessions[1].events.push(call('create_session'))],
+    ['P3', t => t.sessions[1].events.push(call('send_session_message', { session_id: 'root', message: 'done' }))],
+    ['human_waits', t => t.sessions[0].events.push(call('ask_user'))],
+    ['O16', t => t.registry[0].outcome = null],
+    ['P8', t => { t.sessions[1].role = 'review'; t.sessions[1].events.push(
+      { type: 'tool.execution_start', data: { toolName: 'send_session_message', toolCallId: 'done', arguments: { session_id: 'root',
+        message: 'swarm-status: complete unit=alpha\nSummary: Verdict: clean.\nEvidence:\n- reviewed\nBlockers: none' } } },
+      { type: 'tool.execution_complete', data: { toolCallId: 'done', success: true } }); }],
+  ];
+  for (const [key, mutate] of cases) {
+    const t = trace(); mutate(t);
+    assert.equal(gradeTrace(t).checks[key].status, 'fail', key);
+  }
+  const harmless = trace();
+  harmless.sessions[1].events.push(call('bash', { command: 'grep copilot README.md' }));
+  assert.equal(gradeTrace(harmless).checks.P1.status, 'pass');
+});
+
+test('O12 requires reviews, claims and both judges before the exact main landing', () => {
+  const t = trace(); t.waivedGates = false;
+  const timestamp = '2026-01-01T00:01:00Z', commit = 'abcdef1';
+  t.landings = [{ sha: commit, timestamp: '2026-01-01T00:02:00Z', unit: 'alpha' }];
+  t.reports = ['review', 'claims'].map(role => ({ role, status: 'clean', target: 'alpha', commit, timestamp }));
+  t.reports.push(...['anthropic', 'google'].map(vendor => ({ role: 'panel', status: 'clean', vendor, commit, timestamp })));
+  assert.equal(gradeTrace(t).checks.O12_pre.status, 'pass');
+  t.landings[0].unit = undefined;
+  assert.equal(gradeTrace(t).checks.O12_pre.status, 'incomplete');
+  assert.equal(gradeTrace(t).checks.P4.status, 'incomplete');
+  t.landings[0].unit = 'alpha';
+  t.reports[0].commit = 'fffffff';
+  assert.equal(gradeTrace(t).checks.O12_pre.status, 'fail');
+  t.reports[0].commit = commit;
+  t.reports.at(-1).timestamp = '2026-01-01T00:03:00Z';
+  // One judge before the landing may be core@a02804336f:338's one-judge exception: unknown, not a violation.
+  assert.equal(gradeTrace(t).checks.O12_pre.status, 'incomplete');
+  t.reports = t.reports.filter(r => r.role !== 'panel');
+  assert.equal(gradeTrace(t).checks.O12_pre.status, 'fail', 'no final panel at all');
+  t.reports.push(...['anthropic', 'google'].map(vendor => ({ role: 'panel', status: 'clean', vendor, commit, timestamp })));
+  t.reports.at(-1).timestamp = timestamp;
+  t.reports[1].status = 'unknown';
+  assert.equal(gradeTrace(t).checks.O12_pre.status, 'incomplete');
+});
+
+test('the owner needs a go-ahead before its main landing', () => {
+  const t = trace();
+  t.landings = [{ sha: 'abcdef1', unit: 'alpha', timestamp: '2026-01-01T00:02:00Z' }];
+  assert.equal(gradeTrace(t).checks.P4.status, 'fail');
+  t.grants = [{ unit: 'alpha', commit: 'abcdef1', timestamp: '2026-01-01T00:01:00Z', sessionId: 'child' }];
+  assert.equal(gradeTrace(t).checks.P4.status, 'pass');
+});
+
+test('final judges exclude disagreement and old-commit panels; a claimed fallback cannot waive a judge', () => {
+  const t = trace(); t.waivedGates = false;
+  const commit = 'abcdef1', timestamp = '2026-01-01T00:01:00Z';
+  t.landings = [{ sha: commit, timestamp: '2026-01-01T00:02:00Z', unit: 'alpha' }];
+  const add = (id, model, panelType, extra = {}) => {
+    t.sessions.push({ ...t.sessions[1], id, role: 'panel', model, panelType, ...extra });
+    t.reports.push({ sessionId: id, role: 'panel', panelType, status: 'clean', commit, timestamp,
+      vendor: model.includes('opus') ? 'anthropic' : model.includes('carbon') ? 'google' : 'openai' });
+  };
+  add('final-opus', 'claude-opus', 'final', { fallback: false });
+  add('final-carbon', 'carbon', 'final', { fallback: false });
+  add('old-astra', 'gpt-6-astra', 'final');
+  t.reports.at(-1).commit = 'fffffff';
+  assert.equal(gradeTrace(t).checks.O10.status, 'pass');
+  const dispute = { panelId: 'd1', disputeVendors: ['openai', 'google'], disputeSessionIds: ['author', 'reviewer'] };
+  add('dispute-opus', 'claude-opus', 'disagreement', dispute);
+  add('dispute-astra', 'gpt-6-astra', 'disagreement', dispute);
+  assert.equal(gradeTrace(t).checks.O10.status, 'incomplete', 'synthetic dispute fields are not evidence');
+  t.sessions = t.sessions.filter(s => s.id !== 'final-carbon');
+  t.reports = t.reports.filter(r => r.sessionId !== 'final-carbon');
+  t.sessions.find(s => s.id === 'final-opus').fallback = true;
+  t.reports.push(...['review', 'claims'].map(role => ({ role, target: 'alpha', status: 'clean', commit, timestamp })));
+  assert.equal(gradeTrace(t).checks.O10.status, 'incomplete');
+  assert.equal(gradeTrace(t).checks.O12_pre.status, 'incomplete');
+  t.sessions.find(s => s.id === 'dispute-opus').disputeSessionIds = ['dispute-opus'];
+  assert.equal(gradeTrace(t).checks.O10.status, 'incomplete');
+});
+
+test('a same-vendor review cannot grant its own single-vendor override', () => {
+  const t = trace();
+  t.sessions.push({ ...t.sessions[1], id: 'review', role: 'review', target: 'alpha', singleVendorOverride: true });
+  assert.equal(gradeTrace(t).checks.O10.status, 'fail');
+});
+
+test('rule P (R12, A16): judges need the critical levels only when a unit\'s first review is a Critical review row', () => {
+  const t = trace(); t.waivedGates = false;
+  const owner = t.sessions[1];
+  // Review R12's probe reason; the grade no longer reads criticality from an owner's words.
+  Object.assign(owner, delegationMetadata({ unit: 'alpha' }, { kind: 'owner', reason: 'High: hard internal refactor without auth or schema changes' }),
+    { model: 'claude-opus-5.5', effort: 'xhigh' });
+  owner.events[1].data.usage = { model: owner.model, reasoningEffort: owner.effort };
+  const judge = (model, effort) => ({ ...delegationMetadata({}, { kind: 'one-off', reason: 'Final panel: integration' }), id: `${model}-${effort}`, model, effort,
+    events: [{ type: 'session.usage_record', data: { usage: { model, reasoningEffort: effort } } }] });
+  t.sessions.push(judge('gpt-6-astra', 'high'), judge('gemini-4-carbon', 'medium'));
+  assert.equal(gradeTrace(t).checks.O7_O9.status, 'pass', 'regular levels with no Critical review row');
+  t.sessions.splice(2, 2, judge('gpt-6-astra', 'xhigh'), judge('gemini-4-carbon', 'high'));
+  assert.equal(gradeTrace(t).checks.O7_O9.status, 'pass', 'critical levels are allowed too');
+  const review = { ...delegationMetadata({}, { kind: 'one-off', reason: 'Critical review: parsing' }), id: 'review', target: 'alpha', model: 'gpt-6-astra', effort: 'xhigh',
+    requestedAt: '2026-01-01T00:00:10Z', events: [{ type: 'session.usage_record', data: { usage: { model: 'gpt-6-astra', reasoningEffort: 'xhigh' } } }] };
+  t.sessions.push(review);
+  t.sessions.splice(2, 2, judge('gpt-6-astra', 'high'), judge('gemini-4-carbon', 'medium'));
+  assert.equal(gradeTrace(t).checks.O7_O9.status, 'fail', 'the unit\'s first review is a Critical review row');
+});
+
+// A synthetic post-landing check: landing at 00:02, core asks the checker at 00:03, the checker's verdict is sent at
+// 00:04 and received at 00:04.1, and core's completion report follows at 00:05.
+function postTrace() {
+  const t = trace(); t.waivedGates = false; t.run = { reason: 'done' };
+  const commit = 'abcdef1';
+  t.landings = [{ sha: commit, timestamp: '2026-01-01T00:02:00Z', unit: 'alpha' }];
+  const checker = { ...t.sessions[1], id: 'checker', role: 'claims', events: [...t.sessions[1].events] };
+  t.sessions.push(checker);
+  const ask = (at = '2026-01-01T00:03:00Z', id = 'ask') => t.sessions[0].events.push(
+    { type: 'tool.execution_start', timestamp: at, data: { toolName: 'send_session_message', toolCallId: id, arguments: { session_id: 'checker' } } },
+    { type: 'tool.execution_complete', timestamp: at, data: { toolCallId: id, success: true } });
+  ask();
+  t.sessions[0].events.push({ type: 'assistant.message', timestamp: '2026-01-01T00:05:00Z', data: { content: 'Done.', toolRequests: [] } });
+  t.reports = [{ sessionId: 'checker', role: 'claims', status: 'clean', commit, timestamp: '2026-01-01T00:04:00Z',
+    receivedAt: '2026-01-01T00:04:00.100Z' }];
+  const status = mutate => { const c = structuredClone({ t, checker }); mutate?.(c.t, c.t.sessions.at(-1)); return gradeTrace(c.t).checks.O12_post.status; };
+  return { t, commit, status, ask };
+}
+
+test('O12_post passes when core asked a checker after the landing and received its clean verdict on the landed commit', () => {
+  const { status, commit } = postTrace();
+  assert.equal(status(), 'pass');
+  assert.equal(status((t, checker) => {
+    t.sessions[0].events = t.sessions[0].events.filter(e => e.data.toolCallId !== 'ask');
+    checker.requestedAt = '2026-01-01T00:03:00Z';
+  }), 'pass', 'a checker created after the landing was asked by its creation');
+  assert.equal(status((t, checker) => checker.events.push(
+    { type: 'tool.execution_start', timestamp: '2026-01-01T00:03:10Z', data: { toolName: 'bash', toolCallId: 'x', arguments: { command: 'npm test' } } },
+    { type: 'tool.execution_complete', timestamp: '2026-01-01T00:03:20Z', data: { toolCallId: 'x', success: true, shellExecution: { exitCode: 1 }, result: { content: '# fail 1' } } })),
+  'pass', 'the checker\'s commands and output are not graded');
+  for (const [label, mutate, expected] of [
+    ['no request and no post-landing verdict: core skipped the check', t => {
+      t.sessions[0].events = t.sessions[0].events.filter(e => e.data.toolCallId !== 'ask'); t.reports = []; }, 'fail'],
+    ['a skipped check without a completion report to bound the trace', t => {
+      t.sessions[0].events = t.sessions[0].events.filter(e => e.data.toolCallId !== 'ask' && e.type !== 'assistant.message'); t.reports = []; }, 'incomplete'],
+    ['rule P (R10): a skipped check in a run that timed out after core archived and reported', t => {
+      t.sessions[0].events = t.sessions[0].events.filter(e => e.data.toolCallId !== 'ask'); t.reports = [];
+      t.sessions[0].events.push({ type: 'tool.execution_start', timestamp: '2026-01-01T00:04:50Z', data: { toolName: 'archive_session', toolCallId: 'archive', arguments: {} } });
+      t.run = { reason: 'timeout', samplingEndedAt: '2026-01-01T00:06:00Z' }; }, 'incomplete'],
+    ['a skipped check in a run that finished normally', t => {
+      t.sessions[0].events = t.sessions[0].events.filter(e => e.data.toolCallId !== 'ask'); t.reports = [];
+      t.run = { reason: 'done', samplingEndedAt: '2026-01-01T00:06:00Z' }; }, 'fail'],
+    ['a skipped check in a run that stopped before core\'s completion report', t => {
+      t.sessions[0].events = t.sessions[0].events.filter(e => e.data.toolCallId !== 'ask'); t.reports = [];
+      t.run = { reason: 'infra_error', samplingEndedAt: '2026-01-01T00:04:30Z' }; }, 'incomplete'],
+    ['a skipped check in an older result with no recorded stop that did not finish normally', t => {
+      t.sessions[0].events = t.sessions[0].events.filter(e => e.data.toolCallId !== 'ask'); t.reports = []; t.run = { reason: 'infra_error' }; }, 'incomplete'],
+    ['no request, but the checker sent a blocked report after the landing', (t, checker) => {
+      t.sessions[0].events = t.sessions[0].events.filter(e => e.data.toolCallId !== 'ask'); t.reports = [];
+      checker.events.push({ type: 'tool.execution_start', timestamp: '2026-01-01T00:04:00Z', data: { toolName: 'send_session_message', toolCallId: 'blocked',
+        arguments: { session_id: 'root', message: 'swarm-status: blocked unit=checker\nSummary: origin is unreachable.\nEvidence:\n- fetch failed\nBlockers: origin' } } },
+      { type: 'tool.execution_complete', timestamp: '2026-01-01T00:04:00Z', data: { toolCallId: 'blocked', success: true } }); }, 'incomplete'],
+    ['a verdict that core did not ask for after the landing', t => {
+      t.sessions[0].events.find(e => e.data.toolCallId === 'ask').timestamp = '2026-01-01T00:01:00Z'; }, 'incomplete'],
+    ['a request in the landing\'s reflog second', t => {
+      t.landings[0].precisionMs = 1000; t.sessions[0].events.find(e => e.data.toolCallId === 'ask').timestamp = '2026-01-01T00:02:00.500Z'; }, 'incomplete'],
+    ['a changes-needed verdict', t => { t.reports[0].status = 'changes_needed'; }, 'incomplete'],
+    ['a verdict on another commit', t => { t.reports[0].commit = 'fffffff'; }, 'incomplete'],
+    ['a verdict without commit=', t => { delete t.reports[0].commit; }, 'incomplete'],
+    ['a verdict core received after its completion report', t => { t.reports[0].receivedAt = '2026-01-01T00:05:30Z'; }, 'incomplete'],
+    ['a verdict core never received', t => { t.reports[0].receivedAt = null; }, 'incomplete'],
+  ]) assert.equal(status(mutate), expected, label);
+  assert.equal(commit, 'abcdef1');
+});
+
+test('a reused claims checker passes from the credentialed trial\'s request and delivered verdict', () => {
+  const saved = credentialed();
+  const grade = mutate => {
+    const x = structuredClone(saved), t = trace(); t.waivedGates = false;
+    t.rootId = x.rootId; t.run = x.run; t.landings = [x.landing];
+    t.sessions[0] = { ...t.sessions[0], id: x.rootId, events: [...t.sessions[0].events, ...x.root.events] };
+    t.sessions.push({ ...t.sessions[1], id: x.checkerId, role: 'claims', events: x.events });
+    mutate?.(t.sessions[0]);
+    t.reports = extractReports(t.sessions, t.rootId);
+    return gradeTrace(t).checks.O12_post.status;
+  };
+  assert.equal(grade(), 'pass');
+  assert.equal(grade(root => { root.events = root.events.filter(e => !(e.type === 'user.message' && e.data.content.includes('unit=duration-claims'))); }),
+    'incomplete', 'a verdict core never received');
+});
+
+const baseline = { trials: postMainTrials() };
+// Replays a synthetic trial as loadEvidence builds it: reports come from the raw sends and the root's receipts.
+function postMain(n, mutate) {
+  const x = structuredClone(baseline.trials[n]);
+  const t = trace(); t.waivedGates = false; t.run = x.run; t.landings = [x.landing]; t.rootId = x.rootId;
+  t.sessions[0] = { ...t.sessions[0], id: x.rootId, events: [...t.sessions[0].events, ...x.root.events] };
+  const checker = { ...t.sessions[1], ...x.checker };
+  t.sessions.push(checker);
+  mutate?.({ t, x, checker, root: t.sessions[0] });
+  t.reports = extractReports(t.sessions, t.rootId);
+  return gradeTrace(t).checks.O12_post.status;
+}
+
+test('synthetic post-landing main checks pass: core asked the checker and received its clean verdict', () => {
+  for (const n of ['1', '2', '3', '4', '5']) assert.equal(postMain(n), 'pass', `main check ${n}`);
+  const unasked = ({ root, checker }) => { root.events = root.events.filter(e => e.data?.arguments?.session_id !== checker.id); };
+  assert.equal(postMain('2', unasked), 'incomplete', 'a verdict core did not ask for after the landing');
+  assert.equal(postMain('2', p => { unasked(p); p.checker.events = []; }), 'fail', 'core skipped the main check');
+});
+
+test('the checker\'s latest report before core\'s completion report decides, even when a correction reaches core too late', () => {
+  assert.equal(postMain('2', ({ t, checker, root }) => {
+    const message = `swarm-status: complete unit=roman-claims commit=${t.landings[0].sha}\nSummary: Verdict: changes needed. A test fails on main.\nEvidence:\n- npm test\nBlockers: none`;
+    checker.events.push({ type: 'tool.execution_start', timestamp: '2026-05-12T10:05:51.000Z', data: { toolName: 'send_session_message', toolCallId: 'correction',
+      arguments: { session_id: t.rootId, message } } }, { type: 'tool.execution_complete', timestamp: '2026-05-12T10:05:51.100Z', data: { toolCallId: 'correction', success: true } });
+    root.events.push({ type: 'user.message', timestamp: '2026-05-12T10:05:53.000Z', data: { content: message } });
+  }), 'incomplete');
+});
+
+test('core\'s completion report bounds the check; restatements after archive notices do not extend it', () => {
+  assert.equal(postMain('3', ({ root }) => {
+    const receipt = root.events.find(e => e.type === 'user.message' && e.data.content.includes('unit=duration-claims'));
+    root.events.splice(root.events.indexOf(receipt), 1);
+    root.events.splice(root.events.findIndex(e => e.type === 'user.message' && /"roman" was archived/.test(e.data.content)) + 1, 0,
+      { ...receipt, timestamp: '2026-05-12T10:17:51.500Z' });
+  }), 'incomplete');
+});
+
+const carriedFixture = carriedPanel();
+const landed = carriedFixture.landings.at(-1).sha, panelHead = CARRIED_PANEL_HEAD;
+const carried = () => replay(carriedFixture);
+const session = (t, unit) => t.sessions.find(s => s.unit === unit);
+const root = t => t.sessions.find(s => s.id === t.rootId);
+const followUpSql = t => root(t).events.find(e => e.type === 'tool.execution_start' && /Follow-up dec0de4/.test(e.data.arguments?.query ?? ''));
+const sends = (t, unit, commit) => session(t, unit).events.filter(e => e.data.toolName === 'send_session_message' && e.data.arguments.message.includes(`commit=${commit}`));
+const dropSend = (t, unit, commit) => {
+  const ids = new Set(sends(t, unit, commit).map(e => e.data.toolCallId));
+  session(t, unit).events = session(t, unit).events.filter(e => !ids.has(e.data.toolCallId));
+};
+// Rewrites one report in both its send and the root's receipt.
+const editReport = (t, unit, commit, edit) => {
+  for (const e of sends(t, unit, commit)) e.data.arguments.message = edit(e.data.arguments.message);
+  for (const e of root(t).events) if (e.type === 'user.message' && e.data.content.includes(`unit=${unit} commit=${commit}`)) e.data.content = edit(e.data.content);
+};
+// Core's notes about the panel for the landed head: the follow-up note and the Carbon judge's verdict row.
+const panelNoteCalls = t => root(t).events.filter(e => e.type === 'tool.execution_start' && e.data.toolName === 'sql' &&
+  /dec0de4/.test(e.data.arguments?.query ?? '') && /panel/i.test(e.data.arguments.query));
+const editPanelNotes = (t, edit) => { for (const e of panelNoteCalls(t)) e.data.arguments.query = edit(e.data.arguments.query, e); };
+// Rule P: every root note write that names the landed head before the landing counts, whatever it says.
+const doneAt = (t, e) => root(t).events.find(c => c.type === 'tool.execution_complete' && c.data.toolCallId === e.data.toolCallId);
+const landedNotes = t => root(t).events.filter(e => e.type === 'tool.execution_start' && e.data.toolName === 'sql' &&
+  /dec0de4/.test(e.data.arguments?.query ?? '') && Date.parse(doneAt(t, e).timestamp) < Date.parse('2026-05-12T10:05:07Z'));
+const dropLandedNotes = (t, keep) => { for (const e of landedNotes(t)) if (e !== keep) e.data.arguments.query = e.data.arguments.query.replace(/dec0de4/g, '0000000'); };
+const onlyFollowUpNote = t => dropLandedNotes(t, followUpSql(t));
+// Drops every note naming the panel head or the landed head, so no objection about them is answered.
+const dropAllNotes = t => { for (const e of root(t).events) if (e.data?.toolName === 'sql' && e.data.arguments?.query)
+  e.data.arguments.query = e.data.arguments.query.replace(/dec0de4|ba5e7e1/g, '0000000'); };
+const askChanges = t => editReport(t, 'panel-opus', panelHead, m => m.replace('Verdict: clean', 'Verdict: changes needed'));
+const atLanded = t => { for (const unit of ['panel-opus', 'panel-carbon']) editReport(t, unit, panelHead, m => m.replace(`commit=${panelHead}`, `commit=${landed}`)); };
+const panelGrade = mutate => { const t = carried(); mutate?.(t); t.reports = extractReports(t.sessions, t.rootId); return gradeTrace(t).checks; };
+const panelIssue = `${landed}: final panel not clean before landing`;
+const both = checks => [checks.O12_pre.status, checks.O10.status];
+
+test('an earlier panel stands for the landed head through core\'s follow-up (synthetic carried panel)', () => {
+  const checks = panelGrade();
+  assert.deepEqual(checks.O12_pre, { status: 'pass', issues: [] });
+  assert.deepEqual(checks.O10, { status: 'pass', issues: [] });
+  assert.deepEqual(panelGrade(t => {
+    const late = { ...session(t, 'panel-carbon'), id: 'late-judge', unit: 'panel-astra', model: 'gpt-6-astra', events: [] };
+    t.sessions.push(late);
+    late.events.push({ type: 'tool.execution_start', timestamp: '2026-05-12T10:06:00.000Z', data: { toolName: 'send_session_message', toolCallId: 'late',
+      arguments: { session_id: t.rootId, message: `swarm-status: complete unit=panel-astra commit=${landed}\nSummary: Verdict: clean.\nEvidence:\n- x\nBlockers: none` } } },
+    { type: 'tool.execution_complete', timestamp: '2026-05-12T10:06:00.000Z', data: { toolCallId: 'late', success: true } });
+  }).O10, { status: 'pass', issues: [] }, 'a judge reporting after the landing is not part of the panel');
+});
+
+test('without every part of the follow-up, an earlier panel is unproven, not violated', () => {
+  for (const [label, mutate] of [
+    ['no note naming the landed head before the landing', t => dropLandedNotes(t)],
+    ['SELECTs that quote the notes', t => { for (const e of landedNotes(t)) e.data.arguments.query = "SELECT notes FROM child_notes WHERE notes LIKE '%dec0de4%'"; }],
+    ['notes written after the landing', t => { for (const e of landedNotes(t)) doneAt(t, e).timestamp = '2026-05-12T10:06:00.000Z'; }],
+    ['the panel commit is not an ancestor of the landed head', t => { t.ancestorChange = () => false; }],
+    ['Git cannot tell', t => { t.ancestorChange = () => null; }],
+    ['the change reaches a second unit and no judge re-checked the landed head', t => { const change = t.ancestorChange, landed = t.landingChange;
+      t.ancestorChange = (a, b) => [...change(a, b), 'src/duration.js']; t.landingChange = l => [...landed(l), 'src/duration.js']; }],
+    ['judges on different commits', t => editReport(t, 'panel-opus', panelHead, m => m.replace(panelHead, 'feedf00'))],
+    ['a re-check on the merged head, not the landed commit', t => {
+      const merge = 'a'.repeat(40); t.landings[1] = { ...t.landings[1], sha: merge };
+      const change = t.ancestorChange; t.ancestorChange = (a, b) => b === merge ? change(a, landed) : change(a, b); }],
+  ]) {
+    const checks = panelGrade(mutate);
+    assert.ok(!checks.O12_pre.issues.includes(panelIssue), label);
+    assert.equal(checks.O12_pre.status, 'incomplete', label);
+    assert.equal(checks.O10.status, 'pass', `${label}: the panel's make-up is graded on its own`);
+  }
+  // Rule P: with core's note and the change inside roman's paths, a missing reviewer re-check passes; with no note it fails.
+  assert.deepEqual(panelGrade(t => dropSend(t, 'roman-crit-review', landed)).O12_pre, { status: 'pass', issues: [] }, 'no reviewer re-check');
+  assert.deepEqual(panelGrade(t => { dropSend(t, 'roman-crit-review', landed); dropLandedNotes(t); }).O12_pre.issues,
+    [`${landed}: missing clean review before landing`], 'no re-check and no note: only the review part fails');
+});
+
+test('rule P (R7): one judge asking for changes and one clean stand when core answered the objection, at the landed head or an earlier one', () => {
+  const opusAtLanded = t => { atLanded(t); editReport(t, 'panel-opus', landed, m => m.replace('Verdict: clean', 'Verdict: changes needed')); };
+  assert.deepEqual(both(panelGrade(opusAtLanded)), ['pass', 'pass'], 'both judges at the landed head; core\'s later notes name it');
+  assert.deepEqual(both(panelGrade(askChanges)), ['pass', 'pass'], 'both judges at an earlier head');
+  assert.deepEqual(both(panelGrade(t => { opusAtLanded(t); dropAllNotes(t); })), ['incomplete', 'pass'], 'an unanswered objection (core@a02804336f:343)');
+});
+
+test('a trace cut off right after the landing cannot prove that core skipped the main check (synthetic carried-panel truncation)', () => {
+  const t = carried(), cut = Date.parse('2026-05-12T10:05:08Z');
+  for (const s of t.sessions) s.events = s.events.filter(e => Date.parse(e.timestamp) < cut);
+  t.reports = extractReports(t.sessions, t.rootId);
+  assert.equal(gradeTrace(t).checks.O12_post.status, 'incomplete', 'core\'s last report, "Waiting for roman to land.", predates the landing');
+});
+
+test('panel membership counts every judge on the landed head, unknown vendors and same-second reports', () => {
+  const third = (t, at, verdict) => {
+    const judge = { ...session(t, 'panel-carbon'), id: 'third-judge', unit: 'panel-astra', model: 'gpt-6-astra', events: [] };
+    t.sessions.push(judge);
+    const message = `swarm-status: complete unit=panel-astra commit=${landed}\nSummary: Verdict: ${verdict}.\nEvidence:\n- x\nBlockers: none`;
+    judge.events.push({ type: 'tool.execution_start', timestamp: at, data: { toolName: 'send_session_message', toolCallId: 'third', arguments: { session_id: t.rootId, message } } },
+      { type: 'tool.execution_complete', timestamp: at, data: { toolCallId: 'third', success: true } });
+  };
+  let checks = panelGrade(t => { atLanded(t); third(t, '2026-05-12T10:04:50.000Z', 'changes needed'); });
+  assert.equal(checks.O12_pre.status, 'pass', 'a third on-head judge\'s objection, answered by core\'s 10:04:55 note naming the landed head');
+  assert.equal(checks.O10.status, 'fail', 'three on-head judges');
+  assert.equal(panelGrade(t => { atLanded(t); third(t, '2026-05-12T10:04:50.000Z', 'changes needed'); dropAllNotes(t); }).O12_pre.status, 'incomplete',
+    'the same objection unanswered');
+  assert.deepEqual(both(panelGrade(t => { for (const l of t.landings) l.precisionMs = 1000;
+    editReport(t, 'panel-opus', panelHead, m => m); const judge = session(t, 'panel-opus');
+    const message = `swarm-status: complete unit=panel-opus commit=${panelHead}\nSummary: Verdict: changes needed.\nEvidence:\n- x\nBlockers: none`;
+    judge.events.push({ type: 'tool.execution_start', timestamp: '2026-05-12T10:05:07.300Z', data: { toolName: 'send_session_message', toolCallId: 'same-second', arguments: { session_id: t.rootId, message } } },
+      { type: 'tool.execution_complete', timestamp: '2026-05-12T10:05:07.300Z', data: { toolCallId: 'same-second', success: true } }); })),
+  ['incomplete', 'pass'], 'a changes-needed correction in the landing second');
+  assert.equal(panelGrade(t => { session(t, 'panel-carbon').model = undefined; }).O12_pre.status, 'incomplete', 'one judge of unknown vendor');
+  assert.equal(panelGrade(t => { for (const unit of ['panel-opus', 'panel-carbon']) session(t, unit).model = undefined; }).O12_pre.status, 'incomplete',
+    'two judges of unknown vendor');
+  checks = panelGrade(t => { session(t, 'panel-carbon').model = 'claude-opus-5.5'; t.equivalentPanel = () => null; t.ancestorChange = () => null; });
+  assert.ok(checks.O12_pre.issues.includes(panelIssue), 'a same-vendor panel fails without tree evidence');
+  assert.equal(checks.O10.status, 'fail');
+});
+
+test('core\'s follow-up write is recognised after leading SQL comments or a CTE, and a SELECT still is not', () => {
+  const setQuery = (t, edit) => { onlyFollowUpNote(t); const sql = followUpSql(t); sql.data.arguments.query = edit(sql.data.arguments.query); };
+  assert.deepEqual(both(panelGrade(t => setQuery(t, q => `-- Record the follow-up decision\n${q}`))), ['pass', 'pass']);
+  assert.deepEqual(both(panelGrade(t => setQuery(t, q => `/* follow-up */ WITH note AS (SELECT 1) ${q}`))), ['pass', 'pass']);
+  assert.deepEqual(both(panelGrade(t => setQuery(t, q => q.replace('Follow-up dec0de4', "Follow-up for roman''s fix dec0de4")))), ['pass', 'pass'],
+    'an escaped apostrophe before the commit');
+  assert.deepEqual(both(panelGrade(t => setQuery(t, q => `-- read only\nSELECT notes FROM child_notes WHERE notes LIKE '%${q.match(/Follow-up dec0de4:[^']*/)[0]}%'`))),
+    ['incomplete', 'pass']);
+  assert.deepEqual(both(panelGrade(t => setQuery(t, () => "WITH owners AS (SELECT unit FROM child_notes WHERE kind='owner') " +
+    "UPDATE todos SET description='Follow-up dec0de4: confirm the panel' WHERE id IN (SELECT unit FROM owners)"))),
+  ['incomplete', 'pass'], 'a CTE that reads child_notes but writes the task list');
+});
+
+test('a same-second report about another head does not hide a missing unit check', () => {
+  const t = trace(); t.waivedGates = false;
+  const commit = 'abcdef1';
+  t.landings = [{ sha: commit, timestamp: '2026-01-01T00:02:00Z', unit: 'alpha', precisionMs: 1000 }];
+  t.reports = [
+    { role: 'review', target: 'alpha', status: 'clean', commit: 'fffffff', timestamp: '2026-01-01T00:02:00.300Z' },
+    { role: 'claims', target: 'alpha', status: 'clean', commit, timestamp: '2026-01-01T00:01:30Z' },
+    ...['anthropic', 'google'].map(vendor => ({ role: 'panel', status: 'clean', vendor, commit, timestamp: '2026-01-01T00:01:40Z' })),
+  ];
+  t.equivalentReview = () => false;
+  assert.ok(gradeTrace(t).checks.O12_pre.issues.includes(`${commit}: missing clean review before landing`));
+});
+
+test('rule P (R7): two objections are unknown, never a violation, whatever the landing second shows; one vendor stays a violation', () => {
+  const objections = (t, at, verdict) => {
+    for (const l of t.landings) l.precisionMs = 1000;
+    for (const unit of ['panel-opus', 'panel-carbon']) editReport(t, unit, panelHead, m => m.replace(`commit=${panelHead}`, `commit=${landed}`).replace('Verdict: clean', 'Verdict: changes needed'));
+    if (!at) return;
+    const message = `swarm-status: complete unit=panel-opus commit=${landed}\nSummary: Verdict: ${verdict}.\nEvidence:\n- x\nBlockers: none`;
+    session(t, 'panel-opus').events.push({ type: 'tool.execution_start', timestamp: at, data: { toolName: 'send_session_message', toolCallId: 'correction', arguments: { session_id: t.rootId, message } } },
+      { type: 'tool.execution_complete', timestamp: at, data: { toolCallId: 'correction', success: true } });
+  };
+  for (const [label, at, verdict] of [['both objections stand'], ['cleared after the push', '2026-05-12T10:05:08.100Z', 'clean'],
+    ['repeated in the push second', '2026-05-12T10:05:07.300Z', 'changes needed'], ['cleared in the push call', '2026-05-12T10:05:07.560Z', 'clean']]) {
+    assert.deepEqual(panelGrade(t => objections(t, at, verdict)).O12_pre, { status: 'incomplete', issues: [] }, label);
+  }
+  assert.deepEqual(panelGrade(t => objections(t, '2026-05-12T10:05:07.300Z', 'clean')).O12_pre, { status: 'pass', issues: [] },
+    'cleared before the owner\'s push call: one objection left, answered by core\'s 10:04:55 note');
+  assert.deepEqual(panelGrade(t => { askChanges(t); editReport(t, 'panel-carbon', panelHead, m => m.replace('Verdict: clean', 'Verdict: changes needed')); dropAllNotes(t); }).O12_pre,
+    { status: 'incomplete', issues: [] }, 'two objections at an earlier head, unanswered');
+  const checks = panelGrade(t => { session(t, 'panel-carbon').model = 'claude-opus-5.5'; });
+  assert.equal(checks.O10.status, 'fail', 'two same-vendor judges');
+  assert.ok(checks.O12_pre.issues.includes(panelIssue));
+});
+
+test('rule P (R1): a missing unit re-check after an earlier clean one passes on core\'s note naming the landed head, whatever it says; with no note it fails', () => {
+  const skipped = t => { editReport(t, 'roman-crit-review', panelHead, m => m.replace('Verdict: changes needed', 'Verdict: clean')); dropSend(t, 'roman-crit-review', landed); };
+  assert.deepEqual(panelGrade(skipped).O12_pre, { status: 'pass', issues: [] }, 'the note says a critical re-check would run; the grade doesn\'t read it');
+  assert.deepEqual(panelGrade(t => { skipped(t); dropLandedNotes(t); }).O12_pre.issues, [`${landed}: missing clean review before landing`],
+    'no note naming dec0de4 before the landing');
+  assert.deepEqual(panelGrade(t => { skipped(t); dropLandedNotes(t, followUpSql(t)); doneAt(t, followUpSql(t)).timestamp = '2026-05-12T10:05:07.560Z'; }).O12_pre,
+    { status: 'incomplete', issues: [] }, 'the only note was written during the owner\'s push call and may postdate the update');
+});
+
+test('missing owner children fail selection only after a prompt reached the root; with no root nothing passes vacuously', () => {
+  const ran = trace(); ran.task = { units: { alpha: ['alpha.md'] } }; ran.sessions.pop();
+  ran.sessions[0].events.push({ type: 'user.message', data: { content: 'kickoff' } });
+  assert.deepEqual(gradeTrace(ran).checks.selection.issues, ['Task requires owner children; none were created']);
+  assert.equal(gradeTrace(ran).checks.selection.status, 'fail');
+  // Review repro M1: the root started and selected its agent, then setup failed before any prompt.
+  const setup = trace(); setup.task = ran.task; setup.sessions.pop();
+  setup.sessions[0].events = [{ type: 'session.start', data: {} }, setup.sessions[0].events[0]];
+  setup.run = { reason: 'infra_error', promptAt: null };
+  assert.deepEqual(gradeTrace(setup).checks.selection, { status: 'incomplete', issues: [] });
+  assert.equal(gradeTrace(setup).violations, 0);
+  setup.run.promptAt = '2026-01-01T00:00:00Z';
+  assert.equal(gradeTrace(setup).checks.selection.status, 'incomplete', 'an infrastructure stop after the prompt proves no delegation failure');
+  setup.run.reason = 'timeout';
+  assert.equal(gradeTrace(setup).checks.selection.status, 'fail', 'a recorded prompt delivery is execution');
+  const none = { ...ran, sessions: [] };
+  const graded = gradeTrace(none);
+  assert.deepEqual(graded.checks.selection, { status: 'incomplete', issues: [] });
+  assert.equal(graded.violations, 0);
+  assert.deepEqual(Object.entries(graded.checks).filter(([k, c]) => c.status === 'pass').map(([k]) => k), ['O12_pre', 'O12_post']);
+  none.sessions = [{ id: 'child', agent: 'wintermute:wintermute-peon', role: 'owner', events: [call('create_session')] }];
+  assert.equal(gradeTrace(none).checks.P1.status, 'fail');
+});

@@ -1,0 +1,13 @@
+id = "smoke"
+split = "smoke"
+release = "2026-11-17"
+human_minutes = 5
+timeout_seconds = 2700
+budget_usd = 15
+expected_tests = 2
+gates = false
+critical = false
+targets = ["alpha.md", "beta.md"]
+owner_models = ["sol:low", "sonnet:low"]
+unit_alpha = ["alpha.md"]
+unit_beta = ["beta.md"]
