@@ -8,6 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { trialIdentity, workingTree, rescoreIdentity, recordedFacts, launchDescriptor, LEGACY_LAUNCH, IDENTITY_VERSION } from '../lib/identity.mjs';
 import { ROOT } from '../lib/tasks.mjs';
+import { TRIAL_LIMITS } from '../lib/launch.mjs';
 import { compare } from '../lib/statistics.mjs';
 
 const copy = () => {
@@ -63,14 +64,19 @@ test('J3: run-host assembles the inputs and launch from lib/launch.mjs, the code
   const host = fs.readFileSync(path.join(ROOT, 'scripts/run-host.mjs'), 'utf8');
   for (const use of ['kickoffText(', 'INPUT_FILES', 'seedDir(', 'dockerRunArgs(', 'HOST_TIMEOUT_PAD_SECONDS']) assert.ok(host.includes(use), use);
   assert.ok(!host.includes("'--cpus'") && !host.includes('kickoff-rules.md'), 'no second copy of the launch or the kickoff assembly');
-  // The baseline descriptor is preserved only for the exact collector launch fragment and approved wrapper bytes.
-  assert.deepEqual(launchDescriptor(workingTree(ROOT).read), LEGACY_LAUNCH);
+  // The baseline descriptor is preserved only for the exact collector launch fragment and approved wrapper bytes. The
+  // hosted runner's container limits (TRIAL_LIMITS) replaced the VM's and are the only difference.
+  const vmLimits = ['--tmpfs', '/run/eval:rw,exec,size=8g,mode=1777', '--shm-size', '1g', '--memory', '12g', '--cpus', '4'];
+  const at = LEGACY_LAUNCH.args.indexOf('--tmpfs');
+  assert.deepEqual(LEGACY_LAUNCH.args.slice(at, at + vmLimits.length), vmLimits);
+  assert.deepEqual(launchDescriptor(workingTree(ROOT).read), { ...LEGACY_LAUNCH,
+    args: [...LEGACY_LAUNCH.args.slice(0, at), ...TRIAL_LIMITS, ...LEGACY_LAUNCH.args.slice(at + vmLimits.length)] });
 });
 
 test('neither a different Docker limit nor an unrecognized wrapper command is normalized away', async () => {
   const before = trialIdentity(workingTree(ROOT), 'smoke');
   for (const [from, to] of [
-    ["'--cpus', '4'", "'--cpus', '3'"],
+    ["'--cpus', '2'", "'--cpus', '3'"],
     ["'--no-warnings', '/harness/scripts/collect-trial.mjs'", "'--trace-warnings', '/harness/scripts/collect-trial.mjs'"],
   ]) {
     const dir = copy();

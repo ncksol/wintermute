@@ -6,7 +6,8 @@ import path from 'node:path';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { ROOT } from '../lib/tasks.mjs';
-import { readImagePin, verifyPinnedImage, pinnedIds, pinImage, readTarFiles } from '../lib/image.mjs';
+import { readImagePin, verifyPinnedImage, pinnedIds, pinImage, readTarFiles, REGISTRY_REPOSITORY, pullPinned, mismatchRefused, verifiedImageId,
+  pinRemote } from '../lib/image.mjs';
 
 // The 1.6.0 baseline's pin (run 45023314517), kept as a fixture so that a new image-pin.json doesn't break these tests:
 // the runner's image is index ba9994f2, whose arm64 manifest 1d4575d9 names config e2c5e190; a restore from the backup
@@ -159,4 +160,85 @@ test('a new pin never moves an existing config tag or overwrites a backup, and r
     assert.throws(() => pinImage('wintermute-eval-base:candidate-3', { platform: 'linux/arm64', dir, docker: fakeDocker(tags) }), /--provenance=false/);
     assert.deepEqual(fs.readdirSync(dir), [], 'no partial archive left');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+const REGISTERED = { ...BASELINE, registry: { repository: REGISTRY_REPOSITORY, digest: INDEX } };
+const recorder = (answer = () => '') => { const calls = []; const docker = (...args) => { calls.push(args); return answer(args); }; return { calls, docker }; };
+
+test('a registry pin must name the GHCR repository and a pinned digest that resolves to its config', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eval-registry-pin-'));
+  try {
+    const read = pin => { fs.writeFileSync(path.join(dir, 'image-pin.json'), JSON.stringify(pin)); return readImagePin(dir); };
+    assert.deepEqual(read(REGISTERED).registry, REGISTERED.registry);
+    assert.equal(read(BASELINE).registry, undefined, 'a pin without a registry still reads');
+    for (const registry of [{ repository: 'ghcr.io/someone/else', digest: INDEX }, { repository: REGISTRY_REPOSITORY, digest: OLDER },
+      { repository: REGISTRY_REPOSITORY, digest: 'latest' }, null]) {
+      assert.throws(() => read({ ...BASELINE, registry }), /Invalid image-pin.json registry/, JSON.stringify(registry));
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('eval-run pulls the registry digest, runs the config check, and only then tags it with the pin tag', () => {
+  const ref = `${REGISTRY_REPOSITORY}@${INDEX}`;
+  const ok = recorder();
+  assert.deepEqual(pullPinned(REGISTERED, { docker: ok.docker, imageId: host(INDEX) }),
+    { failure: null, digest: INDEX, config: BASELINE_CONFIG, id: INDEX, reason: null });
+  assert.deepEqual(ok.calls, [['pull', '--platform', 'linux/arm64', ref], ['tag', ref, BASELINE.tag]]);
+  // A refused image never gets the pin tag, so no later step can start it by that name.
+  const refused = recorder();
+  const mismatch = pullPinned(REGISTERED, { docker: refused.docker, imageId: host(OLDER) });
+  assert.equal(mismatch.failure, 'image_mismatch');
+  assert.equal(mismatch.id, null);
+  assert.deepEqual(refused.calls, [['pull', '--platform', 'linux/arm64', ref]]);
+  // The tag must resolve to the image the check accepted.
+  const moved = pullPinned(REGISTERED, { docker: recorder().docker, imageId: name => name === ref ? INDEX : OLDER });
+  assert.equal(moved.failure, 'image_mismatch');
+  const down = pullPinned(REGISTERED, { docker: () => { throw Object.assign(new Error('x'), { stderr: 'denied: unauthorized\n' }); }, imageId: host(INDEX) });
+  assert.deepEqual([down.failure, down.reason], ['image_unavailable', 'denied: unauthorized']);
+  const none = recorder();
+  assert.equal(pullPinned(BASELINE, { docker: none.docker }).failure, 'image_unavailable');
+  assert.deepEqual(none.calls, []);
+});
+
+test('later check steps run only the image id the image step verified, checked again against the pin', () => {
+  const fact = { failure: null, id: INDEX };
+  assert.equal(verifiedImageId(fact, BASELINE, host(INDEX)), INDEX);
+  for (const bad of [null, { failure: 'image_mismatch', id: INDEX }, { failure: null, id: null }, { failure: null, id: BASELINE.tag },
+    { id: INDEX }]) {
+    assert.throws(() => verifiedImageId(bad, BASELINE, host(INDEX)), /No verified eval image/, JSON.stringify(bad));
+  }
+  assert.throws(() => verifiedImageId(fact, BASELINE, host(OLDER)), /is not the pinned eval image/);
+  assert.throws(() => verifiedImageId(fact, BASELINE, () => MANIFEST), /No verified eval image/);
+});
+
+test('the mismatch probe commits a relabelled copy, expects the config check to refuse it, and removes it', () => {
+  const run = recorder(args => args[0] === 'create' ? 'cid\n' : '');
+  assert.equal(mismatchRefused(BASELINE, { image: INDEX, docker: run.docker, imageId: host(OLDER), nonce: 'n1' }), true);
+  assert.deepEqual(run.calls, [['create', '--pull', 'never', '--label', 'wintermute-eval=1', INDEX, 'true'],
+    ['commit', '--change', 'LABEL wintermute-eval-mismatch=n1', 'cid', 'wintermute-eval-mismatch:n1'],
+    ['rm', '--force', 'cid'], ['image', 'rm', '--force', 'wintermute-eval-mismatch:n1']]);
+  assert.equal(mismatchRefused(BASELINE, { image: INDEX, docker: recorder(() => 'cid').docker, imageId: host(INDEX), nonce: 'n2' }), false,
+    'a copy the check accepts is a failed probe');
+  assert.throws(() => mismatchRefused(BASELINE, { docker: recorder(() => 'cid').docker }), /verified image id/);
+});
+
+test('pin-remote pins a pushed tag from its raw manifests and checks it is the image built here', () => {
+  const tag = `${REGISTRY_REPOSITORY}:candidate-7`;
+  const registry = (blobs = BASELINE.blobs) => recorder(args => args.includes('--format') ? `${INDEX}\n`
+    : `${blobs[args.at(-1).split('@')[1]]}\n`);
+  const run = registry();
+  const pin = pinRemote(tag, { platform: 'linux/arm64', docker: run.docker, imageId: host(INDEX) });
+  assert.deepEqual(pin, { tag: BASELINE.tag, config: BASELINE_CONFIG, platform: 'linux/arm64', baseline: null, backup: null,
+    registry: { repository: REGISTRY_REPOSITORY, digest: INDEX }, blobs: BASELINE.blobs });
+  assert.deepEqual(run.calls.map(c => c.at(-1)), [tag, `${REGISTRY_REPOSITORY}@${INDEX}`, `${REGISTRY_REPOSITORY}@${MANIFEST}`]);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eval-pin-remote-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'image-pin.json'), JSON.stringify(pin));
+    assert.deepEqual(readImagePin(dir), pin);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  assert.throws(() => pinRemote('ghcr.io/other/image:1', { platform: 'linux/arm64', docker: run.docker, imageId: host(INDEX) }), /takes a tag of/);
+  assert.throws(() => pinRemote(tag, { platform: 'linux/arm64', docker: registry({ ...BASELINE.blobs, [MANIFEST]: '{}' }).docker,
+    imageId: host(INDEX) }), /don't hash to it/);
+  assert.throws(() => pinRemote(tag, { platform: 'linux/amd64', docker: registry().docker, imageId: host(INDEX) }), /no single linux\/amd64/);
+  assert.throws(() => pinRemote(tag, { platform: 'linux/arm64', docker: registry().docker, imageId: host(OLDER) }), /is not the pinned eval image/);
 });

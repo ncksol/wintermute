@@ -30,9 +30,12 @@ const collector = ({ root, image }) => [...mounts(root, COLLECTOR_MOUNTS), image
 const driverCommand = ['node', '--no-warnings', '/harness/scripts/driver.mjs'];
 // The host stops a container that outlives the task timeout by this much.
 export const HOST_TIMEOUT_PAD_SECONDS = 900;
+// Sized for the hosted ubuntu-24.04-arm runner (2 CPUs, 8 GB): the tmpfs and shm pages count against the 5 GB, and the
+// equal swap limit stops the container swapping past it. scripts/memory-check.mjs fills a container to these limits.
+export const TRIAL_LIMITS = Object.freeze(['--tmpfs', '/run/eval:rw,exec,size=2g,mode=1777', '--shm-size', '512m',
+  '--memory', '5g', '--memory-swap', '5g', '--cpus', '2']);
 export function dockerRunArgs({ name, plugin, input, raw, root, image }) {
-  return ['run', '--rm', '--name', name, '--label', 'wintermute-eval=1', '-i',
-    '--tmpfs', '/run/eval:rw,exec,size=8g,mode=1777', '--shm-size', '1g', '--memory', '12g', '--cpus', '4',
+  return ['run', '--rm', '--name', name, '--label', 'wintermute-eval=1', '-i', ...TRIAL_LIMITS,
     '-v', `${plugin}:/plugin:ro`, '-v', `${input}:/input:ro`, '-v', `${raw}:/out:rw`,
     ...mounts(root, HARNESS_MOUNTS),
     ...collector({ root, image }), ...driverCommand];

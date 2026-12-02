@@ -13,6 +13,21 @@ test('the fixture task rejects its seed and accepts its reference through the hi
   assert.equal(result.reference.tests, 2);
 });
 
+test('inside eval-run the verifier refuses host Node and needs the offline container', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'eval-hostnode-'));
+  const saved = process.env.WINTERMUTE_EVAL_RUN;
+  try {
+    const tree = path.join(tmp, 'tree'), tests = path.join(tmp, 'tests');
+    fs.mkdirSync(tree); fs.mkdirSync(tests);
+    process.env.WINTERMUTE_EVAL_RUN = '1';
+    assert.throws(() => verifyTree(tree, tests, { expectedTests: 1 }), /offline verifier container/);
+    assert.ok(!fs.existsSync(path.join(tree, '.hidden-tests')), 'nothing is copied before the refusal');
+  } finally {
+    if (saved === undefined) delete process.env.WINTERMUTE_EVAL_RUN; else process.env.WINTERMUTE_EVAL_RUN = saved;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test('task input cannot escape the task collection', () => {
   assert.throws(() => taskConfig('../solution'), /task/i);
 });

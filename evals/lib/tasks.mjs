@@ -27,6 +27,8 @@ export function taskConfig(id) {
 
 export function verifyTree(tree, testsDir, { image, expectedTests, timeoutMs = 110000, outputLimitBytes = 1024 * 1024 } = {}) {
   if (!Number.isInteger(expectedTests) || expectedTests < 1) throw new Error('Trusted expected test count is required');
+  // eval-run sets WINTERMUTE_EVAL_RUN: there, candidate code and task inputs run only in the offline verifier container.
+  if (!image && process.env.WINTERMUTE_EVAL_RUN === '1') throw new Error('eval-run verifies only in the offline verifier container');
   if (!Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 110000 ||
       !Number.isInteger(outputLimitBytes) || outputLimitBytes < 1024 || outputLimitBytes > 1024 * 1024) throw new Error('Invalid verifier limits');
   const dest = path.join(tree, '.hidden-tests');

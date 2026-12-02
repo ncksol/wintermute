@@ -1,6 +1,7 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 
 // The trial container image is pinned by its config digest in image-pin.json. Trials never build it: run-host, the
@@ -15,10 +16,15 @@ const MANIFEST = new Set(['application/vnd.oci.image.manifest.v1+json', 'applica
 const sha256 = bytes => `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
 export const pinTag = config => `wintermute-eval-base:config-${config.slice(7, 19)}`;
 
+// eval-image pushes to this repository; eval-run pulls the pin's `registry.digest` from it, anonymously.
+export const REGISTRY_REPOSITORY = 'ghcr.io/ncksol/wintermute-eval-base';
 export function readImagePin(root) {
   const pin = JSON.parse(fs.readFileSync(path.join(root, PIN_FILE), 'utf8'));
   if (!DIGEST.test(pin.config ?? '') || pin.tag !== pinTag(pin.config) || !/^[a-z0-9]+\/[a-z0-9]+$/.test(pin.platform ?? '') ||
       !pin.blobs || !Object.keys(pin.blobs).length) throw new Error(`Invalid ${PIN_FILE}`);
+  // A registry pin names a pinned blob that resolves to the config, so the pull and the config check agree.
+  if (pin.registry !== undefined && (pin.registry?.repository !== REGISTRY_REPOSITORY || !DIGEST.test(pin.registry?.digest ?? '') ||
+      resolveConfig(pin, pin.registry.digest) !== pin.config)) throw new Error(`Invalid ${PIN_FILE} registry`);
   return pin;
 }
 
@@ -124,3 +130,90 @@ export function pinImage(ref, { platform, dir = IMAGES_DIR, docker = (...args) =
 
 // Image ids the pin accepts: its config, and each pinned blob that resolves to it.
 export const pinnedIds = pin => [pin.config, ...Object.keys(pin.blobs).filter(d => resolveConfig(pin, d) === pin.config)];
+
+const firstLine = error => String(error?.stderr || error?.message || error).trim().split('\n')[0].slice(0, 200);
+const dockerCli = (env = process.env) => (...args) => execFileSync('docker', args,
+  { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 1800000, env });
+
+// eval-run: pull the pinned image by its registry digest with an empty Docker config, so the pull is anonymous, run
+// the config check on it, and only then tag it as the pin's tag. Returns { failure, digest, config, id }; failure is
+// null, image_unavailable (no registry digest, or the pull or tag failed) or image_mismatch (the config check refused
+// it, or the tag doesn't resolve to the image it accepted). A refused image never gets the pin's tag.
+export function pullPinned(pin, { docker, imageId = dockerImageId } = {}) {
+  const result = { failure: null, digest: pin.registry?.digest ?? null, config: null, id: null, reason: null };
+  if (!pin.registry) return { ...result, failure: 'image_unavailable', reason: `${PIN_FILE} has no registry digest` };
+  const anonymous = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP || os.tmpdir(), 'docker-anonymous-'));
+  try {
+    const run = docker ?? dockerCli({ ...process.env, DOCKER_CONFIG: anonymous });
+    const ref = `${pin.registry.repository}@${pin.registry.digest}`;
+    try { run('pull', '--platform', pin.platform, ref); }
+    catch (error) { return { ...result, failure: 'image_unavailable', reason: firstLine(error) }; }
+    let pulled;
+    try { pulled = verifyPinnedImage(pin, ref, imageId); }
+    catch (error) { return { ...result, failure: 'image_mismatch', reason: firstLine(error) }; }
+    try { run('tag', ref, pin.tag); }
+    catch (error) { return { ...result, failure: 'image_unavailable', reason: firstLine(error) }; }
+    try {
+      const tagged = verifyPinnedImage(pin, pin.tag, imageId);
+      if (tagged.id !== pulled.id) throw new Error(`${pin.tag} is ${tagged.id}, not the pulled ${pulled.id}`);
+      return { ...result, ...tagged };
+    } catch (error) { return { ...result, failure: 'image_mismatch', reason: firstLine(error) }; }
+  } finally { fs.rmSync(anonymous, { recursive: true, force: true }); }
+}
+
+// eval-run: the id of the image the image step pulled and verified (its `image` fact), checked again against the pin.
+// Later check steps start only this id, never a tag; without a verified image they don't start a container.
+export function verifiedImageId(fact, pin, imageId = dockerImageId) {
+  if (!fact || fact.failure !== null || !DIGEST.test(String(fact.id))) throw new Error('No verified eval image: the image step did not pass');
+  const { id } = verifyPinnedImage(pin, fact.id, imageId);
+  if (id !== fact.id) throw new Error(`No verified eval image: ${fact.id} resolves to ${id}`);
+  return id;
+}
+
+// mode=check: an image with another config (the verified pinned image `image` plus a label, made without starting a
+// container) must be refused by the check run-host makes before a trial. True when it is refused; the probe image is
+// removed.
+export function mismatchRefused(pin, { image, docker = dockerCli(), imageId = dockerImageId, nonce = randomUUID() } = {}) {
+  if (!DIGEST.test(String(image))) throw new Error('The mismatch probe needs the verified image id');
+  const tag = `wintermute-eval-mismatch:${nonce}`;
+  let container = null;
+  try {
+    container = docker('create', '--pull', 'never', '--label', 'wintermute-eval=1', image, 'true').trim();
+    docker('commit', '--change', `LABEL wintermute-eval-mismatch=${nonce}`, container, tag);
+    try { verifyPinnedImage(pin, tag, imageId); return false; }
+    catch (error) { return /is not the pinned eval image/.test(error.message); }
+  } finally {
+    if (container) try { docker('rm', '--force', container); } catch {}
+    try { docker('image', 'rm', '--force', tag); } catch {}
+  }
+}
+
+// eval-image: the pin for a tag just pushed to REGISTRY_REPOSITORY. It keeps the raw index (if any) and platform
+// manifest bytes, so readImagePin can resolve registry.digest to the config, and it checks that config is the image
+// that was built on this host. Prints nothing secret: the registry is reached with the job's Docker login.
+export function pinRemote(ref, { platform, docker = dockerCli(), imageId = dockerImageId } = {}) {
+  if (!ref.startsWith(`${REGISTRY_REPOSITORY}:`)) throw new Error(`pin-remote takes a tag of ${REGISTRY_REPOSITORY}`);
+  const digest = docker('buildx', 'imagetools', 'inspect', '--format', '{{.Manifest.Digest}}', ref).trim();
+  if (!DIGEST.test(digest)) throw new Error(`No manifest digest for ${ref}`);
+  const [osName, architecture] = platform.split('/');
+  const blobs = {};
+  for (let target = digest, hops = 0; ; hops++) {
+    // imagetools may end the raw bytes with a newline of its own; keep the bytes that hash to the digest.
+    const out = docker('buildx', 'imagetools', 'inspect', '--raw', `${REGISTRY_REPOSITORY}@${target}`);
+    const bytes = [out, out.replace(/\n$/, '')].find(t => sha256(t) === target);
+    if (!bytes) throw new Error(`The raw manifest bytes of ${target} don't hash to it`);
+    blobs[target] = bytes;
+    const doc = JSON.parse(bytes);
+    if (MANIFEST.has(doc.mediaType)) break;
+    const next = INDEX.has(doc.mediaType) && !hops ? (doc.manifests ?? []).filter(m => MANIFEST.has(m.mediaType) &&
+      m.platform?.os === osName && m.platform?.architecture === architecture && !m.annotations?.['vnd.docker.reference.type']) : [];
+    if (next.length !== 1) throw new Error(`${ref} has no single ${platform} manifest`);
+    target = next[0].digest;
+  }
+  const config = resolveConfig({ platform, blobs }, digest);
+  if (!config) throw new Error(`${ref}: the pushed manifests don't name a config`);
+  const pin = { tag: pinTag(config), config, platform, baseline: null, backup: null,
+    registry: { repository: REGISTRY_REPOSITORY, digest }, blobs };
+  verifyPinnedImage(pin, ref, imageId);
+  return pin;
+}

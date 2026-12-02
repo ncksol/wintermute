@@ -1,0 +1,61 @@
+# Template of the holdout's caller workflow (decision 4 of ncksol/ai_tools#163). Copy it to
+# .github/workflows/eval.yml in the private holdout and replace PIN_SHA with the full ai_tools commit SHA you have
+# reviewed (evals/wintermute/README.md, "eval-run"). It only passes inputs and secrets: caller-level env doesn't
+# reach a reusable workflow.
+
+name: eval
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Full ai_tools commit SHA to evaluate
+        type: string
+        required: true
+      pr:
+        description: ai_tools PR number whose head is the SHA (empty for a commit on main)
+        type: string
+        required: false
+        default: ''
+      mode:
+        description: check runs the infrastructure tests without the model; trials runs scored trials
+        type: choice
+        options: [check, trials]
+        default: check
+      tasks:
+        description: Comma-separated task ids
+        type: string
+        required: false
+        default: smoke
+      trials:
+        description: Trials per task
+        type: choice
+        options: ['1', '2', '3', '4', '5']
+        default: '1'
+      baseline:
+        description: Write a baseline candidate (trials mode, sha and pin on main)
+        type: boolean
+        default: false
+
+# One run at a time in this repository.
+concurrency:
+  group: wintermute-eval
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  eval:
+    permissions:
+      contents: write
+    uses: ncksol/ai_tools/.github/workflows/eval-run.yml@PIN_SHA
+    with:
+      sha: ${{ inputs.sha }}
+      pr: ${{ inputs.pr }}
+      mode: ${{ inputs.mode }}
+      tasks: ${{ inputs.tasks }}
+      trials: ${{ inputs.trials }}
+      baseline: ${{ inputs.baseline }}
+    secrets:
+      COPILOT_EVAL_PAT: ${{ secrets.COPILOT_EVAL_PAT }}
+      AI_TOOLS_COMMENT_PAT: ${{ secrets.AI_TOOLS_COMMENT_PAT }}
