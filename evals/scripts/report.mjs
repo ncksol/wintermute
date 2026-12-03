@@ -14,4 +14,8 @@ if (!commands.has(action)) throw Error('Expected build, publish, reject or comme
 const [run, names] = commands.get(action);
 const { values } = parseArgs({ args, options: Object.fromEntries(names.map(k => [k, { type: 'string' }])) });
 if (!names.every(k => values[k])) throw Error(`Missing report argument: ${names.filter(k => !values[k]).join(', ')}`);
-run({ ...values, env: process.env });
+const result = run({ ...values, env: process.env });
+if (action === 'comment') {
+  console.log(result.message);
+  if (result.status === 'comment_failed') process.exitCode = 1;
+}

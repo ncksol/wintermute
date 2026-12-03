@@ -74,21 +74,26 @@ export function prepareRejection({ out, env }) {
   if (env.GITHUB_STEP_SUMMARY) fs.appendFileSync(env.GITHUB_STEP_SUMMARY, body);
 }
 
+// Only the status word, the validated target and a three-digit HTTP code reach the log: gh's output and the API's
+// error body are free text and stay out of it.
 function post(out, target, env) {
   if (!validTarget(target)) throw Error('Invalid comment target');
   const file = path.resolve(out, 'comment.md');
-  let status = 'no_target';
+  let status = 'no_target', http = null;
   if (target.kind !== 'none') {
     status = 'comment_failed';
     if (env.GH_TOKEN) {
       const r = spawnSync('gh', ['api', '--hostname', 'github.com', '--method', 'POST',
         `repos/ncksol/ai_tools/issues/${target.number}/comments`, '-F', `body=@${file}`], {
-        env: { PATH: env.PATH, HOME: env.HOME, GH_TOKEN: env.GH_TOKEN, GH_PROMPT_DISABLED: '1' }, stdio: 'ignore' });
+        env: { PATH: env.PATH, HOME: env.HOME, GH_TOKEN: env.GH_TOKEN, GH_PROMPT_DISABLED: '1' },
+        stdio: ['ignore', 'ignore', 'pipe'], encoding: 'utf8' });
       if (r.status === 0 && !r.error) status = 'posted';
+      else http = [...String(r.stderr ?? '').matchAll(/\bHTTP ([1-5]\d\d)\b/g)].at(-1)?.[1] ?? null;
     }
   }
   fs.writeFileSync(path.join(out, 'commented.json'), JSON.stringify({ status }) + '\n');
-  return status;
+  const where = target.kind === 'none' ? 'none' : `${target.kind} ${target.number}`;
+  return { status, message: `Comment ${status}: target ${where}${http ? `, HTTP ${http}` : ''}` };
 }
 
 export function postComment({ out, env }) {

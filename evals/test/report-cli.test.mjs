@@ -76,8 +76,10 @@ fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify([process.argv.slice(2),
   for (const [kind, number] of [['pr', 17], ['issue', 42], ['none', null]]) {
     g.comment = { kind, number }; env.EVAL_GATE = JSON.stringify(g);
     assert.equal(run(['reject', '--out', f.out], env).status, 0);
-    assert.equal(comment().status, 0);
-    assert.equal(JSON.parse(fs.readFileSync(path.join(f.out, 'commented.json'))).status, kind === 'none' ? 'no_target' : 'posted');
+    const r = comment(), want = kind === 'none' ? 'no_target' : 'posted';
+    assert.equal(r.status, 0);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.out, 'commented.json'))).status, want);
+    assert.equal(r.stdout, `Comment ${want}: target ${kind === 'none' ? 'none' : `${kind} ${number}`}\n`);
   }
   fs.writeFileSync(path.join(f.out, 'run.json'), '{}');
   assert.notEqual(comment().status, 0);
@@ -86,6 +88,31 @@ fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify([process.argv.slice(2),
   for (const [i, [args, body]] of calls.entries()) {
     assert.ok(args.includes(`repos/ncksol/ai_tools/issues/${[17, 42][i]}/comments`));
     assert.equal(body, rejectionText('head_mismatch', sha, 17));
+  }
+});
+
+test('a failed post fails the step with one fixed log line; gh output and the token never reach the log', t => {
+  const f = scratch(t);
+  const bin = path.join(f.out, '..', 'fake-bin'); fs.mkdirSync(bin);
+  const marker = 'MARKER-free-text-body';
+  fs.writeFileSync(path.join(bin, 'gh'), `#!${process.execPath}
+process.stdout.write('{"message":"${marker} HTTP 500","documentation_url":"x"}');
+process.stderr.write('gh: ${marker} (HTTP 403)\\n');
+process.exit(1);
+`, { mode: 0o700 });
+  const token = 'dummy-test-only';
+  const g = rejected(), env = { ...environment(g), GH_TOKEN: token, PATH: bin };
+  for (const [kind, number] of [['pr', 17], ['issue', 42]]) {
+    g.comment = { kind, number }; env.EVAL_GATE = JSON.stringify(g);
+    assert.equal(run(['reject', '--out', f.out], env).status, 0);
+    const r = run(['comment', '--out', f.out], env);
+    assert.notEqual(r.status, 0);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.out, 'commented.json'))).status, 'comment_failed');
+    assert.equal(r.stdout, `Comment comment_failed: target ${kind} ${number}, HTTP 403\n`);
+    for (const text of [r.stdout, r.stderr]) {
+      assert.ok(!text.includes(marker));
+      assert.ok(!text.includes(token));
+    }
   }
 });
 

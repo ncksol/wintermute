@@ -303,8 +303,9 @@ The caller passes them by name, because `secrets: inherit` doesn't cross
 accounts:
 
 - `COPILOT_EVAL_PAT`: see "Model credential".
-- `AI_TOOLS_COMMENT_PAT`: a fine-grained PAT for `ncksol/ai_tools` only, with
-  Issues write.
+- `AI_TOOLS_COMMENT_PAT`: a fine-grained PAT from `ncksol` for `ncksol/ai_tools`
+  only, with Issues: write and Pull requests: write. Pull requests: write is
+  needed to comment on a PR, and also allows reviews.
 
 Caller-level `env` doesn't reach a reusable workflow, so everything goes in as
 inputs and secrets. In the holdout's Actions settings, allow only
@@ -495,6 +496,9 @@ older success. The PR comment (or tracking issue comment for a run without a PR)
 shows the outcome, counts, timing and cost, plus the private run link. It never
 includes verifier output, agent notes or transcripts. Those stay in the
 holdout's seven-day artifacts; after expiry the run cannot be regraded.
+The comment step logs one line: `posted`, `no_target` or `comment_failed`,
+the target, and the HTTP status code when `gh` reports one, never the API's
+response. A failed post fails the step.
 
 On the holdout's `results` branch, `runs/<run-id>-<run-attempt>.json` records the
 validated results. The job adds new paths only, using a fast-forward push. If a
