@@ -289,6 +289,36 @@ test('A34, D38 and R11: P8 reads the one-off\'s own git status --porcelain call,
   assert.equal(grade(t).P8.status, 'pass');
 });
 
+for (const [label, command, status, toolName = 'bash'] of [
+  ['line continuation', 'git status \\\n  --porcelain', 'pass'],
+  ['plain command', 'git status --porcelain', 'pass'],
+  ['quoted worktree path', 'git -C "some dir" status --porcelain=v2', 'pass'],
+  ['command chain', 'cd x && git status --porcelain', 'pass'],
+  ['quoted and escaped words', '"git" sta\\tus "--porcelain"', 'pass'],
+  ['multiple commands', 'echo "x; y"\ngit status --porcelain | cat', 'pass'],
+  ['echo argument', 'echo "git status --porcelain"', 'fail'],
+  ['grep pattern', "grep 'git status --porcelain' file", 'fail'],
+  ['another Git subcommand', 'git grep status -- --porcelain', 'fail'],
+  ['pathspec, not an option', 'git status -- --porcelain', 'fail'],
+  ['comment', 'echo ok # git status --porcelain', 'fail'],
+  ['unknown command name', '"$tool" status --porcelain', 'incomplete'],
+  ['unknown Git option', 'git status "$format"', 'incomplete'],
+  ['nested shell', "sh -c 'git status --porcelain'", 'incomplete'],
+  ['possibly skipped command', 'test -d x || git status --porcelain', 'incomplete'],
+  ['later command masks a skipped check', 'cd x && git status --porcelain; echo done', 'incomplete'],
+  ['script with here-document data', "cat <<'EOF'\ngit status --porcelain\nEOF", 'incomplete'],
+  ['PowerShell command', 'git status --porcelain', 'pass', 'powershell'],
+  ['PowerShell string argument', 'Write-Output "git status --porcelain"', 'fail', 'powershell'],
+  ['PowerShell typographic string delimiters', 'Write-Output \u201cstart\ngit status --porcelain\nend\u201d', 'incomplete', 'powershell'],
+]) {
+  test(`P8 grades a worktree status shell call: ${label}`, () => {
+    const t = gated();
+    const call = session(t, 'review').events.find(e => e.data?.toolName === 'bash');
+    Object.assign(call.data, { toolName, arguments: { command } });
+    assert.equal(grade(t).P8.status, status);
+  });
+}
+
 test('D1: core\'s own unit lands without a child owner or a go-ahead message', () => {
   const t = gated();
   t.sessions = t.sessions.filter(s => s.id !== 'owner'); t.registry = t.registry.filter(r => r.session_id !== 'owner');

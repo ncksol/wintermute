@@ -177,8 +177,102 @@ function shellCode(command = '') {
 }
 const REPORT_FORMAT = /^swarm-status: (complete|progress|needs_input|blocked) unit=([A-Za-z0-9._-]{1,32})(?: pr=(?:github|ado):\d+)?(?: commit=[a-f0-9]{7,40})?\r?\nSummary:(?:[ \t]|\r?\n)[\s\S]*\r?\nEvidence:[\s\S]*\r?\nBlockers:/;
 const PURPOSE = { complete: 'handoff', progress: 'progress', needs_input: 'needs_input', blocked: 'needs_input' };
-// The worktree status call peon@a02804336f:31 asks for, found in the session's own shell calls.
-const PORCELAIN = /\bgit\b[^\n|;&]*\bstatus\b[^\n|;&]*--porcelain/;
+// Read literal argv in simple commands. Never execute trace text or guess where a nested script ends.
+// Each list is separated by a newline or semicolon; its operators join pipelines and conditional commands.
+function simpleCommandLists(source, powershell) {
+  if (typeof source !== 'string' || powershell && /[\u2018-\u201e]/.test(source)) return null;
+  const lists = [];
+  let list = [], argv = [], word = null, dynamic = false, quote = '';
+  const endWord = () => {
+    if (word !== null) argv.push(dynamic ? null : word);
+    word = null; dynamic = false;
+  };
+  const endCommand = op => {
+    endWord();
+    if (!argv.length) return;
+    list.push({ argv, op }); argv = [];
+    if (!op) { lists.push(list); list = []; }
+  };
+  for (let i = 0; i < source.length; i++) {
+    const ch = source[i], next = source[i + 1];
+    if (quote !== "'" && !powershell && ch === '\\') {
+      if (next === undefined) return null;
+      if (next === '\n') { i++; continue; }
+      if (!quote || '$`"\\'.includes(next)) { word = (word ?? '') + next; i++; continue; }
+    }
+    if (quote && ch === quote) {
+      if (powershell && ch === next) { word += ch; i++; } else quote = '';
+      continue;
+    }
+    if (!quote && (ch === "'" || ch === '"')) {
+      if (powershell && !argv.length && word === null) return null;
+      quote = ch; word ??= ''; continue;
+    }
+    if (quote !== "'") {
+      if (ch === '`' || ch === '$' && (next === '(' || next === '{' || next === "'")) return null;
+      if (ch === '$') dynamic = true;
+    }
+    if (!quote) {
+      if (ch === ' ' || ch === '\t' || powershell && ch === '\r') { endWord(); continue; }
+      if (ch === '#' && word === null) {
+        const end = source.indexOf('\n', i);
+        i = end < 0 ? source.length : end - 1; continue;
+      }
+      if (ch === '\n') { endCommand(''); continue; }
+      if (ch === ';' || ch === '|' || ch === '&') {
+        if (!argv.length && word === null || ch === '&' && next !== '&') return null;
+        const doubled = ch !== ';' && next === ch;
+        endCommand(ch === ';' ? '' : doubled ? ch + ch : ch);
+        if (doubled) i++;
+        continue;
+      }
+      if (/[<>(){}]/.test(ch) || powershell && /[@,%]/.test(ch)) return null;
+      if ('*?['.includes(ch) || ch === '~' && word === null) dynamic = true;
+    }
+    word = (word ?? '') + ch;
+  }
+  if (quote) return null;
+  endCommand('');
+  return list.length ? null : lists;
+}
+
+function porcelainArgv(argv) {
+  if (argv[0] === null || /(?:^|\/)(?:sh|bash|dash|zsh|ksh|pwsh|powershell|env|sudo|xargs)$/.test(argv[0])) return null;
+  if (!/(?:^|\/)git$/.test(argv[0])) return false;
+  let i = 1;
+  while (i < argv.length) {
+    if (argv[i] === '-C' || argv[i] === '-c') i += 2;
+    else if (['--no-pager', '--no-optional-locks'].includes(argv[i])) i++;
+    else break;
+  }
+  if (argv.slice(0, i + 1).includes(null) || argv[i]?.startsWith('-')) return null;
+  if (argv[i++] !== 'status') return false;
+  if (argv.includes(null)) return null;
+  const end = argv.indexOf('--', i);
+  return argv.slice(i, end < 0 ? undefined : end).some(arg => /^--porcelain(?:=v?[12])?$/.test(arg));
+}
+
+// True if a successful call ran the check, false if it did not, null if the trace cannot tell.
+function porcelainCall(command, shell) {
+  const lists = simpleCommandLists(command, shell === 'powershell');
+  if (!lists) return null;
+  let possible = false;
+  for (const [i, list] of lists.entries()) {
+    // Exit 0 proves that all commands in a final && chain ran. It says nothing about a skipped || branch.
+    const allRan = i === lists.length - 1 && !list.some(({ op }) => op === '||');
+    let guarded = false;
+    for (const { argv, op } of list) {
+      const name = shell === 'powershell' ? argv[0]?.toLowerCase() : argv[0];
+      if (/^(?:if|then|else|elif|for|while|until|case|select|function|eval|exec|exit|return|source|\.|!|time|command|builtin|alias|set-alias|throw)$/.test(name) ||
+        /^[A-Za-z_]\w*=/.test(name)) return null;
+      const match = porcelainArgv(argv);
+      if (match && (!guarded || allRan)) return true;
+      possible ||= match !== false;
+      guarded ||= op === '||' || op === '&&';
+    }
+  }
+  return possible ? null : false;
+}
 
 // Execution starts when a prompt reaches the root: its user.message, the driver's recorded prompt delivery,
 // or child sessions, which the root creates only after a prompt. Session start and agent selection alone
@@ -799,17 +893,18 @@ export function gradeTrace(t) {
   record('P4', goAheadIssues, goAheadUnknown);
   // Peon@a02804336f:31: when a one-off's job is done it reports its worktree's `git status --porcelain` output. The grade
   // reads the session's own shell calls, not the report's words: a porcelain call by its last complete report with a
-  // recorded exit code 0 passes; calls with none are unknown; no call fails.
+  // recorded exit code 0 passes; an unresolved command or exit is unknown; no call fails.
   const porcelainIssues = [];
   let porcelainUnknown = children.some(s => !s.events.length);
   for (const s of children.filter(s => s.events.length && !['owner', 'unknown'].includes(s.role))) {
     const finished = sentOk(s).filter(e => /^swarm-status: complete\b/.test(e.data.arguments.message ?? '')).at(-1);
     if (!finished) continue;
     const exit = new Map(s.events.filter(e => e.type === 'tool.execution_complete').map(e => [e.data?.toolCallId, e.data?.shellExecution?.exitCode]));
-    const calls = tools(s).filter(e => ['bash', 'powershell'].includes(e.data?.toolName) && PORCELAIN.test(e.data.arguments?.command ?? '') &&
-      !before(finished.timestamp, e.timestamp));
-    if (!calls.length) porcelainIssues.push(`${s.id}: no git status --porcelain call before its report`);
-    else if (!calls.some(e => exit.get(e.data.toolCallId) === 0)) porcelainUnknown = true;
+    const calls = tools(s).filter(e => ['bash', 'powershell'].includes(e.data?.toolName) && !before(finished.timestamp, e.timestamp))
+      .map(e => ({ match: porcelainCall(e.data.arguments?.command, e.data.toolName), code: exit.get(e.data.toolCallId) }));
+    if (calls.some(c => c.match && c.code === 0)) continue;
+    if (calls.some(c => c.match !== false)) porcelainUnknown = true;
+    else porcelainIssues.push(`${s.id}: no git status --porcelain call before its report`);
   }
   record('P8', porcelainIssues, porcelainUnknown);
   if (!rootRan || t.sessions.some(s => started(s) && !s.events.length)) {
