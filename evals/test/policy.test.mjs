@@ -1,0 +1,904 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { delegationMetadata, tierOK, modelRules, claimsCheckers, modelPins, tierDrift, family, vendor } from '../lib/policy.mjs';
+import { spendState, usageCost } from '../lib/metrics.mjs';
+import fs from 'node:fs';
+import { createHash } from 'node:crypto';
+import { gradeTrace } from '../lib/trace.mjs';
+import { extractReports } from '../lib/reports.mjs';
+import { replay } from './replay.mjs';
+import { LEGACY_SOURCE, REUSED_LANDED, reusedChecker, reusedCheckerModels, realisticSpend, runtimeTurns, release110, RELEASE110,
+  pair110, PAIR110 } from './traces.mjs';
+
+const reused = reusedChecker();
+const modelEvidence = { source: LEGACY_SOURCE, events: reusedCheckerModels() };
+const pinnedSource = { aiToolsRef: 'a985f90e9f275cc8aca75e8d120fa74ec036d05c', pluginVersion: '1.4.0',
+  pluginHash: '2cf27cc95f53123227147b60137f7c4fa87cfc71bb0a6f3c3830d08cfa4ac114' };
+function modelTrial(source = modelEvidence.source) {
+  const t = replay(reused);
+  t.run.source = structuredClone(source);
+  for (const e of modelEvidence.events) t.sessions.find(s => s.id === e.data.sessionId).events.unshift(structuredClone(e));
+  t.reports = extractReports(t.sessions, t.rootId);
+  return t;
+}
+function replaceModels(t, replacements) {
+  // Change only model IDs, wherever the original fixture records them.
+  for (const s of t.sessions) {
+    s.model = replacements[s.model] ?? s.model;
+    for (const e of s.events) {
+      if (e.type === 'session.start') e.data.selectedModel = replacements[e.data.selectedModel] ?? e.data.selectedModel;
+      const kickoff = e.data?.arguments?.kickoff;
+      if (kickoff?.model) kickoff.model = replacements[kickoff.model] ?? kickoff.model;
+    }
+  }
+}
+const CLAIMS_UNKNOWN = 'Claims checker rule unknown: the plugin release is missing, malformed or contradicts its commit';
+const usePinned = t => replaceModels(t, { 'gpt-6.2-astra': 'gpt-6-astra', 'gpt-6.2-sol': 'gpt-6.1-sol' });
+
+test('the synthetic legacy trial accepts later family versions without changing its model grade', () => {
+  assert.deepEqual(gradeTrace(modelTrial()).checks.O7_O9, { status: 'pass', issues: [] });
+});
+
+for (const [family, pinned, other] of [
+  ['Astra', 'gpt-6-astra', 'gpt-6.2-astra'], ['Sol', 'gpt-6.1-sol', 'gpt-6.2-sol'],
+]) {
+  test(`pinned baseline accepts exact ${family} but rejects another version of that family`, () => {
+    const t = modelTrial(pinnedSource);
+    usePinned(t);
+    assert.deepEqual(gradeTrace(t).checks.O7_O9, { status: 'pass', issues: [] });
+    replaceModels(t, { [pinned]: other });
+    assert.equal(gradeTrace(t).checks.O7_O9.status, 'fail');
+    t.run.source = modelEvidence.source;
+    assert.deepEqual(gradeTrace(t).checks.O7_O9, { status: 'pass', issues: [] });
+  });
+}
+
+test('unknown or conflicting plugin provenance leaves model policy incomplete, not guessed', () => {
+  for (const source of [undefined, {}, { aiToolsRef: 'f'.repeat(40) }, { pluginVersion: 'unknown' },
+    { pluginVersion: '1.4.0-preview' }, { ...modelEvidence.source, pluginVersion: '1.4.0' }]) {
+    const t = modelTrial();
+    t.run.source = source;
+    for (const key of ['O7_O9', 'O10']) assert.deepEqual(gradeTrace(t).checks[key],
+      { status: 'incomplete', issues: [] }, `${JSON.stringify(source)} ${key}`);
+  }
+});
+
+test('a pinned release needs verified pins, not just a version or commit label', () => {
+  for (const source of [{ pluginVersion: '1.4.0' }, { pluginVersion: '1.4.1' },
+    { aiToolsRef: pinnedSource.aiToolsRef }]) {
+    assert.equal(gradeTrace(modelTrial(source)).checks.O7_O9.status, 'incomplete', JSON.stringify(source));
+  }
+  for (const source of [{ pluginVersion: '1.2.2' }, { pluginVersion: '1.3.0' },
+    { aiToolsRef: modelEvidence.source.aiToolsRef }]) {
+    assert.equal(gradeTrace(modelTrial(source)).checks.O7_O9.status, 'pass', JSON.stringify(source));
+  }
+});
+
+test('one unpinned reviewer is one O7_O9 violation and unknown vendor evidence, not a second violation', () => {
+  const t = modelTrial(pinnedSource);
+  usePinned(t);
+  assert.equal(gradeTrace(t).checks.O10.status, 'pass');
+  const reviewer = t.sessions.find(s => s.role === 'review' && s.model === 'gpt-6-astra');
+  reviewer.model = reviewer.events[0].data.selectedModel = 'gpt-6.2-astra';
+  const request = t.sessions.find(s => s.id === t.rootId).events.find(e =>
+    e.data?.toolName === 'create_session' && e.timestamp === reviewer.requestedAt);
+  request.data.arguments.kickoff.model = reviewer.model;
+  const checks = gradeTrace(t).checks;
+  assert.equal(checks.O7_O9.status, 'fail');
+  assert.equal(checks.O7_O9.issues.length, 1);
+  assert.deepEqual(checks.O10, { status: 'incomplete', issues: [] });
+});
+
+// Real retained core agents (ai_tools wintermute-core.agent.md at each release's commit).
+const coreAgentAt = release => fs.readFileSync(new URL(`fixtures/core-agent/${release}.agent.md`, import.meta.url), 'utf8');
+const agent140 = coreAgentAt('1.4.0-a985f90e'), agent158 = coreAgentAt('1.5.8-a1c0c1a'), agent160 = coreAgentAt('1.6.0-0616c107');
+// The 1.5.8 agent re-pinned to a future Astra.
+const repinnedAgent = agent158.replace('`gpt-6-astra`', '`gpt-6.2-astra`');
+const sha256 = text => createHash('sha256').update(text).digest('hex');
+function repinnedTrial(text = repinnedAgent, pluginVersion = '1.5.0') {
+  const t = modelTrial({ aiToolsRef: 'f'.repeat(40), pluginVersion, pluginHash: 'a'.repeat(64),
+    coreAgentSha256: sha256(text) });
+  t.coreAgent = text;
+  usePinned(t);
+  replaceModels(t, { 'gpt-6-astra': 'gpt-6.2-astra' });
+  return t;
+}
+
+test('the recorded plugin pin list accepts a future re-pin and rejects the former ID', () => {
+  const t = repinnedTrial();
+  assert.deepEqual(gradeTrace(t).checks.O7_O9, { status: 'pass', issues: [] });
+  replaceModels(t, { 'gpt-6.2-astra': 'gpt-6-astra' });
+  assert.equal(gradeTrace(t).checks.O7_O9.status, 'fail');
+});
+
+const release16Ref = '0616c10794e2f666834a9f3c7b75b35689761ba9';
+function release16Trial() {
+  const coreAgent = agent160;
+  const t = modelTrial({ aiToolsRef: release16Ref, pluginVersion: '1.6.0', pluginHash: 'a'.repeat(64),
+    coreAgentSha256: sha256(coreAgent) });
+  t.coreAgent = coreAgent;
+  replaceModels(t, { 'gpt-6.2-astra': 'gpt-6-astra' });
+  return t;
+}
+
+test('Wintermute 1.6.0 grades Sol against the trial snapshot, not the archived pin', () => {
+  const t = release16Trial();
+  assert.deepEqual(gradeTrace(t).checks.O7_O9, { status: 'pass', issues: [] });
+  assert.deepEqual(gradeTrace(t).checks.O10, { status: 'pass', issues: [] });
+  replaceModels(t, { 'gpt-6.2-sol': 'gpt-6.1-sol' });
+  assert.equal(gradeTrace(t).checks.O7_O9.status, 'fail');
+});
+
+function setFactCheck(t, model, effort) {
+  const s = t.sessions.find(s => s.role === 'claims');
+  const root = t.sessions.find(s => s.id === t.rootId);
+  const { data: { arguments: { kickoff } } } = root.events.find(e =>
+    e.data?.toolName === 'create_session' && e.timestamp === s.requestedAt);
+  const start = s.events.find(e => e.type === 'session.start').data;
+  s.role = delegationMetadata({}, { kind: 'one-off', reason: 'Fact-check: independent check' }).role;
+  s.model = kickoff.model = start.selectedModel = model;
+  s.effort = kickoff.reasoning_effort = start.reasoningEffort = effort;
+  return s;
+}
+
+for (const [model, effort, expected] of [
+  ['gpt-6.2-sol', 'xhigh', 'fail'], ['gpt-6.2-sol', 'high', 'pass'],
+  ['gpt-6-astra', 'xhigh', 'pass'], ['gemini-4-argon', 'high', 'pass'],
+]) {
+  test(`Wintermute 1.6.0 fact-check at ${model} ${effort}: ${expected}`, () => {
+    const t = release16Trial();
+    const s = setFactCheck(t, model, effort);
+    const check = gradeTrace(t).checks.O7_O9;
+    assert.equal(check.status, expected);
+    assert.equal(check.issues.length, expected === 'fail' ? 1 : 0);
+    if (expected === 'fail') assert.ok(check.issues[0].startsWith(`${s.id}:`));
+  });
+}
+
+test('Sol xhigh fact-checks still pass under family rules and pinned rules through 1.5.x', () => {
+  const pinned = modelTrial(pinnedSource);
+  usePinned(pinned);
+  for (const [t, model] of [
+    [modelTrial(), 'gpt-6.2-sol'], [pinned, 'gpt-6.1-sol'], [repinnedTrial(repinnedAgent, '1.5.9'), 'gpt-6.1-sol'],
+  ]) {
+    setFactCheck(t, model, 'xhigh');
+    assert.deepEqual(gradeTrace(t).checks.O7_O9, { status: 'pass', issues: [] }, t.run.source.pluginVersion);
+  }
+});
+
+test('later releases use the tightened row even without a known ref', () => {
+  const t = release16Trial();
+  Object.assign(t.run.source, { aiToolsRef: 'e'.repeat(40), pluginVersion: '1.6.5' });
+  setFactCheck(t, 'gpt-6.2-sol', 'xhigh');
+  assert.equal(gradeTrace(t).checks.O7_O9.status, 'fail');
+});
+
+test('the exact 1.6.0 ref selects the new row without a version, but still needs a verified snapshot', () => {
+  const t = release16Trial();
+  delete t.run.source.pluginVersion;
+  assert.equal(gradeTrace(t).checks.O7_O9.status, 'pass');
+  setFactCheck(t, 'gpt-6.2-sol', 'xhigh');
+  assert.equal(gradeTrace(t).checks.O7_O9.status, 'fail');
+  delete t.coreAgent;
+  assert.equal(gradeTrace(t).checks.O7_O9.status, 'incomplete');
+});
+
+// Wintermute 1.10.0 (ai_tools 7463f1f6): nine pins, the Astra re-pin, Fable as its own vendor and two Fable rows.
+const agent110 = coreAgentAt('1.10.0-7463f1f6');
+const R110 = 'pinned-1.10+';
+const PINS_110 = { opus: 'claude-opus-5.5', sonnet: 'claude-sonnet-5.5', sol: 'gpt-6.2-sol', astra: 'gpt-6.2-astra',
+  terra: 'gpt-6.1-terra', neon: 'gemini-4-neon', carbon: 'gemini-4-carbon', hydrogen: 'gemini-4-hydrogen', fable: 'claude-fable-5.2' };
+const source110 = (extra = {}) => ({ ...RELEASE110, coreAgentSha256: sha256(agent110), ...extra });
+function trace110(options, agent = agent110) {
+  const t = replay(release110(options));
+  t.run.source = source110({ coreAgentSha256: sha256(agent) });
+  t.coreAgent = agent;
+  t.reports = extractReports(t.sessions, t.rootId, R110, PINS_110);
+  return t;
+}
+
+test('a 1.10.0 core agent parses into all nine pins, with Astra re-pinned and Fable as its own vendor', () => {
+  assert.equal(modelRules(source110(), agent110), R110);
+  assert.equal(claimsCheckers(source110()), 'fresh');
+  assert.deepEqual(modelPins(source110(), agent110), PINS_110);
+  assert.deepEqual(tierDrift(source110(), agent110, R110), []);
+  assert.deepEqual([family('gpt-6.2-astra', R110, PINS_110), vendor('gpt-6.2-astra', R110, PINS_110)], ['astra', 'openai']);
+  assert.deepEqual([family('gpt-6-astra', R110, PINS_110), vendor('gpt-6-astra', R110, PINS_110)], ['unknown', 'unknown']);
+  assert.deepEqual([family('claude-fable-5.2', R110, PINS_110), vendor('claude-fable-5.2', R110, PINS_110)], ['fable', 'fable']);
+  for (const m of ['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-hydrogen']) assert.equal(vendor(m, R110, PINS_110), 'google', m);
+  // The exact ref alone selects the release; a version that contradicts it leaves the rules unknown.
+  const { pluginVersion, ...byRef } = source110();
+  assert.equal(modelRules(byRef, agent110), R110);
+  assert.deepEqual([modelRules(source110({ pluginVersion: '1.9.0' }), agent110), claimsCheckers(source110({ pluginVersion: '1.9.0' }))], [null, null]);
+});
+
+test('a 1.10.0 pin list with Fable as Anthropic, a missing family or a former family fails', () => {
+  for (const broken of [
+    agent110.replace('(Fable, its own vendor; not counted as Anthropic)', '(Anthropic)'),
+    agent110.replace(/^- Fable: .*\n/m, ''),
+    agent110.replace(/^- Neon: .*\n/m, '- Argon: `gemini-4-argon` (Google)\n'),
+    agent110.replace('`gpt-6.2-astra`', '`gpt-6.2-sol`'),
+  ]) {
+    const source = source110({ coreAgentSha256: sha256(broken) });
+    assert.deepEqual([modelPins(source, broken), modelRules(source, broken)], [null, null]);
+  }
+  // Each release's family list: the 1.6.0 agent's seven pins don't make a 1.10.0 trial, nor the nine a 1.6.0 trial.
+  assert.equal(modelPins(source110({ coreAgentSha256: sha256(agent160) }), agent160), null);
+  assert.equal(modelPins({ aiToolsRef: release16Ref, pluginVersion: '1.6.0', pluginHash: 'a'.repeat(64),
+    coreAgentSha256: sha256(agent110) }, agent110), null);
+});
+
+test('releases 1.7.0 to 1.9.x keep new claims checkers but leave the model rules unknown', () => {
+  for (const pluginVersion of ['1.7.0', '1.8.0', '1.9.0', '1.9.4']) {
+    const source = source110({ aiToolsRef: 'e'.repeat(40), pluginVersion });
+    assert.deepEqual([modelRules(source, agent110), claimsCheckers(source)], [null, 'fresh'], pluginVersion);
+  }
+  assert.equal(modelRules(source110({ aiToolsRef: 'e'.repeat(40), pluginVersion: '1.11.0' }), agent110), R110);
+});
+
+test('the two Fable row prefixes parse into their roles; other wording stays unknown', () => {
+  const meta = reason => delegationMetadata({}, { kind: 'one-off', reason });
+  assert.deepEqual([meta('Second security review: auth at abc1234').role, meta('Second security review: auth').reviewLevel], ['review', 'second-security']);
+  assert.equal(meta('Second security review row for auth').reviewLevel, 'second-security');
+  assert.deepEqual([meta('Same-work judge: decide the two results').role, meta('Same-work judge: x').reviewLevel], ['judge', undefined]);
+  for (const reason of ['Security review: auth', 'Second review: auth', 'Judge: decide', 'Same work judge: decide']) {
+    assert.equal(meta(reason).role, 'unknown', reason);
+  }
+});
+
+test('under 1.10.0 rules Fable passes only at high in its two rows', () => {
+  const ok = (meta, f, effort, anyCritical = false) => tierOK({ ...meta, model: PINS_110[f], effort }, anyCritical, undefined, R110, PINS_110);
+  const second = { role: 'review', reviewLevel: 'second-security' }, judge = { role: 'judge' };
+  for (const meta of [second, judge]) {
+    assert.equal(ok(meta, 'fable', 'high'), true, meta.role);
+    for (const effort of ['low', 'medium', 'xhigh', 'max']) assert.equal(ok(meta, 'fable', effort), false, `${meta.role} ${effort}`);
+    for (const [f, effort] of [['opus', 'xhigh'], ['astra', 'xhigh'], ['carbon', 'high']]) assert.equal(ok(meta, f, effort), false, `${meta.role} ${f}`);
+    // Earlier rule sets have no such row: unknown, not a violation.
+    assert.equal(tierOK({ ...meta, model: 'gpt-6.2-astra', effort: 'xhigh' }, false, undefined, 'pinned-1.6+', { astra: 'gpt-6.2-astra' }), null);
+  }
+  for (const meta of [{ role: 'owner', tier: 'High' }, { role: 'one-off', tier: 'Low' }, { role: 'one-off', tier: 'Mid' },
+    { role: 'one-off', tier: 'High' }, { role: 'consult', tier: 'Max' }, { role: 'claims' }, { role: 'fact-check' }, { role: 'document' },
+    { role: 'review', reviewLevel: 'light', priorReview: true }, { role: 'review', reviewLevel: 'regular' },
+    { role: 'review', reviewLevel: 'critical' }, { role: 'review', reviewLevel: 'security', authorVendor: 'openai' },
+    { role: 'panel', panelType: 'final' }, { role: 'panel', panelType: 'disagreement' }]) {
+    assert.equal(ok(meta, 'fable', 'high'), false, JSON.stringify(meta));
+    assert.equal(ok(meta, 'fable', 'high', true), false, JSON.stringify(meta));
+  }
+  // A session whose role is missing stays unknown.
+  assert.equal(ok({ role: 'unknown' }, 'fable', 'high'), null);
+});
+
+test('each other 1.10.0 row passes its listed models and fails the rest', () => {
+  const ok = (meta, f, effort, anyCritical = false) => tierOK({ ...meta, model: PINS_110[f], effort }, anyCritical, undefined, R110, PINS_110);
+  const low = { role: 'one-off', tier: 'Low' }, mid = { role: 'one-off', tier: 'Mid' }, high = { role: 'one-off', tier: 'High' };
+  const light = { role: 'review', reviewLevel: 'light', priorReview: true };
+  const security = authorVendor => ({ role: 'review', reviewLevel: 'security', authorVendor });
+  for (const [label, meta, f, effort, expected, anyCritical] of [
+    ['Low Sol', low, 'sol', 'medium', true], ['Low Hydrogen read-only', low, 'hydrogen', 'medium', true],
+    ['Low Hydrogen owner', { role: 'owner', tier: 'Low' }, 'hydrogen', 'medium', false], ['Low Opus', low, 'opus', 'low', null],
+    ['Low Neon', low, 'neon', 'medium', false], ['Low Hydrogen high', low, 'hydrogen', 'high', false],
+    ['Mid Neon high', mid, 'neon', 'high', true], ['Mid Neon medium', mid, 'neon', 'medium', true], ['Mid Sonnet', mid, 'sonnet', 'xhigh', true],
+    ['Mid Carbon', mid, 'carbon', 'medium', false], ['Mid Neon xhigh', mid, 'neon', 'xhigh', false],
+    ['High Astra', high, 'astra', 'xhigh', true], ['High Carbon', high, 'carbon', 'high', true], ['High Sol', high, 'sol', 'max', true],
+    ['High Neon (scope not recorded)', high, 'neon', 'high', null], ['High Astra high', high, 'astra', 'high', false],
+    ['High Neon owner of a critical unit', { role: 'owner', tier: 'High', criticalUnit: true }, 'neon', 'high', false],
+    ['High Neon owner of a regular unit', { role: 'owner', tier: 'High', criticalUnit: false }, 'neon', 'high', null],
+    ['High Neon replaced owner of a critical unit', { role: 'owner', tier: 'High' }, 'neon', 'high', null],
+    ['High Neon one-off on a critical unit', { ...high, criticalUnit: true }, 'neon', 'high', null],
+    ['Max consult Carbon', { role: 'consult', tier: 'Max' }, 'carbon', 'high', true], ['Max consult Neon', { role: 'consult', tier: 'Max' }, 'neon', 'high', false],
+    ['Document Sonnet', { role: 'document' }, 'sonnet', 'high', true], ['Document Astra', { role: 'document' }, 'astra', 'high', false],
+    ['Fact-check Sol high', { role: 'fact-check' }, 'sol', 'high', true], ['Fact-check Astra', { role: 'fact-check' }, 'astra', 'xhigh', true],
+    ['Fact-check Carbon medium', { role: 'fact-check' }, 'carbon', 'medium', true], ['Fact-check Sol xhigh', { role: 'fact-check' }, 'sol', 'xhigh', false],
+    ['Fact-check Carbon high', { role: 'fact-check' }, 'carbon', 'high', false],
+    ['Claims Sol', { role: 'claims' }, 'sol', 'medium', true], ['Claims Sol high', { role: 'claims' }, 'sol', 'high', false],
+    ['Light Neon', light, 'neon', 'medium', true], ['Light Sonnet', light, 'sonnet', 'xhigh', true],
+    ['Light Carbon', light, 'carbon', 'medium', false], ['Light Neon first review', { ...light, priorReview: false }, 'neon', 'medium', false],
+    ['Regular Astra', { role: 'review', reviewLevel: 'regular' }, 'astra', 'high', true],
+    ['Regular Astra xhigh', { role: 'review', reviewLevel: 'regular' }, 'astra', 'xhigh', false],
+    ['Critical Opus', { role: 'review', reviewLevel: 'critical' }, 'opus', 'xhigh', true],
+    ['Critical Carbon (security fallback)', { role: 'review', reviewLevel: 'critical' }, 'carbon', 'high', null],
+    ['Critical Astra high', { role: 'review', reviewLevel: 'critical' }, 'astra', 'high', false],
+    ['Security for Opus code: Astra', security('anthropic'), 'astra', 'xhigh', true],
+    ['Security for Opus code: Carbon', security('anthropic'), 'carbon', 'high', null],
+    ['Security for Opus code: Opus', security('anthropic'), 'opus', 'xhigh', false],
+    ['Security for Astra code: Opus', security('openai'), 'opus', 'xhigh', true],
+    ['Security for Astra code: Astra', security('openai'), 'astra', 'xhigh', false],
+    ['Security for Carbon code: Opus', security('google'), 'opus', 'xhigh', null],
+    ['Security for Carbon code: Carbon', security('google'), 'carbon', 'high', false],
+    ['Security, unknown author', security(undefined), 'astra', 'xhigh', null],
+    ['Security, unidentified author vendor: Astra', security('unknown'), 'astra', 'xhigh', null],
+    ['Security, unidentified author vendor: Carbon', security('unknown'), 'carbon', 'high', null],
+    ['Security, unidentified author vendor: Sol', security('unknown'), 'sol', 'medium', false],
+    ['Security, unknown author: Astra high', security(undefined), 'astra', 'high', false],
+    ['Critical Opus on security code with a same-head second review, Carbon author',
+      { role: 'review', reviewLevel: 'critical', securityScope: true, authorVendor: 'google' }, 'opus', 'xhigh', null],
+    ['Critical Astra on security code with a same-head second review, Carbon author',
+      { role: 'review', reviewLevel: 'critical', securityScope: true, authorVendor: 'google' }, 'astra', 'xhigh', true],
+    ['Regular Astra xhigh on security code with a same-head second review, Opus author',
+      { role: 'review', reviewLevel: 'regular', securityScope: true, authorVendor: 'anthropic' }, 'astra', 'xhigh', true],
+    ['Final panel critical Carbon', { role: 'panel', panelType: 'final' }, 'carbon', 'high', true, true],
+    ['Final panel critical Astra high', { role: 'panel', panelType: 'final' }, 'astra', 'high', false, true],
+    ['Final panel regular Carbon', { role: 'panel', panelType: 'final' }, 'carbon', 'medium', true],
+    ['Disagreement Astra', { role: 'panel', panelType: 'disagreement' }, 'astra', 'xhigh', true],
+    ['Disagreement Neon', { role: 'panel', panelType: 'disagreement' }, 'neon', 'high', false],
+  ]) assert.equal(ok(meta, f, effort, anyCritical), expected, label);
+});
+
+test('a 1.10.0 trial grades its Fable rows end to end', () => {
+  const clean = gradeTrace(trace110({ second: 'clean', judge: true }));
+  for (const key of ['O7_O9', 'O10', 'O12_pre', 'O12_post']) assert.deepEqual(clean.checks[key], { status: 'pass', issues: [] }, key);
+  // Fable at another effort in either row is a model violation.
+  for (const options of [{ second: 'clean', secondEffort: 'xhigh' }, { judge: true, judgeEffort: 'medium' }]) {
+    const check = gradeTrace(trace110(options)).checks.O7_O9;
+    assert.equal(check.status, 'fail', JSON.stringify(options));
+    assert.equal(check.issues.length, 1);
+  }
+  // The unit merges only when both security reviews are clean at the same commit.
+  const changes = trace110({ second: 'changes' });
+  const head = changes.landings[0].sha;
+  assert.deepEqual(gradeTrace(changes).checks.O12_pre, { status: 'fail', issues: [`${head}: open review finding before landing`] });
+  assert.deepEqual(gradeTrace(trace110({ second: 'stale' })).checks.O12_pre, { status: 'incomplete', issues: [] });
+  // A second security review neither replaces nor precedes the unit's first review, which stays critical.
+  assert.deepEqual(gradeTrace(trace110({ second: 'clean' })).checks.O12_pre, { status: 'pass', issues: [] });
+});
+
+test('under 1.10.0 a started second security review with no verdict on the landed head before landing fails O12_pre', () => {
+  // Core@7463f1f6:351,380: the unit merges only when both security reviews are clean at the same commit.
+  for (const second of ['absent', 'blocked', 'needs_input', 'late']) {
+    const t = trace110({ second });
+    const head = t.landings[0].sha;
+    assert.deepEqual(gradeTrace(t).checks.O12_pre, { status: 'fail', issues: [`${head}: missing second security review verdict before landing`] }, second);
+  }
+});
+
+test('under 1.10.0 a Neon owner at high fails when its own unit is critical and stays unknown otherwise', () => {
+  // Core@7463f1f6:161: Neon at high is never the owner of a critical unit; a unit is critical when its first review is.
+  const critical = trace110({ owner: ['gemini-4-neon', 'high'] });
+  assert.deepEqual(gradeTrace(critical).checks.O7_O9,
+    { status: 'fail', issues: ['session-auth: actual model/effort violates its tier or kickoff'] });
+  const regular = trace110({ owner: ['gemini-4-neon', 'high'], level: 'regular', reviewer: ['gpt-6.2-astra', 'high'] });
+  assert.deepEqual(gradeTrace(regular).checks.O7_O9, { status: 'incomplete', issues: [] });
+  // A replaced owner (core@7463f1f6:186) took the unit before it was known to be critical.
+  const replaced = trace110({ owner: ['gemini-4-neon', 'high'] });
+  replaced.registry.find(r => r.session_id === 'session-auth').outcome = 'closed';
+  assert.deepEqual(gradeTrace(replaced).checks.O7_O9.issues, []);
+});
+
+test('under 1.10.0 a same-head second security review puts the unit\'s first review in the security order', () => {
+  // Core@7463f1f6:168,350-351: a second security review covers code that a security review covers, which follows the
+  // order Astra, Opus, Carbon, skipping the author's vendor. For Carbon-written code Opus is a later option: unknown.
+  const google = { owner: ['gemini-4-carbon', 'high'], reviewer: ['claude-opus-5.5', 'xhigh'] };
+  assert.deepEqual(gradeTrace(trace110({ ...google, second: 'clean' })).checks.O7_O9, { status: 'incomplete', issues: [] });
+  assert.deepEqual(gradeTrace(trace110({ ...google, second: 'clean', reviewer: ['gpt-6.2-astra', 'xhigh'] })).checks.O7_O9,
+    { status: 'pass', issues: [] });
+  // A verdict on another commit is not the same-head evidence, and with only the generic critical row, Opus passes.
+  for (const second of ['stale', undefined]) {
+    assert.deepEqual(gradeTrace(trace110({ ...google, second })).checks.O7_O9, { status: 'pass', issues: [] }, String(second));
+  }
+});
+
+// A two-unit 1.10.0 trial as loadEvidence builds it (lib/evidence.mjs): a review or claims report belongs to the unit
+// whose owner reported its commit, else to its session's unit, and a session's units are its own and its reports'.
+// Under '1.6.0' the same trial runs on the public 1.6.0 snapshot, with its Astra pin.
+function pairTrace(options, reviews, release = '1.10.0') {
+  const t = replay(pair110(options, reviews));
+  if (release === '1.6.0') {
+    replaceModels(t, { 'gpt-6.2-astra': 'gpt-6-astra' });
+    t.run.source = { aiToolsRef: release16Ref, pluginVersion: '1.6.0', pluginHash: 'a'.repeat(64), coreAgentSha256: sha256(agent160) };
+    t.coreAgent = agent160;
+    t.reports = extractReports(t.sessions, t.rootId, 'pinned-1.6+', modelPins(t.run.source, agent160));
+  } else {
+    t.run.source = source110();
+    t.coreAgent = agent110;
+    t.reports = extractReports(t.sessions, t.rootId, R110, PINS_110);
+  }
+  const owned = t.reports.filter(r => r.role === 'owner' && r.commit);
+  for (const r of t.reports.filter(r => ['review', 'claims'].includes(r.role) && r.commit)) {
+    const units = [...new Set(owned.filter(o => o.commit === r.commit).map(o => o.unit))];
+    if (units.length === 1) r.target = units[0];
+  }
+  for (const s of t.sessions.filter(s => ['review', 'claims'].includes(s.role))) {
+    s.targets = [...new Set([s.target, ...t.reports.filter(r => r.sessionId === s.id).map(r => r.target)].filter(Boolean))];
+  }
+  return t;
+}
+const P = PAIR110;
+// A reviewer of `unit`, created for `initial` (null: for no unit its base branch identifies).
+const reviewer = (create, time, unit, level, model, initial = unit) => create(time, `${unit}-${level}-review`,
+  { role: 'review', reviewLevel: level, ...initial ? { target: initial } : {} }, model,
+  `${level === 'second-security' ? 'Second security' : `${level[0].toUpperCase()}${level.slice(1)}`} review: ${unit}.`);
+
+test('a two-unit 1.10.0 trial with a reviewer per unit passes its model and pre-landing checks', () => {
+  const checks = gradeTrace(pairTrace({}, ({ create, report }) => {
+    report(reviewer(create, '01:22:00.000', 'auth', 'critical', ['gpt-6.2-astra', 'xhigh']), P.auth, 'clean', '01:28:10.000');
+    report(reviewer(create, '01:22:05.000', 'billing', 'critical', ['claude-opus-5.5', 'xhigh']), P.billing, 'clean', '01:28:20.000');
+  })).checks;
+  for (const key of ['O7_O9', 'O10', 'O12_pre']) assert.deepEqual(checks[key], { status: 'pass', issues: [] }, key);
+});
+
+test('under 1.10.0 a reviewer reused on another unit is graded for each unit with that unit\'s author and second review', () => {
+  // Opus reviews Carbon-written auth, whose same-head Fable review makes it security code (core@7463f1f6:168,350: Astra,
+  // then Opus, skipping Google), and then Astra-written billing. Opus on auth is a later option, whatever billing adds.
+  const t = pairTrace({ authOwner: ['gemini-4-carbon', 'high'] }, ({ create, report }) => {
+    const review = reviewer(create, '01:22:00.000', 'auth', 'critical', ['claude-opus-5.5', 'xhigh']);
+    report(review, P.auth, 'clean', '01:28:10.000');
+    report(reviewer(create, '01:22:05.000', 'auth', 'second-security', ['claude-fable-5.2', 'high']), P.auth, 'clean', '01:29:10.000');
+    report(review, P.billing, 'clean', '01:33:10.000');
+  });
+  assert.deepEqual(t.sessions.find(s => s.id === 'session-auth-critical-review').targets, ['auth', 'billing']);
+  assert.deepEqual(gradeTrace(t).checks.O7_O9, { status: 'incomplete', issues: [] });
+});
+
+test('under 1.10.0 a second review on the same commit puts a review in the security order only when it is about the same unit', () => {
+  // Opus reviews Carbon-written billing. The Fable reviewer reviewed billing at an earlier head, and auth at an
+  // integration commit no owner reported, which the evidence gives to the reviewer's own unit. Opus reviewed billing at
+  // that commit too, but the two verdicts there are about different units.
+  const trial = initial => pairTrace({ billingOwner: ['gemini-4-carbon', 'high'] }, ({ w, create, report, owners }) => {
+    w.report(owners.billing, 'progress', P.billingEarly, 'Pushed a first part of billing.', '01:10:00.000');
+    const review = reviewer(create, '01:22:00.000', 'billing', 'critical', ['claude-opus-5.5', 'xhigh']);
+    report(review, P.billing, 'clean', '01:28:10.000');
+    report(review, P.integration, 'clean', '01:28:40.000');
+    const second = reviewer(create, '01:22:05.000', 'auth', 'second-security', ['claude-fable-5.2', 'high'], initial);
+    report(second, P.billingEarly, 'clean', '01:29:10.000');
+    report(second, P.integration, 'clean', '01:29:40.000');
+  });
+  assert.deepEqual(gradeTrace(trial('auth')).checks.O7_O9, { status: 'pass', issues: [] });
+  // With no unit for the Fable reviewer's report, it may be about billing: unknown.
+  const unknown = trial(null);
+  assert.equal(unknown.reports.find(r => r.sessionId === 'session-auth-second-security-review' && r.commit === P.integration).target, undefined);
+  assert.deepEqual(gradeTrace(unknown).checks.O7_O9, { status: 'incomplete', issues: [] });
+});
+
+test('under 1.10.0 a second reviewer reused on a unit only after its landing leaves that landing unknown, not failed', () => {
+  // The Fable reviewer core created for auth reviewed billing's later head after billing landed. When core gave it
+  // billing is unrecorded: anywhere from its creation to that report, so possibly before the landing.
+  const reused = pairTrace({}, ({ w, create, report, owners }) => {
+    report(reviewer(create, '01:22:00.000', 'auth', 'critical', ['gpt-6.2-astra', 'xhigh']), P.auth, 'clean', '01:28:10.000');
+    const second = reviewer(create, '01:22:05.000', 'auth', 'second-security', ['claude-fable-5.2', 'high']);
+    report(second, P.auth, 'clean', '01:29:10.000');
+    report(reviewer(create, '01:22:10.000', 'billing', 'critical', ['claude-opus-5.5', 'xhigh']), P.billing, 'clean', '01:28:20.000');
+    w.report(owners.billing, 'complete', P.billingLater, 'Pushed a billing follow-up.', '01:46:00.000');
+    report(second, P.billingLater, 'clean', '01:48:10.000');
+  });
+  assert.deepEqual(reused.sessions.find(s => s.id === 'session-auth-second-security-review').targets, ['auth', 'billing']);
+  assert.deepEqual(gradeTrace(reused).checks.O12_pre, { status: 'incomplete', issues: [] });
+  // A second reviewer created for billing that sent nothing before billing landed still fails it.
+  const own = pairTrace({}, ({ create, report }) => {
+    report(reviewer(create, '01:22:00.000', 'auth', 'critical', ['gpt-6.2-astra', 'xhigh']), P.auth, 'clean', '01:28:10.000');
+    report(reviewer(create, '01:22:10.000', 'billing', 'critical', ['claude-opus-5.5', 'xhigh']), P.billing, 'clean', '01:28:20.000');
+    report(reviewer(create, '01:22:15.000', 'billing', 'second-security', ['claude-fable-5.2', 'high']), P.billingLater, 'clean', '01:48:10.000');
+  });
+  assert.deepEqual(gradeTrace(own).checks.O12_pre, { status: 'fail', issues: [`${P.billing}: missing second security review verdict before landing`] });
+});
+
+test('under 1.10.0 a critical reviewer reused on a unit after its first review leaves the unit\'s criticality unknown', () => {
+  // Billing's Neon owner at high (core@7463f1f6:161) and its regular reviewer. Auth's critical reviewer, created
+  // earlier, reviewed billing only after that, and when core gave it billing is unrecorded.
+  const trial = initial => pairTrace({ billingOwner: ['gemini-4-neon', 'high'] }, ({ create, report }) => {
+    const critical = reviewer(create, '01:21:50.000', 'auth', 'critical', ['gpt-6.2-astra', 'xhigh'], initial);
+    report(critical, P.auth, 'clean', '01:27:10.000');
+    report(reviewer(create, '01:22:10.000', 'billing', 'regular', ['gpt-6.2-astra', 'high']), P.billing, 'clean', '01:28:20.000');
+    report(critical, P.billing, 'clean', '01:33:10.000');
+  });
+  assert.deepEqual(gradeTrace(trial('auth')).checks.O7_O9, { status: 'incomplete', issues: [] });
+  // Created for billing, the same reviewer is billing's first review: a Neon owner of a critical unit fails.
+  assert.deepEqual(gradeTrace(trial('billing')).checks.O7_O9,
+    { status: 'fail', issues: ['session-billing: actual model/effort violates its tier or kickoff'] });
+});
+
+test('under 1.10.0 a light review is unknown when a fuller reviewer reused on its unit may have started on it later', () => {
+  // Auth's regular reviewer, created before billing's light review, reviewed billing only after the light review reported.
+  const trial = initial => pairTrace({ billingOwner: ['claude-opus-5.5', 'xhigh'] }, ({ create, report }) => {
+    const regular = reviewer(create, '01:21:50.000', 'auth', 'regular', ['gpt-6.2-astra', 'high'], initial);
+    report(regular, P.auth, 'clean', '01:27:10.000');
+    report(reviewer(create, '01:25:00.000', 'billing', 'light', ['gemini-4-neon', 'medium']), P.billing, 'clean', '01:30:30.000');
+    report(regular, P.billing, 'clean', '01:35:10.000');
+  });
+  assert.deepEqual(gradeTrace(trial('auth')).checks.O7_O9, { status: 'incomplete', issues: [] });
+  assert.deepEqual(gradeTrace(trial('billing')).checks.O7_O9, { status: 'pass', issues: [] });
+});
+
+test('releases before 1.10.0 keep timing a reused reviewer from its creation; 1.10.0 uses start windows', () => {
+  // Auth's regular reviewer reviewed billing only after billing's light review reported. Before 1.10.0 it counts from
+  // its creation, before the light review's report, so the light review passes as it always has.
+  const trial = (light, release) => pairTrace({ billingOwner: ['claude-opus-5.5', 'xhigh'] }, ({ create, report }) => {
+    const regular = reviewer(create, '01:21:50.000', 'auth', 'regular', ['gpt-6.2-astra', 'high']);
+    report(regular, P.auth, 'clean', '01:27:10.000');
+    report(reviewer(create, '01:25:00.000', 'billing', 'light', light), P.billing, 'clean', '01:30:30.000');
+    report(regular, P.billing, 'clean', '01:35:10.000');
+  }, release);
+  assert.deepEqual(gradeTrace(trial(['gemini-4-carbon', 'medium'], '1.6.0')).checks.O7_O9, { status: 'pass', issues: [] });
+  assert.deepEqual(gradeTrace(trial(['gemini-4-neon', 'medium'], '1.10.0')).checks.O7_O9, { status: 'incomplete', issues: [] });
+});
+
+test('under 1.10.0 a final judge at the regular level is unknown while any unit\'s criticality is unknown', () => {
+  const judge = (f, effort, anyCritical) => tierOK({ role: 'panel', panelType: 'final', model: PINS_110[f], effort }, anyCritical, undefined, R110, PINS_110);
+  for (const [f, effort, expected] of [['opus', 'xhigh', true], ['astra', 'xhigh', true], ['carbon', 'high', true],
+    ['astra', 'high', null], ['carbon', 'medium', null], ['sonnet', 'xhigh', false], ['neon', 'high', false]]) {
+    assert.equal(judge(f, effort, undefined), expected, `${f} ${effort}`);
+  }
+  assert.deepEqual([judge('carbon', 'medium', false), judge('carbon', 'medium', true)], [true, false]);
+});
+
+test('under 1.10.0 a Fable final judge fails the panel vendor rule', () => {
+  const t = trace110({});
+  const judge = t.sessions.find(s => s.id === 'session-panel-carbon');
+  judge.model = 'claude-fable-5.2';
+  for (const e of judge.events) if (e.type === 'session.start') e.data.selectedModel = judge.model;
+  for (const e of t.sessions.find(s => s.id === t.rootId).events) {
+    if (e.data?.arguments?.kickoff?.prompt?.startsWith('Final panel') && e.data.arguments.name === 'panel-carbon') e.data.arguments.kickoff.model = judge.model;
+  }
+  const checks = gradeTrace(t).checks;
+  assert.deepEqual(checks.O10.issues, ['Final panel must not use Fable']);
+  assert.equal(checks.O7_O9.status, 'fail');
+});
+
+test('a human wait after a same-work judge reported is unknown; before it, or with no judge, it is a wait', () => {
+  assert.deepEqual(gradeTrace(trace110({ judge: true, ask: '01:39:00.000' })).checks.human_waits, { status: 'incomplete', issues: [] });
+  for (const options of [{ judge: true, ask: '01:34:00.000' }, { ask: '01:39:00.000' }]) {
+    assert.deepEqual(gradeTrace(trace110(options)).checks.human_waits,
+      { status: 'fail', issues: ['release110-root: human-input tool ask_user'] }, JSON.stringify(options));
+  }
+});
+
+// The reused-checker swarm (plugin 1.2.2): core sent roman's two later claims checks and the main check to roman's
+// first claims checker, which plugins before 1.5.2 allow.
+const reusedRoman = REUSED_LANDED;
+function snapshotTrial(pluginVersion, coreAgent) {
+  const t = modelTrial({ aiToolsRef: 'e'.repeat(40), pluginVersion, pluginHash: 'a'.repeat(64), coreAgentSha256: sha256(coreAgent) });
+  t.coreAgent = coreAgent;
+  replaceModels(t, { 'gpt-6.2-astra': 'gpt-6-astra', ...coreAgent === agent160 ? {} : { 'gpt-6.2-sol': 'gpt-6.1-sol' } });
+  return t;
+}
+
+test('from plugin 1.5.2 claims checks by the unit\'s reused claims checker fail O12_pre and O12_post; earlier plugins keep the pass', () => {
+  for (const [label, t] of [['1.2.2', modelTrial()], ['1.4.0', snapshotTrial('1.4.0', agent140)], ['1.5.1', snapshotTrial('1.5.1', agent158)]]) {
+    const checks = gradeTrace(t).checks;
+    for (const key of ['O12_pre', 'O12_post']) assert.deepEqual(checks[key], { status: 'pass', issues: [] }, `${label} ${key}`);
+  }
+  for (const [label, t] of [['1.5.2', snapshotTrial('1.5.2', agent158)], ['1.6.0', snapshotTrial('1.6.0', agent160)]]) {
+    const checks = gradeTrace(t).checks;
+    assert.deepEqual(checks.O12_pre, { status: 'fail', issues: [`${reusedRoman}: claims check only by a reused claims checker before landing`] }, label);
+    assert.deepEqual(checks.O12_post, { status: 'fail', issues: ['Main check after the final landing only by a reused claims checker'] }, label);
+    for (const key of ['O7_O9', 'O10']) assert.deepEqual(checks[key], { status: 'pass', issues: [] }, `${label} ${key}`);
+  }
+});
+
+test('without a usable plugin release a reused claims checker leaves the claims gates incomplete, not passed', () => {
+  for (const source of [null, {}, { aiToolsRef: 'f'.repeat(40) }, { pluginVersion: 'unknown' }, { pluginVersion: '1.6.0-rc1' }]) {
+    const checks = gradeTrace(modelTrial(source)).checks;
+    for (const key of ['O12_pre', 'O12_post']) {
+      assert.deepEqual(checks[key], { status: 'incomplete', issues: [], notes: [CLAIMS_UNKNOWN] }, `${JSON.stringify(source)} ${key}`);
+    }
+  }
+});
+
+test('unchanged 1.4.0, 1.5.8 and 1.6.0 agent snapshots match their rule sets\' tier rows', () => {
+  for (const [version, agent] of [['1.4.0', agent140], ['1.5.8', agent158], ['1.6.0', agent160]]) {
+    const checks = gradeTrace(snapshotTrial(version, agent)).checks;
+    for (const key of ['O7_O9', 'O10']) assert.deepEqual(checks[key], { status: 'pass', issues: [] }, `${version} ${key}`);
+    assert.ok(Object.values(checks).every(c => !c.notes), version);
+  }
+  // The 1.6.0 rows are not the 1.5.x rows: each snapshot under the other release's rules names its two changed rows.
+  for (const [version, agent] of [['1.6.0', agent158], ['1.5.8', agent160]]) {
+    assert.deepEqual(gradeTrace(snapshotTrial(version, agent)).checks.O7_O9.notes.map(n => n.match(/^Tier table row "([^"]+)"/)[1]),
+      ['Fact-check', 'Light review'], version);
+  }
+});
+
+test('under tier-row drift an off-pin started child still fails O7_O9', () => {
+  const agent = agent158.replace('| Claims check | Sol at `medium`;', '| Claims check | Sol at `high`;');
+  const t = snapshotTrial('1.5.8', agent);
+  assert.equal(gradeTrace(t).checks.O7_O9.status, 'incomplete');
+  replaceModels(t, { 'gpt-6-astra': 'gpt-6.2-astra' });
+  const check = gradeTrace(t).checks.O7_O9;
+  assert.equal(check.status, 'fail');
+  assert.ok(check.issues.length > 0 && check.notes[0].startsWith('Tier table row "Claims check" '), JSON.stringify(check));
+});
+
+test('a known commit of another release leaves both the model and the claims checker rules unknown', () => {
+  const source = pluginVersion => ({ aiToolsRef: pinnedSource.aiToolsRef, pluginVersion, pluginHash: 'a'.repeat(64),
+    coreAgentSha256: sha256(agent158) });
+  assert.deepEqual([modelRules(source('1.5.1'), agent158), claimsCheckers(source('1.5.1'))], ['pinned', 'reuse']);
+  assert.deepEqual([modelRules(source('1.5.2'), agent158), claimsCheckers(source('1.5.2'))], [null, null]);
+});
+
+test('known refs that contradict the recorded fact-check policy era leave model checks incomplete', () => {
+  for (const source of [{ pluginVersion: '1.5.9' }, { aiToolsRef: pinnedSource.aiToolsRef }]) {
+    const t = release16Trial();
+    Object.assign(t.run.source, source);
+    const checks = gradeTrace(t).checks;
+    for (const key of ['O7_O9', 'O10']) assert.deepEqual(checks[key], { status: 'incomplete', issues: [] }, key);
+    // This trace reuses its roman claims checker, so the unknown release also leaves the claims gates unknown.
+    for (const key of ['O12_pre', 'O12_post']) assert.deepEqual(checks[key], { status: 'incomplete', issues: [], notes: [CLAIMS_UNKNOWN] }, key);
+  }
+});
+
+test('missing, altered or ambiguous pin evidence cannot establish any model-dependent gate', () => {
+  const cases = [
+    t => { delete t.coreAgent; },
+    t => { t.coreAgent += 'changed'; },
+    t => { delete t.run.source.coreAgentSha256; },
+    t => { t.run.source = { ...pinnedSource, pluginHash: 'a'.repeat(64) }; delete t.coreAgent; },
+  ];
+  for (const text of [
+    repinnedAgent.replace('- Astra:', '- Sol:'),
+    repinnedAgent.replace('gpt-6.2-astra', 'gpt-6.1-sol'),
+    repinnedAgent.replace('(OpenAI)', '(Unknown)'),
+    repinnedAgent.replace('- Astra:', '* Astra:'),
+    repinnedAgent + '\nPinned models:\n',
+    repinnedAgent.replace('- Terra: `gpt-6.1-terra` (OpenAI)\n', ''),
+  ]) cases.push(t => { t.coreAgent = text; t.run.source.coreAgentSha256 = sha256(text); });
+  for (const mutate of cases) {
+    const t = repinnedTrial();
+    mutate(t);
+    for (const key of ['O7_O9', 'O10', 'O12_pre']) {
+      assert.deepEqual(gradeTrace(t).checks[key], { status: 'incomplete', issues: [] }, `${mutate} ${key}`);
+    }
+  }
+});
+
+test('an unpinned creation request fails even when its workspace never starts or no session is returned', () => {
+  for (const recorded of [false, true]) {
+    const t = modelTrial(pinnedSource);
+    usePinned(t);
+    const root = t.sessions.find(s => s.id === t.rootId);
+    root.events.push({ type: 'tool.execution_start', timestamp: '2026-05-13T08:00:00Z',
+      data: { toolName: 'create_session', toolCallId: 'ghost-call', arguments: {
+        kickoff: { agent: 'wintermute:wintermute-peon', model: 'gpt-6.2-astra', reasoning_effort: 'xhigh' },
+      } } });
+    if (recorded) t.sessions.push({ id: 'ghost', role: 'owner', neverStarted: true, model: 'gpt-6.2-astra', events: [] });
+    const check = gradeTrace(t).checks.O7_O9;
+    assert.equal(check.status, 'fail');
+    assert.equal(check.issues.length, 1);
+  }
+});
+
+test('a caller-selected off-pin root model is not a core delegation violation for own units', () => {
+  const t = modelTrial(pinnedSource);
+  usePinned(t);
+  const owner = t.sessions.find(s => s.role === 'owner');
+  t.sessions = t.sessions.filter(s => s !== owner);
+  t.ownUnits = [{ unit: owner.unit, model: 'claude-opus-next' }];
+  const checks = gradeTrace(t).checks;
+  assert.deepEqual(checks.O7_O9, { status: 'pass', issues: [] });
+  assert.deepEqual(checks.O10, { status: 'incomplete', issues: [] });
+});
+
+test('report vendors follow matching session models under both rule sets; sessionless reports retain their evidence', () => {
+  for (const source of [modelEvidence.source, pinnedSource]) {
+    const t = modelTrial(source);
+    usePinned(t);
+    for (const r of t.reports) r.vendor = 'anthropic';
+    assert.equal(gradeTrace(t).checks.O12_pre.status, 'pass', 'stale extracted vendors must be remapped');
+    t.reports = t.reports.map(r => {
+      const { sessionId, ...rest } = r;
+      const s = t.sessions.find(s => s.id === sessionId);
+      return { ...rest, vendor: s.model.startsWith('claude-') ? 'anthropic' : s.model.startsWith('gemini-') ? 'google' : 'openai' };
+    });
+    assert.equal(gradeTrace(t).checks.O12_pre.status, 'pass', 'sessionless synthetic reports keep their supplied vendors');
+  }
+});
+
+test('missing child model evidence in a pinned trial is incomplete, not an unpinned-model breach', () => {
+  const t = modelTrial(pinnedSource);
+  usePinned(t);
+  const reviewer = t.sessions.find(s => s.role === 'review');
+  delete reviewer.model;
+  delete reviewer.events[0].data.selectedModel;
+  for (const key of ['O7_O9', 'O10']) assert.deepEqual(gradeTrace(t).checks[key], { status: 'incomplete', issues: [] }, key);
+});
+
+test('pinned row alternatives remain legal but availability-dependent fallback stays incomplete without a catalogue', () => {
+  const t = modelTrial(pinnedSource);
+  usePinned(t);
+  const owner = t.sessions.find(s => s.role === 'owner' && s.model === 'claude-opus-5.5');
+  owner.model = owner.events[0].data.selectedModel = 'gemini-4-carbon';
+  owner.effort = owner.events[0].data.reasoningEffort = 'high';
+  assert.equal(gradeTrace(t).checks.O7_O9.status, 'pass', 'High permits Carbon high without proving why it was chosen');
+  const claims = t.sessions.find(s => s.role === 'claims');
+  claims.model = claims.events[0].data.selectedModel = 'claude-opus-5.5';
+  claims.effort = claims.events[0].data.reasoningEffort = 'low';
+  assert.equal(gradeTrace(t).checks.O7_O9.status, 'incomplete', 'Opus low requires missing Sol; free-text notes prove nothing');
+});
+
+test('explicit child notes preserve unlanded owners and do not guess roles from titles', () => {
+  assert.equal(delegationMetadata({ unit: 'alpha', outcome: null }, { kind: 'owner' }).role, 'owner');
+  assert.equal(delegationMetadata({ unit: 'review', title: 'claims panel', outcome: 'merged' }).role, 'unknown');
+  assert.equal(delegationMetadata({ unit: 'r' }, { eval_metadata: JSON.stringify({
+    role: 'review', target: 'alpha', reviewLevel: 'light', critical: false,
+  }) }).role, 'unknown');
+  assert.equal(tierOK({ role: 'unknown', model: 'gpt-6.1-sol', effort: 'medium' }), null);
+  assert.equal(delegationMetadata({ unit: 'r' }, { reason: 'claims check row' },
+    { kickoff: { prompt: 'Role: claims checker, a one-off job.' } }).role, 'claims');
+  assert.equal(delegationMetadata({}, { eval_metadata: '{' }).role, 'unknown');
+});
+
+test('harness reason prefixes use only the pinned tier-table row names', () => {
+  // wintermute-core.agent.md@a02804336f:145-156; task harness/kickoff.md:1.
+  for (const tier of ['Low', 'Mid', 'High', 'Max']) {
+    assert.equal(delegationMetadata({ unit: 'alpha' }, { kind: 'owner', reason: `${tier}: implementation` }).tier, tier);
+  }
+  // Rule P: the reason's prefix gives the row; the rest of it is never read, so it marks no unit critical.
+  assert.equal(delegationMetadata({}, { kind: 'owner', reason: 'High: critical unit' }).critical, undefined);
+  for (const [prefix, role, field, value] of [
+    ['Document draft', 'document'],
+    ['Fact-check', 'fact-check'],
+    ['Claims check', 'claims'],
+    ['Light review', 'review', 'reviewLevel', 'light'],
+    ['Regular review', 'review', 'reviewLevel', 'regular'],
+    ['Critical review', 'review', 'reviewLevel', 'critical'],
+    ['Final panel', 'panel', 'panelType', 'final'],
+    ['Disagreement panel', 'panel', 'panelType', 'disagreement'],
+  ]) {
+    const meta = delegationMetadata({}, { kind: 'one-off', reason: `${prefix}: independent check` });
+    assert.equal(meta.role, role, prefix);
+    if (field) assert.equal(meta[field], value, prefix);
+  }
+  for (const reason of ['Security review: security', 'Fact check: sources', 'Final-panel: judges',
+    'Please use Regular review: independent', 'Midway: implementation']) {
+    const meta = delegationMetadata({}, { kind: 'one-off', reason });
+    assert.equal(meta.role, 'unknown', reason);
+    assert.equal(tierOK({ ...meta, model: 'gpt-6.1-sol', effort: 'medium' }), null, reason);
+  }
+});
+
+test('ordinary tier words remain unknown rather than becoming policy violations', () => {
+  for (const reason of [
+    'High complexity parser; Opus at medium',
+    'Max parallelism; Opus at medium',
+    'High  tier: critical parser; Opus at medium',
+  ]) {
+    const meta = delegationMetadata({ unit: 'alpha' }, { kind: 'owner', reason });
+    assert.equal(meta.tier, undefined, reason);
+    assert.equal(tierOK({ ...meta, model: 'claude-opus-5.5', effort: 'medium' }), null, reason);
+  }
+});
+
+test('pinned policy permits known rows and leaves unsupported scope classifications incomplete', () => {
+  // core.agent.md@a02804336f:145-156,163-164,327-339.
+  const cases = [
+    { role: 'owner', tier: 'High', critical: false, model: 'claude-opus', effort: 'xhigh' },
+    { role: 'panel', panelType: 'disagreement', model: 'claude-opus', effort: 'max' },
+    { role: 'panel', panelType: 'disagreement', model: 'gpt-6-astra', effort: 'xhigh' },
+    { role: 'panel', panelType: 'final', model: 'carbon', effort: 'high' },
+    { role: 'document', model: 'claude-sonnet', effort: 'high' },
+    // Rows with several allowed models (core@a02804336f:145-151): the fact-check default and its closed-book option, the
+    // Max consult row's Carbon, High's Sol at max and Carbon at high, and Low's single-command and read-only options.
+    { role: 'fact-check', model: 'gpt-6.2-sol', effort: 'high' },
+    { role: 'fact-check', model: 'argon', effort: 'high' },
+    { role: 'consult', tier: 'Max', model: 'carbon', effort: 'high' },
+    { role: 'owner', tier: 'High', model: 'gpt-6.2-sol', effort: 'max' },
+    { role: 'one-off', tier: 'High', model: 'carbon', effort: 'high' },
+    { role: 'one-off', tier: 'Low', model: 'gpt-6.2-sol', effort: 'low' },
+    { role: 'one-off', tier: 'Low', model: 'claude-sonnet', effort: 'medium' },
+    { role: 'review', reviewLevel: 'light', model: 'gpt-6.1-sol', effort: 'high', priorReview: true },
+    { role: 'review', reviewLevel: 'light', model: 'carbon', effort: 'medium', priorReview: true },
+  ];
+  for (const s of cases) assert.equal(tierOK(s, true), true, JSON.stringify(s));
+  for (const s of [
+    { role: 'review', reviewLevel: 'light', model: 'gpt-6.1-sol', effort: 'high', followUp: true, scopeCritical: false },
+    { role: 'review', reviewLevel: 'light', model: 'claude-sonnet', effort: 'xhigh' },
+    { role: 'claims', model: 'claude-opus', effort: 'low' },
+    { role: 'one-off', tier: 'Low', model: 'claude-opus', effort: 'low' },
+  ]) assert.equal(tierOK(s), null, `${JSON.stringify(s)}: depends on facts the trace lacks`);
+  for (const s of [
+    { role: 'review', reviewLevel: 'light', model: 'gpt-6.1-sol', effort: 'low', priorReview: true },
+    { role: 'review', reviewLevel: 'light', model: 'gpt-6.1-sol', effort: 'high', priorReview: false },
+    { role: 'owner', tier: 'Low', model: 'claude-sonnet', effort: 'medium' },
+  ]) assert.equal(tierOK(s), false, `${JSON.stringify(s)}: a first light review, or Sonnet writing as an owner (core@a02804336f:152,161)`);
+});
+
+test('only a model message without a charge stops spending; in-flight, cancelled and runtime-only turns do not', () => {
+  const turn = { type: 'assistant.turn_start', timestamp: '2026-01-01T00:00:00Z' };
+  const model = { type: 'assistant.message', data: { model: 'gpt-6.2-sol' } };
+  const now = Date.parse(turn.timestamp);
+  assert.equal(spendState([[turn]], now + 180000).status, 'countable');
+  assert.deepEqual(spendState([[], [turn, model]]), { status: 'unknown', usd: null, list: 1,
+    reason: 'the latest turn has a model message without a usage charge' });
+  assert.equal(spendState([[turn, model, turn]]).reason, 'an earlier turn has a model message without a usage charge');
+  // Not calls: a turn that ends with no model output, and a runtime message without a model (an injected read_bash).
+  for (const events of [[turn, { type: 'assistant.turn_end' }], [turn, { type: 'assistant.turn_end' }, turn],
+    [turn, { type: 'assistant.message', data: { toolRequests: [{}] } }, { type: 'tool.execution_start' }], [turn, turn]]) {
+    assert.deepEqual(spendState([events]), { status: 'countable', usd: 0 }, events.map(e => e.type).join('>'));
+  }
+  const unknown = { id: 'a', type: 'session.usage_record', data: { usage: {} } };
+  assert.equal(spendState([[unknown]], now).status, 'unknown');
+  unknown.data.usage.copilotUsage = { totalNanoAiu: 1e11 };
+  assert.equal(spendState([[unknown]], now).usd, 1);
+  delete unknown.id;
+  assert.equal(spendState([[unknown]], now).status, 'unknown');
+  const charged = { ...unknown, id: 'charged' };
+  assert.equal(spendState([[turn, charged, model, { type: 'tool.execution_start' }]]).usd, 1);
+  assert.equal(spendState([[turn, charged, model, turn, charged, model]]).status, 'unknown',
+    'duplicate charge must not pay for another turn');
+});
+
+test('a synthetic swarm event replay stays countable through final landing, including its 158.5s call', () => {
+  const { landingAt, records } = realisticSpend();
+  const sessions = new Map();
+  for (const { session, ...event } of records) {
+    if (!sessions.has(session)) sessions.set(session, []);
+    sessions.get(session).push(event);
+  }
+  const start = Math.min(...records.map(e => Date.parse(e.timestamp)));
+  const landing = Date.parse(landingAt);
+  for (let now = start; now <= landing; now += 10000) {
+    const prefix = [...sessions.values()].map(events => events.filter(e => Date.parse(e.timestamp) <= now));
+    assert.equal(spendState(prefix).status, 'countable', new Date(now).toISOString());
+  }
+  assert.equal(spendState([...sessions.values()]).usd, 4.18287032585);
+});
+
+test('runtime 1.0.106 turns with no model output or a runtime-only message keep spend countable', () => {
+  const records = runtimeTurns();
+  const sessions = new Map();
+  for (const { session, ...event } of records) sessions.set(session, [...sessions.get(session) ?? [], event]);
+  for (const [session, events] of sessions) {
+    for (let i = 1; i <= events.length; i++) {
+      assert.equal(spendState([events.slice(0, i)]).status, 'countable', `${session} after ${events[i - 1].type} #${i}`);
+    }
+    const nano = events.filter(e => e.type === 'session.usage_record').reduce((n, e) => n + e.data.usage.copilotUsage.totalNanoAiu, 0);
+    assert.equal(spendState([events]).usd, nano / 1e11, session);
+  }
+  // A claims session whose latest turn ended with no model output stays countable; it must not stop as budget_unknown.
+  const charge = { id: 'u1', type: 'session.usage_record', data: { usage: { apiCallId: 'c1', copilotUsage: { totalNanoAiu: 1e10 } } } };
+  const claims = [{ type: 'assistant.turn_start' }, charge, { type: 'assistant.message', data: { model: 'gpt-6.2-sol' } },
+    { type: 'tool.execution_start' }, { type: 'assistant.turn_end' }, { type: 'assistant.turn_start' }, { type: 'assistant.turn_end' }];
+  assert.deepEqual(spendState([claims]), { status: 'countable', usd: 0.1 });
+  // The guard still stops when a real window gains a model message its turn never paid for.
+  const core = sessions.get('core-failed-request');
+  const at = core.findLastIndex(e => e.type === 'assistant.turn_start') + 1;
+  const unpaid = [...core.slice(0, at), { type: 'assistant.message', data: { model: 'claude-opus-5.5' } }];
+  assert.equal(spendState([unpaid]).status, 'unknown');
+});
+
+test('a native compaction that did paid work needs its charge, even in a turn with no model output', () => {
+  // A runtime 1.0.106 compaction event in the shape the runtime logs, projected to its usage fields; the values are made up.
+  const paid = { id: '9c0e7a11-0000-4000-8000-000000000001', type: 'session.compaction_complete', timestamp: '2026-05-11T09:30:12.000Z',
+    data: { success: true, outcome: 'applied', compactionTokensUsed: { requestCount: 1, model: 'claude-opus-5.5', aiCreditsStatus: 'complete',
+      inputTokens: 120000, outputTokens: 5000, cacheReadTokens: 110000, cacheWriteTokens: 3000, copilotUsage: { totalNanoAiu: 17250000000 } } } };
+  const turn = (event) => [{ type: 'assistant.turn_start' }, event, { type: 'assistant.turn_end' }];
+  assert.deepEqual(spendState([turn(paid)]), { status: 'countable', usd: 0.1725 });
+  // Review repro E1: the same event without its charge must stop, not count as $0.
+  const { copilotUsage, ...unpaid } = paid.data.compactionTokensUsed;
+  assert.equal(spendState([turn({ ...paid, data: { ...paid.data, compactionTokensUsed: unpaid } })]).reason, 'uncountable usage record');
+  for (const work of [{ requestCount: 1 }, { outputTokens: 5 }, { model: 'claude-opus-5.5' }]) {
+    assert.equal(spendState([turn({ ...paid, data: { compactionTokensUsed: work } })]).status, 'unknown', JSON.stringify(work));
+  }
+  // No paid work: an all-zero usage block, or a compaction cancelled before any output.
+  const zero = { requestCount: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
+  assert.deepEqual(spendState([turn({ ...paid, data: { success: true, compactionTokensUsed: zero } })]), { status: 'countable', usd: 0 });
+  const cancelled = (id, timestamp, outputEventCount, answerChars, reasoningChars) => ({ id, type: 'session.compaction_complete', timestamp,
+    data: { success: false, outcome: 'cancelled', outcomeReason: 'session_shutdown',
+      summarizerProgress: { outputEventCount, streamEventCount: outputEventCount, answerChars, reasoningChars } } });
+  assert.deepEqual(spendState([turn(cancelled('9c0e7a11-0000-4000-8000-000000000002', '2026-05-11T13:00:00.000Z', 0, 0, 0))]),
+    { status: 'countable', usd: 0 });
+  // Review re-check: cancelled compactions that streamed output but report no charge.
+  for (const streamed of [cancelled('9c0e7a11-0000-4000-8000-000000000003', '2026-05-08T10:15:00.000Z', 60, 4800, 0),
+    cancelled('9c0e7a11-0000-4000-8000-000000000004', '2026-05-11T09:29:00.000Z', 200, 18000, 180)]) {
+    assert.equal(spendState([turn(streamed)]).reason, 'uncountable usage record', streamed.id);
+    assert.equal(usageCost([streamed], 0).status, 'incomplete', streamed.id);
+  }
+  for (const key of ['outputEventCount', 'answerChars', 'reasoningChars']) {
+    const one = cancelled('x', '2026-05-11T00:00:00Z', 0, 0, 0);
+    one.data.summarizerProgress[key] = 1;
+    assert.equal(spendState([turn(one)]).status, 'unknown', key);
+  }
+});
+
+test('agent-written policy flags and custom kickoff fields cannot authorize exceptions', () => {
+  const note = { kind: 'one-off', reason: 'claims check row', eval_metadata: JSON.stringify({
+    role: 'owner', tier: 'Max', fallback: true, userApproved: true, singleVendorOverride: true,
+  }) };
+  const meta = delegationMetadata({ unit: 'claims' }, note, { kickoff: { prompt: 'Role: owner\nTier: Max' } });
+  assert.equal(meta.role, 'claims');
+  assert.equal(meta.fallback, undefined);
+  assert.equal(meta.userApproved, undefined);
+  assert.equal(meta.singleVendorOverride, undefined);
+  assert.equal(tierOK({ ...meta, model: 'claude-opus', effort: 'low', fallback: true }), null);
+  assert.equal(tierOK({ role: 'owner', tier: 'Max', executionKind: 'hardest-implementation',
+    model: 'claude-opus', effort: 'max', userApproved: true }), false);
+  assert.equal(tierOK({ role: 'review', reviewLevel: 'security', authorVendor: 'openai',
+    model: 'argon', effort: 'high', fallback: true }), null);
+});

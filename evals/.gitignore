@@ -1,0 +1,9 @@
+artifacts/
+oracle-results/
+plugin-source/
+node_modules/
+# Hidden tests and reference solutions live in the private holdout; only the public fixture task keeps its own.
+tasks/*/tests/
+tasks/*/solution/
+!tasks/fixture/tests/
+!tasks/fixture/solution/

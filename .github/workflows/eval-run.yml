@@ -1,0 +1,380 @@
+name: eval-run
+
+# Scored Wintermute eval runs, called only by the private holdout's caller workflow (evals/wintermute/holdout-caller.yml)
+# pinned by full SHA. The holdout's GITHUB_TOKEN and runners run it. Logic lives in tested scripts under
+# evals/wintermute/; this file only wires them. README: evals/wintermute/README.md, "eval-run".
+#
+# Trust: the gate, report and reject jobs run pinned code only and never check out `sha`. The run job checks out `sha`,
+# but its code runs only inside the trial and verifier containers. The run job never sees AI_TOOLS_COMMENT_PAT, and the
+# report job reads the run job's records as untrusted data. The gate has no permissions: until it has proven the pin,
+# its token can't read the holdout, and it reads ai_tools as public data. A gate decision can go stale (a queued job, or
+# a rerun after the PR moved on), so each protected job checks it again first: a run job repeats the whole decision
+# before it touches `sha`, the holdout or the model PAT; the report and reject jobs repeat the pin's proof before they
+# touch the holdout, a write token or the comment PAT. The run and report jobs make that check anonymously, before
+# anything uses their token.
+#
+# Three endings: accepted (run, then report: results branch and comment); an input rejected by a proven pin (reject:
+# only a comment, no holdout access); a rejected pin or a gate error (the gate job fails, with the code in its summary,
+# and no other job runs).
+
+on:
+  workflow_call:
+    inputs:
+      sha:
+        description: Full ai_tools commit SHA to evaluate
+        type: string
+        required: true
+      pr:
+        description: ai_tools PR number whose head is `sha`; empty for a commit on main
+        type: string
+        required: false
+        default: ''
+      mode:
+        description: check or trials
+        type: string
+        required: true
+      tasks:
+        description: Comma-separated task ids
+        type: string
+        required: false
+        default: smoke
+      trials:
+        description: Trials per task, 1-5
+        type: string
+        required: false
+        default: '1'
+      baseline:
+        description: Write a baseline candidate when every trial is complete, graded and credentialed
+        type: boolean
+        required: false
+        default: false
+    secrets:
+      COPILOT_EVAL_PAT:
+        required: false
+      AI_TOOLS_COMMENT_PAT:
+        required: false
+
+permissions: {}
+
+jobs:
+  gate:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    # No permissions: the pin isn't proven yet. The kit is fetched without a token, and the API reads fall back to
+    # anonymous ones if GitHub refuses this token.
+    permissions: {}
+    outputs:
+      ok: ${{ steps.gate.outputs.ok }}
+      code: ${{ steps.gate.outputs.code }}
+      reject: ${{ steps.gate.outputs.reject }}
+      tasks: ${{ steps.gate.outputs.tasks }}
+      matrix: ${{ steps.gate.outputs.matrix }}
+      gate: ${{ steps.gate.outputs.gate }}
+    steps:
+      - name: Set the pin
+        env:
+          PIN: ${{ job.workflow_sha }}
+        run: |
+          [[ "$PIN" =~ ^[0-9a-f]{40}$ ]] || { echo '::error::job.workflow_sha is not a full SHA'; exit 1; }
+          echo "EVAL_PIN_SHA=$PIN" >> "$GITHUB_ENV"
+      - name: Fetch the pinned kit without a token
+        run: |
+          git init -q kit
+          git -C kit fetch -q --depth 1 --no-tags https://github.com/ncksol/ai_tools.git "$EVAL_PIN_SHA"
+          git -C kit checkout -q --detach FETCH_HEAD
+          [[ "$(git -C kit rev-parse HEAD)" == "$EVAL_PIN_SHA" ]]
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 22.23.5
+      - name: Validate inputs and prove the commits
+        id: gate
+        env:
+          EVAL_INPUT_SHA: ${{ inputs.sha }}
+          EVAL_INPUT_PR: ${{ inputs.pr }}
+          EVAL_INPUT_MODE: ${{ inputs.mode }}
+          EVAL_INPUT_TASKS: ${{ inputs.tasks }}
+          EVAL_INPUT_TRIALS: ${{ inputs.trials }}
+          EVAL_INPUT_BASELINE: ${{ inputs.baseline }}
+          EVAL_WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: node kit/evals/wintermute/scripts/gate.mjs
+
+  run:
+    needs: gate
+    if: needs.gate.outputs.ok == 'true'
+    runs-on: ubuntu-24.04-arm
+    # A trial's worst case: two attempts sharing one 45-minute cap, each with the host's 15-minute stop pad, plus
+    # setup. One job per task x trial keeps every job inside the 6-hour limit.
+    timeout-minutes: 180
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix: ${{ fromJSON(needs.gate.outputs.matrix) }}
+    env:
+      KIT: ${{ github.workspace }}/pinned/evals/wintermute
+      EVAL_KEY: ${{ matrix.key }}
+      EVAL_MODE: ${{ inputs.mode }}
+      # The gate's canonical task list, not the raw input.
+      EVAL_TASKS: ${{ needs.gate.outputs.tasks }}
+      EVAL_RUN_ID: ${{ github.run_id }}
+      EVAL_RUN_ATTEMPT: ${{ github.run_attempt }}
+      EVAL_INPUT_SHA: ${{ inputs.sha }}
+      EVAL_HOLDOUT_SHA: ${{ github.sha }}
+      EVAL_BASELINE: ${{ inputs.baseline }}
+      AI_TOOLS_REF: ${{ inputs.sha }}
+      PLUGIN_SOURCE: ${{ github.workspace }}/source
+      WINTERMUTE_EVAL_RUN: '1'
+    steps:
+      # job.* and runner.* aren't available in job-level env.
+      - name: Set the pin and the job's paths
+        env:
+          PIN: ${{ job.workflow_sha }}
+        run: |
+          [[ "$PIN" =~ ^[0-9a-f]{40}$ ]] || { echo '::error::job.workflow_sha is not a full SHA'; exit 1; }
+          { echo "EVAL_PIN_SHA=$PIN"; echo "FACTS=$RUNNER_TEMP/eval-facts"; echo "EVAL_RESULTS_ROOT=$RUNNER_TEMP/eval-results"; } >> "$GITHUB_ENV"
+      # Until the recheck below succeeds, nothing uses the job's token: the kit is fetched, Node set up and the
+      # recheck's API reads made anonymously, from the public repository.
+      - name: Fetch the pinned kit without a token
+        run: |
+          git init -q pinned
+          git -C pinned fetch -q --depth 1 --no-tags https://github.com/ncksol/ai_tools.git "$EVAL_PIN_SHA"
+          git -C pinned checkout -q --detach FETCH_HEAD
+          [[ "$(git -C pinned rev-parse HEAD)" == "$EVAL_PIN_SHA" ]]
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 22.23.5
+          token: ''
+      # The gate's decision may be stale: this job may have waited in the queue, or be a rerun. Repeat it now, with the
+      # same inputs, and go on only if this key is still accepted. Every later protected step needs this to succeed.
+      - name: Check the gate's decision again
+        id: recheck
+        env:
+          EVAL_INPUT_PR: ${{ inputs.pr }}
+          EVAL_INPUT_MODE: ${{ inputs.mode }}
+          EVAL_INPUT_TASKS: ${{ inputs.tasks }}
+          EVAL_INPUT_TRIALS: ${{ inputs.trials }}
+          EVAL_INPUT_BASELINE: ${{ inputs.baseline }}
+          EVAL_WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+        run: node "$KIT/scripts/gate.mjs" recheck
+      - name: Check out the commit under test
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ncksol/ai_tools
+          ref: ${{ inputs.sha }}
+          path: source
+          persist-credentials: false
+          sparse-checkout: |
+            ghcp/plugins/wintermute
+            evals/wintermute/tasks
+      - name: Check out the hidden files
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: holdout
+          persist-credentials: false
+          sparse-checkout: tasks
+      - name: Stage the tasks and remove the holdout checkout
+        id: stage
+        run: node "$KIT/scripts/stage.mjs" --kit "$KIT" --source source --holdout holdout --facts "$FACTS"
+      - name: Pull the pinned image by digest
+        id: image
+        if: ${{ !cancelled() && steps.recheck.outcome == 'success' && (inputs.mode == 'check' || steps.stage.outcome == 'success') }}
+        run: node "$KIT/scripts/image.mjs" pull --facts "$FACTS"
+      - name: Apply and check the network rules
+        id: network
+        if: ${{ !cancelled() && steps.recheck.outcome == 'success' && (inputs.mode == 'check' || (steps.stage.outcome == 'success' && steps.image.outcome == 'success')) }}
+        run: node "$KIT/scripts/network.mjs" apply-and-check --facts "$FACTS"
+      # Check mode carries on past a failed check so that one run reports every check; trials mode stops at the first.
+      # Every step below that may run after a failure still needs the recheck to have passed.
+      - name: Run the task oracles offline
+        id: oracle
+        if: ${{ !cancelled() && steps.recheck.outcome == 'success' && steps.stage.outcome == 'success' && steps.image.outcome == 'success' && (inputs.mode == 'check' || steps.network.outcome == 'success') }}
+        run: node "$KIT/scripts/run-record.mjs" oracle --facts "$FACTS"
+      # Both modes: the trial gets COPILOT_EVAL_PAT only when its format is valid, so a malformed one ends the trial
+      # credential_missing before any model call.
+      - name: Check the model credential's format
+        id: secret
+        if: ${{ !cancelled() && steps.recheck.outcome == 'success' }}
+        env:
+          COPILOT_EVAL_PAT: ${{ secrets.COPILOT_EVAL_PAT }}
+        run: node "$KIT/scripts/run-record.mjs" secret --facts "$FACTS"
+      - name: Fill memory to the trial limits
+        id: memory
+        if: ${{ !cancelled() && steps.recheck.outcome == 'success' && inputs.mode == 'check' && steps.image.outcome == 'success' }}
+        run: node "$KIT/scripts/memory-check.mjs" --facts "$FACTS"
+      - name: Look for planted markers inside a trial container
+        id: markers
+        if: ${{ !cancelled() && steps.recheck.outcome == 'success' && inputs.mode == 'check' && steps.stage.outcome == 'success' && steps.image.outcome == 'success' }}
+        run: node "$KIT/scripts/marker-check.mjs" --facts "$FACTS" --holdout holdout
+      - name: Run a trial without the model credential
+        id: plumbing
+        if: ${{ !cancelled() && steps.recheck.outcome == 'success' && inputs.mode == 'check' && steps.network.outcome == 'success' && steps.oracle.outcome == 'success' }}
+        run: node "$KIT/scripts/run-record.mjs" plumbing --facts "$FACTS"
+      - name: Run the trial
+        id: trial
+        if: inputs.mode == 'trials' && steps.recheck.outcome == 'success'
+        env:
+          EVAL_TASK: ${{ matrix.task }}
+          EVAL_TRIAL: ${{ matrix.trial }}
+          COPILOT_EVAL_PAT: ${{ steps.secret.outputs.state == 'valid' && secrets.COPILOT_EVAL_PAT || '' }}
+        run: node "$KIT/scripts/run-host.mjs"
+      - name: Record free disk
+        id: disk
+        if: ${{ !cancelled() }}
+        run: node "$KIT/scripts/run-record.mjs" disk --facts "$FACTS"
+      # always(): best effort even when the job is cancelled, so that evidence already written isn't lost.
+      - name: Upload the raw evidence (private, 7 days)
+        id: evidence
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: eval-evidence_${{ github.run_id }}_${{ github.run_attempt }}_${{ matrix.key }}
+          path: |
+            ${{ runner.temp }}/eval-results
+            ${{ runner.temp }}/eval-facts
+          retention-days: 7
+          compression-level: 9
+          if-no-files-found: ignore
+          include-hidden-files: true
+      - name: Build the record
+        if: always()
+        env:
+          EVAL_STEP_OUTCOMES: >-
+            {"recheck":"${{ steps.recheck.outcome }}","stage":"${{ steps.stage.outcome }}","image":"${{ steps.image.outcome }}",
+            "network":"${{ steps.network.outcome }}","oracle":"${{ steps.oracle.outcome }}",
+            "secret":"${{ steps.secret.outcome }}","memory":"${{ steps.memory.outcome }}",
+            "markers":"${{ steps.markers.outcome }}","plumbing":"${{ steps.plumbing.outcome }}",
+            "trial":"${{ steps.trial.outcome }}","disk":"${{ steps.disk.outcome }}",
+            "evidence":"${{ steps.evidence.outcome }}"}
+        run: >-
+          node "$KIT/scripts/run-record.mjs" build --facts "$FACTS" --results "$EVAL_RESULTS_ROOT"
+          --out "$RUNNER_TEMP/eval-upload/eval-records_${EVAL_RUN_ID}_${EVAL_RUN_ATTEMPT}_${EVAL_KEY}"
+      # The archive holds <artifact name>/record.json, so the report job's merged download puts every record in its own
+      # named folder however many artifacts match (test/run-artifacts.test.mjs).
+      - name: Upload the record
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: eval-records_${{ github.run_id }}_${{ github.run_attempt }}_${{ matrix.key }}
+          path: ${{ runner.temp }}/eval-upload
+          retention-days: 7
+          if-no-files-found: error
+
+  report:
+    needs: [gate, run]
+    if: ${{ always() && needs.gate.outputs.ok == 'true' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      EVAL_GATE: ${{ needs.gate.outputs.gate }}
+      EVAL_HOLDOUT_SHA: ${{ github.sha }}
+      EVAL_HOLDOUT_REPO: ${{ github.repository }}
+      EVAL_RUN_ID: ${{ github.run_id }}
+      EVAL_RUN_ATTEMPT: ${{ github.run_attempt }}
+      EVAL_SERVER_URL: ${{ github.server_url }}
+    steps:
+      - name: Set the pin
+        env:
+          PIN: ${{ job.workflow_sha }}
+        run: |
+          [[ "$PIN" =~ ^[0-9a-f]{40}$ ]] || { echo '::error::job.workflow_sha is not a full SHA'; exit 1; }
+          echo "EVAL_PIN_SHA=$PIN" >> "$GITHUB_ENV"
+      - name: Fetch the pinned kit without a token
+        run: |
+          git init -q kit
+          git -C kit fetch -q --depth 1 --no-tags https://github.com/ncksol/ai_tools.git "$EVAL_PIN_SHA"
+          git -C kit checkout -q --detach FETCH_HEAD
+          [[ "$(git -C kit rev-parse HEAD)" == "$EVAL_PIN_SHA" ]]
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 22.23.5
+          token: ''
+      # Before the holdout checkout, the write token or the comment PAT: the pin must still be on main or the head of an
+      # open PR. This job never runs `sha`, so the pin's proof is all it needs. Like the kit fetch and Node setup, the
+      # recheck runs without the job's token.
+      - name: Check the pin again
+        id: recheck
+        env:
+          EVAL_WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+        run: node kit/evals/wintermute/scripts/gate.mjs recheck --pin-only
+      - name: Check out the holdout's baselines
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: holdout
+          sparse-checkout: baselines
+      # Merged: each archive already holds its own <artifact name>/record.json. Without merge-multiple the pinned action
+      # still flattens a sole match into records/, so the layout would depend on how many artifacts match.
+      - name: Download the run records (untrusted)
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: eval-records_${{ github.run_id }}_*
+          path: records
+          merge-multiple: true
+      - name: Build the report
+        id: build
+        run: node kit/evals/wintermute/scripts/report.mjs build --records records --holdout holdout --out report
+      - name: Commit the record to the results branch
+        if: ${{ always() && steps.recheck.outcome == 'success' && steps.build.outcome == 'success' }}
+        run: node kit/evals/wintermute/scripts/report.mjs publish --holdout holdout --out report
+      - name: Post the comment
+        if: ${{ always() && steps.recheck.outcome == 'success' && steps.build.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ secrets.AI_TOOLS_COMMENT_PAT }}
+        run: node kit/evals/wintermute/scripts/report.mjs comment --out report
+
+  # An input the proven pin rejected: one comment with the fixed code, and nothing else. Job permissions can't be
+  # conditional, so this is its own job with no permissions at all: its GITHUB_TOKEN can't read the holdout's contents
+  # or write anywhere, it checks out nothing from the holdout, downloads no artifact and fetches the pinned kit
+  # anonymously. The comment PAT appears only in the post step, after the pin's proof is repeated.
+  reject:
+    needs: gate
+    if: ${{ needs.gate.outputs.reject == 'true' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    permissions: {}
+    env:
+      EVAL_GATE: ${{ needs.gate.outputs.gate }}
+      EVAL_HOLDOUT_REPO: ${{ github.repository }}
+      EVAL_RUN_ID: ${{ github.run_id }}
+      EVAL_RUN_ATTEMPT: ${{ github.run_attempt }}
+      EVAL_SERVER_URL: ${{ github.server_url }}
+    steps:
+      - name: Set the pin
+        env:
+          PIN: ${{ job.workflow_sha }}
+        run: |
+          [[ "$PIN" =~ ^[0-9a-f]{40}$ ]] || { echo '::error::job.workflow_sha is not a full SHA'; exit 1; }
+          echo "EVAL_PIN_SHA=$PIN" >> "$GITHUB_ENV"
+      - name: Fetch the pinned kit without a token
+        run: |
+          git init -q kit
+          git -C kit fetch -q --depth 1 --no-tags https://github.com/ncksol/ai_tools.git "$EVAL_PIN_SHA"
+          git -C kit checkout -q --detach FETCH_HEAD
+          [[ "$(git -C kit rev-parse HEAD)" == "$EVAL_PIN_SHA" ]]
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 22.23.5
+      - name: Check the pin again
+        env:
+          EVAL_WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: node kit/evals/wintermute/scripts/gate.mjs recheck --pin-only
+      - name: Render the rejection
+        run: node kit/evals/wintermute/scripts/report.mjs reject --out report
+      - name: Post the comment
+        env:
+          GH_TOKEN: ${{ secrets.AI_TOOLS_COMMENT_PAT }}
+        run: node kit/evals/wintermute/scripts/report.mjs comment --out report
+      - name: End the run as rejected
+        if: ${{ always() }}
+        env:
+          CODE: ${{ needs.gate.outputs.code }}
+        run: |
+          echo "::error::eval-run rejected the input: $CODE"
+          exit 1
