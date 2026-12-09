@@ -895,10 +895,10 @@ marks a commit-attributed claims report foreign; when a claims checker has no
 matching `base_branch` and text-attributed evidence disagrees with another
 report on which unit the checker owns (whether both reports are text-attributed
 or text and commit evidence disagree), the disagreeing report stays unattributed
-so its claims gate grades incomplete rather than passing or failing from free
-text. Core assigns a reviewer's
-first unit, the one its `base_branch` names, when it creates it; when core gave
-it a later unit is unrecorded (rule P: core's messages are free text), so the
+and does not count toward the claims gate, just as a foreign report would not.
+The gate remains incomplete if no other verdict decides it. Core assigns a
+reviewer's first unit, the one its `base_branch` names, when it creates it; when
+core gave it a later unit is unrecorded (rule P: core's messages are free text), so the
 reviewer started on that unit at some point from its creation to its first report
 on it. A reused reviewer is graded for each unit with that unit's author and
 security scope: any failure fails, otherwise any unknown is incomplete. Whether a
