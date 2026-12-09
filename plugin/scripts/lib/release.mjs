@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const pluginRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-export const repositoryRoot = path.resolve(pluginRoot, '../../..');
+export const repositoryRoot = path.resolve(pluginRoot, '..');
 
 /** The text release:bump writes into a new CHANGELOG section; validate and publish refuse a section that still has it. */
 export const NOTES_PLACEHOLDER = 'TODO: Describe this release.';

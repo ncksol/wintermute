@@ -32,7 +32,7 @@ function coordinatorBody({ pins, table, neverUse, labels = ['Follow-up jobs', 'S
 /** A scratch repository with the plugin's policy agent and fixture skills; `skills` maps a skill name to its text, or null to leave it out. */
 function sandbox(skills = {}) {
   const repo = tempDir('swarm-skills-');
-  const root = path.join(repo, 'ghcp/plugins/wintermute');
+  const root = path.join(repo, 'plugin');
   mkdirSync(path.join(root, path.dirname(POLICY_AGENT)), { recursive: true });
   writeFileSync(path.join(root, POLICY_AGENT), coreText);
   const texts = { [COORDINATOR_SKILL]: skillText(COORDINATOR_SKILL, { body: coordinatorBody() }), [WORKER_SKILL]: skillText(WORKER_SKILL), ...skills };
@@ -47,7 +47,7 @@ function sandbox(skills = {}) {
 async function errorsFor(skills, change) {
   const { repo, root } = sandbox(skills);
   if (change) change(repo, root);
-  return validateSkills(root, repo);
+  return validateSkills(root);
 }
 
 /** A change that replaces `from` with `to` in the sandbox's wintermute-core, after checking that it really changes the text. */
@@ -144,8 +144,6 @@ test('each broken packaging rule is reported', async () => {
     [{ [WORKER_SKILL]: skillText(WORKER_SKILL, { front: { description: `"${'x'.repeat(1025)}"` } }) }, 'description must be at most 1024 characters'],
   ];
   for (const [skills, expected] of cases) assertReported(await errorsFor(skills), expected);
-  const copied = await errorsFor({}, repo => mkdirSync(path.join(repo, 'ghcp/skills', WORKER_SKILL), { recursive: true }));
-  assertReported(copied, `ghcp/skills/${WORKER_SKILL}: the plugin ships this skill`);
 });
 
 test('a second "## Models and effort" section in wintermute-core is reported instead of being ignored', async () => {

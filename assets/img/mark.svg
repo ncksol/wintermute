@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="64 60 120 120" width="120" height="120" role="img" aria-label="Wintermute">
-  <!-- Mark copied from ghcp/plugins/wintermute/docs/images/banner-dark.svg (same coordinates and colours). -->
+  <!-- Mark copied from plugin/docs/images/banner-dark.svg (same coordinates and colours). -->
   <g fill="none">
     <path d="M 103.8 170.1 A 54 54 0 0 1 103.8 69.9" stroke="#8ec5ec" stroke-width="6.5" stroke-linecap="round"/>
     <path d="M 144.2 69.9 A 54 54 0 0 1 144.2 170.1" stroke="#58cfc2" stroke-width="6.5" stroke-linecap="round"/>

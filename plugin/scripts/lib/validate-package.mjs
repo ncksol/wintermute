@@ -1,4 +1,4 @@
-import { access, readdir, readFile, realpath, stat } from 'node:fs/promises';
+import { readdir, readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { isStableVersion, releaseNotesProblem } from './release.mjs';
 
@@ -104,7 +104,7 @@ export function parseAgentFrontmatter(text) {
 }
 
 /** The package's checks: the bundled agents, their IDs, one version everywhere and a CHANGELOG entry for it. */
-export async function validatePackage(root, repositoryRoot, manifest) {
+export async function validatePackage(root, manifest) {
   const errors = [];
   errors.push(...await validateLogo(root, manifest));
   if ('agents' in manifest) errors.push(`plugin.json must not declare "agents": Agent Plugins 1.0 plugins load agents only from ${AGENTS_DIR}/`);
@@ -121,12 +121,6 @@ export async function validatePackage(root, repositoryRoot, manifest) {
     for (const error of parsed.errors) errors.push(`${file}: ${error}`);
     if (typeof parsed.fields.name === 'string' && parsed.fields.name !== name) errors.push(`${file}: frontmatter name ${parsed.fields.name} must match the file name ${name}`);
     for (const [, bare] of text.matchAll(BARE_ID)) errors.push(`${file}: start ${bare} by its plugin ID "${manifest.name}:${bare}"`);
-    try {
-      await access(path.join(repositoryRoot, 'ghcp/agents', `${name}.agent.md`));
-      errors.push(`ghcp/agents/${name}.agent.md: the plugin ships this agent, so no copy may stay in ghcp/agents/`);
-    } catch (error) {
-      if (error.code !== 'ENOENT') errors.push(`ghcp/agents/${name}.agent.md: ${error.message}`);
-    }
   }
   let entries = [];
   try {

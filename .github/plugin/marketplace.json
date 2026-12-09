@@ -1,0 +1,32 @@
+{
+  "name": "wintermute",
+  "owner": {
+    "name": "Nick Sologoub"
+  },
+  "metadata": {
+    "description": "The Wintermute plugin for the GitHub Copilot app: an orchestrator that runs substantial work as a crew of agent sessions, and a dashboard for its swarms.",
+    "version": "1.0.0"
+  },
+  "plugins": [
+    {
+      "name": "wintermute",
+      "description": "An orchestrator agent for the GitHub Copilot app and a watch-only dashboard for agent swarms: sessions, sub-agents, cost, stuck detection and run history.",
+      "version": "1.11.0",
+      "source": "./plugin",
+      "author": {
+        "name": "Nick Sologoub"
+      },
+      "license": "MIT",
+      "category": "development",
+      "keywords": [
+        "orchestrator",
+        "agents",
+        "agentic-swarm",
+        "orchestration",
+        "dashboard",
+        "cost",
+        "copilot-app"
+      ]
+    }
+  ]
+}

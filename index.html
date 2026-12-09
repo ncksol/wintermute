@@ -57,15 +57,15 @@
         <span class="brand__name">Wintermute</span>
       </a>
       <nav class="topnav" aria-label="Documentation">
-        <a href="https://github.com/ncksol/ai_tools/blob/main/ghcp/plugins/wintermute/QUICKSTART.md">Quick start</a>
-        <a href="https://github.com/ncksol/ai_tools/blob/main/ghcp/plugins/wintermute/DASHBOARD.md">Dashboard</a>
-        <a href="https://github.com/ncksol/ai_tools/blob/main/ghcp/plugins/wintermute/CHANGELOG.md">Changelog</a>
-        <a href="https://github.com/ncksol/ai_tools/tree/main/ghcp/plugins/wintermute">GitHub<svg class="ico" aria-hidden="true"><use href="#i-ne"/></svg></a>
+        <a href="https://github.com/ncksol/wintermute/blob/main/plugin/QUICKSTART.md">Quick start</a>
+        <a href="https://github.com/ncksol/wintermute/blob/main/plugin/DASHBOARD.md">Dashboard</a>
+        <a href="https://github.com/ncksol/wintermute/blob/main/plugin/CHANGELOG.md">Changelog</a>
+        <a href="https://github.com/ncksol/wintermute/tree/main/plugin">GitHub<svg class="ico" aria-hidden="true"><use href="#i-ne"/></svg></a>
       </nav>
       <div class="topbar__actions">
-        <div class="chip-cmd"><span class="chip-cmd__prompt" aria-hidden="true">&gt;</span><code>copilot plugin install wintermute@ai-tools</code></div>
-        <a class="btn-star" href="https://github.com/ncksol/ai_tools"><svg class="ico ico--primary" aria-hidden="true"><use href="#i-star"/></svg><span>Star</span></a>
-        <a class="btn-icon" href="https://github.com/ncksol/ai_tools/tree/main/ghcp/plugins/wintermute" aria-label="Wintermute on GitHub"><svg class="ico" aria-hidden="true"><use href="#i-code"/></svg></a>
+        <div class="chip-cmd"><span class="chip-cmd__prompt" aria-hidden="true">&gt;</span><code>copilot plugin install wintermute@wintermute</code></div>
+        <a class="btn-star" href="https://github.com/ncksol/wintermute"><svg class="ico ico--primary" aria-hidden="true"><use href="#i-star"/></svg><span>Star</span></a>
+        <a class="btn-icon" href="https://github.com/ncksol/wintermute/tree/main/plugin" aria-label="Wintermute on GitHub"><svg class="ico" aria-hidden="true"><use href="#i-code"/></svg></a>
       </div>
     </div>
   </header>
@@ -81,7 +81,7 @@
             <p class="lead">Wintermute is a plugin for the GitHub Copilot app that plans and runs substantial work as a crew of agent sessions: research, specs, code, investigations and documents. You describe the goal once. It splits the work across child sessions, picks a model for each job, runs independent parts in parallel, and has another session check the work before it counts as done.</p>
           </div>
           <div class="hero__ctas">
-            <a class="btn btn--primary" href="https://github.com/ncksol/ai_tools/tree/main/ghcp/plugins/wintermute"><svg class="ico ico--mobile" aria-hidden="true"><use href="#i-term"/></svg><span>Read the plugin docs</span><svg class="ico ico--desk" aria-hidden="true"><use href="#i-ne"/></svg></a>
+            <a class="btn btn--primary" href="https://github.com/ncksol/wintermute/tree/main/plugin"><svg class="ico ico--mobile" aria-hidden="true"><use href="#i-term"/></svg><span>Read the plugin docs</span><svg class="ico ico--desk" aria-hidden="true"><use href="#i-ne"/></svg></a>
             <a class="btn btn--ghost" href="#how"><span>See how it works</span><svg class="ico" aria-hidden="true"><use href="#i-down"/></svg></a>
           </div>
         </div>
@@ -95,16 +95,17 @@
             <div class="step">
               <p class="step__label"># 1. Add the marketplace</p>
               <div class="cmd">
-                <div class="cmd__text"><span class="cmd__prompt" aria-hidden="true">$</span><code>copilot plugin marketplace add ncksol/ai_tools</code></div>
-                <button class="copy" type="button" data-copy="copilot plugin marketplace add ncksol/ai_tools">Copy</button>
+                <div class="cmd__text"><span class="cmd__prompt" aria-hidden="true">$</span><code>copilot plugin marketplace add ncksol/wintermute</code></div>
+                <button class="copy" type="button" data-copy="copilot plugin marketplace add ncksol/wintermute">Copy</button>
               </div>
             </div>
             <div class="step">
               <p class="step__label"># 2. Install the plugin</p>
               <div class="cmd">
-                <div class="cmd__text"><span class="cmd__prompt" aria-hidden="true">$</span><code class="hl">copilot plugin install wintermute@ai-tools</code></div>
-                <button class="copy" type="button" data-copy="copilot plugin install wintermute@ai-tools">Copy</button>
+                <div class="cmd__text"><span class="cmd__prompt" aria-hidden="true">$</span><code class="hl">copilot plugin install wintermute@wintermute</code></div>
+                <button class="copy" type="button" data-copy="copilot plugin install wintermute@wintermute">Copy</button>
               </div>
+              <p class="step__note">Installed from ai-tools? <a href="https://github.com/ncksol/wintermute/blob/main/plugin/README.md#moving-from-the-ai-tools-marketplace">Uninstall that copy first</a>.</p>
             </div>
             <div class="step">
               <p class="step__label"># 3. Start a session</p>
@@ -458,7 +459,7 @@
           </div>
           <figcaption class="console__foot">
             <span>Opens in the Copilot app's side panel when the orchestrator starts its first child session.</span>
-            <span>In a browser: run <code class="hl">npm start</code> in <code>~/.copilot/installed-plugins/ai-tools/wintermute</code>, then open <code>http://127.0.0.1:7927/</code>. <code class="hl">npm start -- --demo</code> shows sample data. Needs Node.js 18 or later and a SQLite reader; see the <a href="https://github.com/ncksol/ai_tools/blob/main/ghcp/plugins/wintermute/QUICKSTART.md">quick start</a>.</span>
+            <span>In a browser: run <code class="hl">npm start</code> in <code>~/.copilot/installed-plugins/wintermute/wintermute</code>, then open <code>http://127.0.0.1:7927/</code>. <code class="hl">npm start -- --demo</code> shows sample data. Needs Node.js 18 or later and a SQLite reader; see the <a href="https://github.com/ncksol/wintermute/blob/main/plugin/QUICKSTART.md">quick start</a>.</span>
           </figcaption>
         </figure>
 
@@ -480,7 +481,7 @@
             <p class="body-sm">Cost per session and for the swarm, in dollars at list price. Finished runs keep a summary of time and cost by unit and model.</p>
           </div>
         </div>
-        <p class="footnote">Privacy: the dashboard reads <code>~/.copilot/data.db</code> and the session folders and never writes to them. The server listens on 127.0.0.1 only, and its only outbound requests are read-only <code>gh</code> and <code>az</code> queries about the swarm's pull requests. <a href="https://github.com/ncksol/ai_tools/blob/main/ghcp/plugins/wintermute/DASHBOARD.md">Read the dashboard guide</a>.</p>
+        <p class="footnote">Privacy: the dashboard reads <code>~/.copilot/data.db</code> and the session folders and never writes to them. The server listens on 127.0.0.1 only, and its only outbound requests are read-only <code>gh</code> and <code>az</code> queries about the swarm's pull requests. <a href="https://github.com/ncksol/wintermute/blob/main/plugin/DASHBOARD.md">Read the dashboard guide</a>.</p>
       </div>
     </section>
 
@@ -493,11 +494,12 @@
           <p class="lead">Wintermute installs as one Copilot plugin, with no npm dependencies. Run the orchestrator in the GitHub Copilot app; the dashboard canvas runs on the Node.js that ships with Copilot.</p>
           <div class="cta__row">
             <div class="cmd cmd--cta">
-              <div class="cmd__text"><code class="hl">copilot plugin install wintermute@ai-tools</code></div>
-              <button class="copy" type="button" data-copy="copilot plugin install wintermute@ai-tools">Copy</button>
+              <div class="cmd__text"><code class="hl">copilot plugin install wintermute@wintermute</code></div>
+              <button class="copy" type="button" data-copy="copilot plugin install wintermute@wintermute">Copy</button>
             </div>
-            <a class="btn btn--primary" href="https://github.com/ncksol/ai_tools/blob/main/ghcp/plugins/wintermute/QUICKSTART.md"><svg class="ico ico--mobile" aria-hidden="true"><use href="#i-term"/></svg><span>Read the quick start</span><svg class="ico ico--desk" aria-hidden="true"><use href="#i-right"/></svg></a>
+            <a class="btn btn--primary" href="https://github.com/ncksol/wintermute/blob/main/plugin/QUICKSTART.md"><svg class="ico ico--mobile" aria-hidden="true"><use href="#i-term"/></svg><span>Read the quick start</span><svg class="ico ico--desk" aria-hidden="true"><use href="#i-right"/></svg></a>
           </div>
+          <p class="body-sm cta__note">Installed from ai-tools? <a href="https://github.com/ncksol/wintermute/blob/main/plugin/README.md#moving-from-the-ai-tools-marketplace">Uninstall that copy first</a>.</p>
         </div>
       </div>
     </section>
@@ -516,18 +518,18 @@
       <div>
         <p class="footer__k">// What's inside</p>
         <ul class="footer__list">
-          <li><a href="https://github.com/ncksol/ai_tools/blob/main/ghcp/plugins/wintermute/com.github.copilot/agents/wintermute-core.agent.md">The <code>wintermute-core</code> orchestrator</a></li>
-          <li><a href="https://github.com/ncksol/ai_tools/blob/main/ghcp/plugins/wintermute/com.github.copilot/agents/wintermute-peon.agent.md">The <code>wintermute-peon</code> child agent</a></li>
-          <li><a href="https://github.com/ncksol/ai_tools/blob/main/ghcp/plugins/wintermute/DASHBOARD.md">The swarm dashboard</a></li>          
+          <li><a href="https://github.com/ncksol/wintermute/blob/main/plugin/com.github.copilot/agents/wintermute-core.agent.md">The <code>wintermute-core</code> orchestrator</a></li>
+          <li><a href="https://github.com/ncksol/wintermute/blob/main/plugin/com.github.copilot/agents/wintermute-peon.agent.md">The <code>wintermute-peon</code> child agent</a></li>
+          <li><a href="https://github.com/ncksol/wintermute/blob/main/plugin/DASHBOARD.md">The swarm dashboard</a></li>          
         </ul>
       </div>
       <div>
         <p class="footer__k">// Links &amp; docs</p>
         <ul class="footer__list">
-          <li><a href="https://github.com/ncksol/ai_tools">GitHub repository</a></li>
-          <li><a href="https://github.com/ncksol/ai_tools/tree/main/ghcp/plugins/wintermute">Plugin folder (ghcp/plugins/wintermute)</a></li>
-          <li><a href="https://github.com/ncksol/ai_tools/blob/main/ghcp/plugins/wintermute/QUICKSTART.md">Quick start</a></li>
-          <li><a href="https://github.com/ncksol/ai_tools/blob/main/ghcp/plugins/wintermute/CHANGELOG.md">Changelog</a></li>          
+          <li><a href="https://github.com/ncksol/wintermute">GitHub repository</a></li>
+          <li><a href="https://github.com/ncksol/wintermute/tree/main/plugin">Plugin folder (plugin/)</a></li>
+          <li><a href="https://github.com/ncksol/wintermute/blob/main/plugin/QUICKSTART.md">Quick start</a></li>
+          <li><a href="https://github.com/ncksol/wintermute/blob/main/plugin/CHANGELOG.md">Changelog</a></li>          
         </ul>
       </div>
     </div>

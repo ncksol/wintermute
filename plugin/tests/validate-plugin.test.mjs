@@ -8,11 +8,11 @@ import { PACKAGED_AGENTS, parseAgentFrontmatter } from '../scripts/lib/validate-
 import { tempDir } from './helpers/temp.mjs';
 
 const pluginRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const repositoryRoot = path.resolve(pluginRoot, '../../..');
+const repositoryRoot = path.resolve(pluginRoot, '..');
 
 function sandbox() {
   const repo = tempDir('swarm-validate-');
-  const root = path.join(repo, 'ghcp/plugins/wintermute');
+  const root = path.join(repo, 'plugin');
   mkdirSync(path.dirname(root), { recursive: true });
   cpSync(pluginRoot, root, { recursive: true });
   mkdirSync(path.join(repo, '.github/plugin'), { recursive: true });
@@ -161,12 +161,18 @@ test('an agent that starts a worker by its bare name is reported', async () => {
   assert.ok(errors.includes('com.github.copilot/agents/wintermute-core.agent.md: start wintermute-peon by its plugin ID "wintermute:wintermute-peon"'), errors.join('\n'));
 });
 
-test('a copy of a packaged agent left in ghcp/agents is reported', async () => {
+test('a root marketplace with another name is reported, since the install ID depends on it', async () => {
   const { repo, root } = sandbox();
-  mkdirSync(path.join(repo, 'ghcp/agents'), { recursive: true });
-  cpSync(agentFile(root, 'wintermute-core'), path.join(repo, 'ghcp/agents/wintermute-core.agent.md'));
+  editJson(path.join(repo, '.github/plugin/marketplace.json'), marketplace => { marketplace.name = 'ai-tools'; });
   const errors = await validatePlugin(root, repo);
-  assert.ok(errors.some(error => error.startsWith('ghcp/agents/wintermute-core.agent.md: the plugin ships this agent')), errors.join('\n'));
+  assert.deepEqual(errors, ['root marketplace name must be wintermute, the name in the install ID wintermute@wintermute']);
+});
+
+test('a root marketplace entry whose source is not this plugin directory is reported', async () => {
+  const { repo, root } = sandbox();
+  editJson(path.join(repo, '.github/plugin/marketplace.json'), marketplace => { marketplace.plugins.find(plugin => plugin.name === 'wintermute').source = './ghcp/plugins/wintermute'; });
+  const errors = await validatePlugin(root, repo);
+  assert.deepEqual(errors, ['root marketplace source must resolve to this plugin directory']);
 });
 
 test('an agents field in plugin.json is reported, since Agent Plugins 1.0 ignores it', async () => {

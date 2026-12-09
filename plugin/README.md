@@ -42,8 +42,8 @@ Each release is listed in the [CHANGELOG](CHANGELOG.md).
 ## Install
 
 ```bash
-copilot plugin marketplace add ncksol/ai_tools
-copilot plugin install wintermute@ai-tools
+copilot plugin marketplace add ncksol/wintermute
+copilot plugin install wintermute@wintermute
 ```
 
 Then start a new session, or restart the Copilot app, to get the agents. Reloading extensions in a session, or restarting the app, loads the dashboard canvas. The plugin has no npm dependencies, and the canvas runs on the Node.js that ships with Copilot. The browser launcher and the commands below need Node.js 18 or later. The browser launcher and `npm run snapshot` also need a SQLite reader to read Copilot's data: Node.js 22.15 or later (23.10 or later on the 23.x line), or the `sqlite3` command-line tool on your `PATH`.
@@ -51,10 +51,24 @@ Then start a new session, or restart the Copilot app, to get the agents. Reloadi
 ## Update
 
 ```bash
-copilot plugin update wintermute@ai-tools
+copilot plugin update wintermute@wintermute
 ```
 
 Then start new sessions, or restart the app, to get the updated agents. A session that is already running keeps the agents and prompts it started with, and automations it created keep running until you stop them in the app or archive the session. Reloading extensions in a session, or restarting the app, refreshes the dashboard canvas. A dashboard server that already runs on the port keeps serving the old version until no session hosts it any more; `curl -s http://127.0.0.1:7927/api/health` shows the version it runs (see [Troubleshooting](#troubleshooting)). Agent changes in this repository reach you only through a plugin update, not through `git pull`.
+
+## Moving from the ai-tools marketplace
+
+Wintermute used to be in the `ai-tools` marketplace (`ncksol/ai_tools`), installed as `wintermute@ai-tools`. It now has its own repository and marketplace, and new releases come only from here. If you installed it from `ai-tools`, move to the new marketplace.
+
+If you started the dashboard in a browser with `npm start`, stop that launcher first with Ctrl+C in its terminal. Otherwise it keeps serving the old version on port 7927, and the new canvas reuses it. If you use the dashboard only in the app, skip this step.
+
+```bash
+copilot plugin marketplace add ncksol/wintermute
+copilot plugin uninstall wintermute@ai-tools
+copilot plugin install wintermute@wintermute
+```
+
+Then restart the Copilot app. Don't keep both installed: the two copies have the same agent IDs (`wintermute:wintermute-core` and `wintermute:wintermute-peon`), the same canvas id (`swarm-dashboard`) and the same dashboard port (7927), so they get in each other's way. Keep the `ai-tools` marketplace if you use its other plugins. The dashboard's run history in `~/.copilot/swarm-dashboard/` doesn't depend on the marketplace, so it stays. To use the dashboard in a browser again, run `npm start` in the new plugin folder, `~/.copilot/installed-plugins/wintermute/wintermute`.
 
 ## The agents
 
@@ -62,7 +76,7 @@ The agents are in `com.github.copilot/agents/`. Copilot names a plugin agent `<p
 
 | Agent | ID | What it does |
 | --- | --- | --- |
-| `wintermute-core` | `wintermute:wintermute-core` | The orchestrator. Plans, delegates and tracks multi-PR work. Hands owned work and one-off jobs to child sessions, which run as `wintermute-peon`, and never starts sub-agents. May do a quick job itself, and commits small edits on its own session branch. Does simple PR jobs, such as merges and retargets, itself or through a cheap one-off session. Plans for wall-clock speed. |
+| `wintermute-core` | `wintermute:wintermute-core` | The orchestrator. Plans, delegates and tracks substantial work: code across several PRs, research, specs, investigations and documents. Hands owned work and one-off jobs to child sessions, which run as `wintermute-peon`, and never starts sub-agents. May do a quick job itself, and commits small edits on its own session branch. Does simple PR jobs, such as merges and retargets, itself or through a cheap one-off session. Plans for wall-clock speed. |
 | `wintermute-peon` | `wintermute:wintermute-peon` | The agent every child session of `wintermute-core` runs as. Can't start sub-agents or sessions. Hidden from the picker. |
 
 Run `wintermute-core` as the session's agent in the GitHub Copilot app: pick it before your first message, from the composer's **+** menu or with `/agent`. Where a tool or CLI flag takes an agent ID, use the `wintermute:` ID. A bare name never resolves to a plugin agent, so `wintermute-core` starts its children as `wintermute:wintermute-peon`.
@@ -94,7 +108,7 @@ Follow each session's progress, cost and blockers in one watch-only view, and se
 - In a browser, run the launcher from the plugin folder and open the address it prints:
 
   ```bash
-  cd ~/.copilot/installed-plugins/ai-tools/wintermute   # or ghcp/plugins/wintermute in a clone
+  cd ~/.copilot/installed-plugins/wintermute/wintermute   # or plugin/ in a clone of this repository
   npm start
   ```
 

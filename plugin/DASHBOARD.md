@@ -110,7 +110,7 @@ A Copilot app Project that runs work under the plugin's `wintermute-project` ski
 ## Open it
 
 - **In the Copilot app.** `wintermute-core` opens the dashboard in the side panel when it creates its first child session. To open it again, ask the agent to open the swarm dashboard canvas (canvas id `swarm-dashboard`). It shows the swarm of the session it was opened in. If that session is in no swarm, it says so and switches to the session's swarm as soon as there is one. To show a particular swarm, pass its root session id as the canvas input: `{ "swarm": "<root session id>" }`.
-- **In a browser.** From the plugin folder (`~/.copilot/installed-plugins/ai-tools/wintermute` once installed), run `npm start` and open the address it prints, `http://127.0.0.1:7927/` by default. It needs Node.js 18 or later and a SQLite reader (see [Install](README.md#install)).
+- **In a browser.** From the plugin folder (`~/.copilot/installed-plugins/wintermute/wintermute` once installed), run `npm start` and open the address it prints, `http://127.0.0.1:7927/` by default. It needs Node.js 18 or later and a SQLite reader (see [Install](README.md#install)).
 - **With sample data.** `npm start -- --demo` serves a sample swarm with simulated activity, `--demo stress` a crowded one, and `--still` stops the simulation. Your own dashboard may already use port 7927, so give the demo another port: `npm start -- --demo --port 7928`.
 
 ## More

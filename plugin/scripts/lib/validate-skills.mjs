@@ -1,4 +1,4 @@
-import { access, readFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { AGENTS_DIR, parseAgentFrontmatter } from './validate-package.mjs';
 
@@ -169,7 +169,7 @@ function firstDifferentLine(expected, actual) {
 }
 
 /** The Projects skills: present and well formed, with the coordinator's copy of the model policy identical to wintermute-core's. */
-export async function validateSkills(root, repositoryRoot) {
+export async function validateSkills(root) {
   const errors = [];
   let coordinator;
   for (const name of PROJECT_SKILLS) {
@@ -187,12 +187,6 @@ export async function validateSkills(root, repositoryRoot) {
     if (typeof parsed.fields.name === 'string' && parsed.fields.name !== name) errors.push(`${file}: frontmatter name ${parsed.fields.name} must match the folder name ${name}`);
     if (typeof parsed.fields.description === 'string' && parsed.fields.description.length > 1024) errors.push(`${file}: description must be at most 1024 characters`);
     if (Object.hasOwn(parsed.fields, 'disable-model-invocation')) errors.push(`${file}: must not set disable-model-invocation, because the model loads this skill`);
-    try {
-      await access(path.join(repositoryRoot, 'ghcp/skills', name));
-      errors.push(`ghcp/skills/${name}: the plugin ships this skill, so no copy may stay in ghcp/skills/`);
-    } catch (error) {
-      if (error.code !== 'ENOENT') errors.push(`ghcp/skills/${name}: ${error.message}`);
-    }
   }
   if (coordinator !== undefined) errors.push(...await validatePolicyCopy(root, coordinator));
   return errors;

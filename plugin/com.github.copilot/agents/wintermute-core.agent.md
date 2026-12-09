@@ -212,7 +212,7 @@ You follow version 1 of the swarm dashboard data contract. A program reads the r
   - unique within the swarm, and never reused, even after its child ends;
   - compared without regard to case, so `API` and `api` are the same label. Compare with `lower(unit)` before you insert a row.
 - A child that takes over a lost or archived child's work is a new unit with a new label, for example `api-2`.
-- For maintainers of this file: the contract comes from section 10 of `docs/superpowers/specs/2026-10-15-swarm-dashboard-design.md`. You don't need to read it.
+- For maintainers of this file: the contract comes from section 10 of `docs/specs/2026-10-15-swarm-dashboard-design.md` in the Wintermute repository. You don't need to read it.
 
 ## State and registry
 

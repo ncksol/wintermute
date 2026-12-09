@@ -13,11 +13,13 @@ Wintermute is a plugin for the GitHub Copilot app that runs a team of agent sess
 ## Install
 
 ```bash
-copilot plugin marketplace add ncksol/ai_tools
-copilot plugin install wintermute@ai-tools
+copilot plugin marketplace add ncksol/wintermute
+copilot plugin install wintermute@wintermute
 ```
 
 Then start a new session, or restart the Copilot app, so that the agents and the dashboard load.
+
+If you installed Wintermute earlier from the `ai-tools` marketplace (`wintermute@ai-tools`), uninstall that copy first: it gets no new releases, and the two copies clash. See [Moving from the ai-tools marketplace](README.md#moving-from-the-ai-tools-marketplace).
 
 ## Start a swarm
 
@@ -50,7 +52,7 @@ In the app, the dashboard opens by itself when the orchestrator creates its firs
 In a browser, run the launcher from the installed plugin and open the address it prints, `http://127.0.0.1:7927/` by default:
 
 ```bash
-cd ~/.copilot/installed-plugins/ai-tools/wintermute
+cd ~/.copilot/installed-plugins/wintermute/wintermute
 npm start
 ```
 
@@ -59,7 +61,7 @@ To look around before you run a real swarm, `npm start -- --demo` serves a sampl
 ## Update
 
 ```bash
-copilot plugin update wintermute@ai-tools
+copilot plugin update wintermute@wintermute
 ```
 
 Then start new sessions to get the updated agents; a running session keeps the agents it started with. To update the dashboard in the app, restart the app, or reload extensions in every open session: a dashboard server that already runs on port 7927 keeps serving the old version. If you started the dashboard with the launcher, stop it with Ctrl+C and run `npm start` again in the plugin folder; restarting the app doesn't replace it. `curl -s http://127.0.0.1:7927/api/health` shows the version that serves the port.
