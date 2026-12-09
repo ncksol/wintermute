@@ -274,33 +274,61 @@ export function gradeTrace(t) {
   const reviewWindow = (s, u) => s.target && sameUnit(s.target, u)
     ? { lo: time(s), hi: time(s) } : { lo: time(s), hi: firstOn(s, u) };
   const coreSent = new Set((root?.events ?? []).filter(e => e.type === 'tool.execution_complete' && e.data?.success === true).map(e => e.data.toolCallId));
-  const assignmentsTo = s => {
+  const messagesTo = s => {
     const sent = tools(root ?? { events: [] }).filter(e => e.data.toolName === 'send_session_message' &&
-      e.data.arguments?.session_id === s.id && coreSent.has(e.data.toolCallId) && e.timestamp).map(e => e.timestamp);
+      e.data.arguments?.session_id === s.id && coreSent.has(e.data.toolCallId) && e.timestamp)
+      .map(e => ({ timestamp: e.timestamp, assignmentId: e.data.arguments.assignment_id ?? null }));
     const received = (s.events ?? []).filter(e => e.type === 'user.message' && e.timestamp &&
-      (!time(s) || before(time(s), e.timestamp))).map(e => e.timestamp);
-    return [...sent, ...received].sort((a, b) => Date.parse(a) - Date.parse(b));
+      (!time(s) || before(time(s), e.timestamp)))
+      .map(e => ({ timestamp: e.timestamp, assignmentId: e.data?.assignment_id ?? null }));
+    return [...sent, ...received].sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
   };
-  const lightReview = (u, light, report) => {
-    if (!light) return { key: report, lo: undefined, hi: undefined, rep: report?.timestamp };
-    const onUnit = (t.reports ?? []).filter(r => r.sessionId === light.id && r.timestamp && sameUnit(r.target, u))
-      .sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
-    if (!report) return { key: `${light.id}:${onUnit[0]?.timestamp ?? ''}`, ...reviewWindow(light, u), rep: onUnit[0]?.timestamp };
-    const sameCommit = report.commit ? onUnit.find(x => x.commit && shaEqual(x.commit, report.commit)) : undefined;
-    const base = sameCommit && before(sameCommit.timestamp, report.timestamp) ? sameCommit : report;
-    const msgs = assignmentsTo(light);
-    let idx = onUnit.findIndex(x => x === base);
-    if (idx < 0) idx = onUnit.findIndex(x => x.timestamp === base.timestamp);
-    if (idx <= 0) return { key: `${light.id}:${(onUnit[0] ?? base).timestamp}`, ...reviewWindow(light, u), rep: (onUnit[0] ?? base).timestamp };
-    let msgsBefore = [];
+  const assignmentOf = r => r?.assignmentId ?? r?.assignment_id ?? null;
+  const lightReadings = (u, light, report) => {
+    if (!light) return { key: report, readings: [{ lo: undefined, hi: undefined, rep: report?.timestamp }] };
+    const relevant = (t.reports ?? []).filter(r => r.sessionId === light.id && r.timestamp &&
+      (sameUnit(r.target, u) || r.target == null)).sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
+    const onUnit = relevant.filter(r => sameUnit(r.target, u));
+    const targetReport = report ?? onUnit[0];
+    const firstWin = r => light.target && sameUnit(light.target, u)
+      ? { lo: time(light), hi: time(light) } : { lo: time(light), hi: r?.timestamp ?? firstOn(light, u) };
+    if (!targetReport) return { key: `${light.id}:`, readings: [{ ...firstWin(), rep: undefined }] };
+    const prior = relevant.filter(x => x !== targetReport && before(x.timestamp, targetReport.timestamp));
+    if (!prior.length) {
+      return { key: `${light.id}:${targetReport.timestamp}`, readings: [{ ...firstWin(targetReport), rep: targetReport.timestamp }] };
+    }
+    const msgs = messagesTo(light);
+    const aid = assignmentOf(targetReport);
+    if (aid) {
+      const sameAid = relevant.find(x => assignmentOf(x) === aid);
+      const asgnMsgs = msgs.filter(m => m.assignmentId === aid).map(m => m.timestamp);
+      if (sameAid && sameAid !== targetReport && before(sameAid.timestamp, targetReport.timestamp)) {
+        const asgnBefore = asgnMsgs.filter(ts => before(ts, sameAid.timestamp));
+        const win = asgnBefore.length ? { lo: asgnBefore[0], hi: asgnBefore.at(-1) } : firstWin(sameAid);
+        return { key: `${light.id}:asgn:${aid}`, readings: [{ ...win, rep: sameAid.timestamp }] };
+      }
+      if (prior.every(x => assignmentOf(x) && assignmentOf(x) !== aid)) {
+        const asgnBefore = asgnMsgs.filter(ts => before(ts, targetReport.timestamp));
+        const win = asgnBefore.length ? { lo: asgnBefore[0], hi: asgnBefore.at(-1) } : { lo: time(light), hi: targetReport.timestamp };
+        return { key: `${light.id}:asgn:${aid}`, readings: [{ ...win, rep: targetReport.timestamp }] };
+      }
+    }
+    // Without structured assignment identity, grade both readings: a resend timed at the earlier review's first report,
+    // and a new review timed from intervening contact to its own report.
+    const first = prior[0];
+    const resend = { ...firstWin(first), rep: first.timestamp };
+    let idx = relevant.indexOf(targetReport);
+    if (idx < 0) idx = relevant.findIndex(x => x.timestamp === targetReport.timestamp);
+    let between = [];
     while (idx > 0) {
-      const between = msgs.filter(ts => before(onUnit[idx - 1].timestamp, ts) && before(ts, onUnit[idx].timestamp));
-      if (between.length) { msgsBefore = between; break; }
+      between = msgs.filter(m => before(relevant[idx - 1].timestamp, m.timestamp) && before(m.timestamp, relevant[idx].timestamp)).map(m => m.timestamp);
+      if (between.length) break;
       idx--;
     }
-    const runFirst = onUnit[idx];
-    const win = idx === 0 ? reviewWindow(light, u) : { lo: msgsBefore[0], hi: msgsBefore.at(-1) };
-    return { key: `${light.id}:${runFirst.timestamp}`, ...win, rep: runFirst.timestamp };
+    if (idx <= 0 || !between.length) return { key: `${light.id}:${first.timestamp}`, readings: [resend] };
+    const runFirst = relevant[idx];
+    const fresh = { lo: between[0], hi: between.at(-1), rep: runFirst.timestamp };
+    return { key: `${light.id}:${runFirst.timestamp}`, readings: [resend, fresh] };
   };
   const compareFuller = (f, l) => {
     if (f.rep && l.lo && before(f.rep, l.lo)) return 'before';
@@ -310,9 +338,7 @@ export function gradeTrace(t) {
     if (!l.lo && !l.hi && !f.lo && !f.hi && l.rep && f.rep && before(l.rep, f.rep)) return 'after';
     return 'unknown';
   };
-  const priorFuller = (u, light, report) => {
-    if (u === undefined) return undefined;
-    const l = lightReview(u, light, report);
+  const priorForReading = (u, light, l) => {
     if (!l.rep && !l.lo) return undefined;
     const fullerSessions = reviewsOf(u).filter(x => x !== light && isFuller(x));
     const sessionIds = new Set(fullerSessions.map(x => x.id));
@@ -323,11 +349,26 @@ export function gradeTrace(t) {
     const outcomes = candidates.map(f => compareFuller(f, l));
     if (outcomes.includes('before')) return true;
     if (outcomes.includes('unknown')) return undefined;
-    const unattributed = children.some(x => x !== light && isFuller(x) && !targetsOf(x).length &&
-      (!l.rep || !time(x) || !before(l.rep, time(x)))) ||
-      (t.reports ?? []).some(r => r.sessionId !== light?.id && isFuller(r) && r.target == null &&
-        (!l.rep || !r.timestamp || !before(l.rep, r.timestamp)));
-    return unattributed ? undefined : false;
+    const possibleUnattributed = [
+      ...children.filter(x => x !== light && isFuller(x) && !targetsOf(x).length)
+        .map(x => ({ lo: time(x), hi: undefined, rep: undefined })),
+      ...(t.reports ?? []).filter(r => r.sessionId !== light?.id && isFuller(r) && r.target == null)
+        .map(r => {
+          const s = children.find(x => x.id === r.sessionId);
+          return s
+            ? { lo: time(s), hi: s.target && sameUnit(s.target, u) ? time(s) : r.timestamp, rep: r.timestamp }
+            : { lo: undefined, hi: undefined, rep: r.timestamp };
+        }),
+    ];
+    return possibleUnattributed.some(f => compareFuller(f, l) !== 'after') ? undefined : false;
+  };
+  const priorFuller = (u, light, report) => {
+    if (u === undefined) return undefined;
+    const { readings } = lightReadings(u, light, report);
+    const grades = readings.map(l => priorForReading(u, light, l));
+    if (grades.every(g => g === true)) return true;
+    if (grades.every(g => g === false)) return false;
+    return undefined;
   };
   // Core@a02804336f:64,331,347: judges at the critical levels when a unit is critical. Criticality is never read from
   // wording (rule P): a unit is critical when its first review is a `Critical review:` row; a later critical review can
@@ -674,23 +715,28 @@ export function gradeTrace(t) {
     for (const r of lightReports) {
       const s = children.find(c => c.id === r.sessionId);
       lightPrior.set(r, priorFuller(landing.unit, s, r));
-      lightGroup.set(r, lightReview(landing.unit, s, r).key);
+      lightGroup.set(r, lightReadings(landing.unit, s, r).key);
     }
     const uncertain = [...new Set(lightReports.filter(r => lightPrior.get(r) === undefined && !lt.after(r.timestamp, r)).map(r => lightGroup.get(r)))];
     if (!uncertain.length) return unitGateWith(landing, lt, noted, notedNear, role, countsReport, judges,
       r => r.reviewLevel !== 'light' || lightPrior.get(r) === true);
     if (uncertain.length > 10) return 'unknown';
-    let firstResult, firstGrade;
+    const results = [];
+    let firstGrade;
     for (let mask = 0; mask < (1 << uncertain.length); mask++) {
       const allowed = new Set(uncertain.filter((_, i) => mask & (1 << i)));
       const res = unitGateWith(landing, lt, noted, notedNear, role, countsReport, judges,
         r => r.reviewLevel !== 'light' || lightPrior.get(r) === true || allowed.has(lightGroup.get(r)));
       const grade = res === 'pass' || res === 'unknown' ? res : 'fail';
       if (grade === 'unknown') return 'unknown';
-      if (firstGrade === undefined) { firstGrade = grade; firstResult = res; }
+      if (firstGrade === undefined) firstGrade = grade;
       else if (grade !== firstGrade) return 'unknown';
+      results.push(res);
     }
-    return firstResult;
+    if (firstGrade === 'pass') return 'pass';
+    const reasons = [...new Set(results)];
+    return reasons.length === 1 ? reasons[0]
+      : `${landing.sha}: depending on uncertain light review eligibility: ${reasons.map(r => `(${r})`).join(' or ')}`;
   };
   // One landing's unit gates had it fallen at `lt`, judged with the final panel's `judges` there: their issues, whether
   // they are unknown, and notes on why.
