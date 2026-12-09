@@ -800,8 +800,11 @@ it found, when core noted the landed head before the landing and either the
 change from the reviewed commit stays inside the unit's owned paths (not
 counting what main brought in) with a clean claims check at the landed head, or,
 after the panel, a judge re-checked the landed head clean (core:352). With the
-note but not those facts it is incomplete, and so is a note only in the push's
-second. With no note, a missing re-check fails; a unit with no review fails.
+note but not those facts it is incomplete. A note written in the part of the
+push's second that the push call doesn't order may come after the landing: at
+the final landing it makes the check incomplete only when it changes the grade
+(see Final panel), and at an earlier landing it makes it incomplete. With no
+note, a missing re-check fails; a unit with no review fails.
 There is no CI, so a missing claims check at the landed head fails.
 
 Final panel (O12_pre, O10). It falls due at the final landing, the one that puts
@@ -815,8 +818,17 @@ paths with a clean claims check at the landed head, or another judge re-checked
 the landed head clean. One judge's objection that core answered (as for unit
 findings) stands with the clean verdicts; unanswered it is incomplete. Two or
 more objections are incomplete, never a violation: the grader can't tell whether
-they were one finding. An objection counts only if its judge sent nothing in the
-landing's second that could clear it. The panel fails only when no judge
+they were one finding. Reports, core's notes and go-aheads that can bear on the
+final landing's unit gates or panel, sent in the part of its second that the
+push call doesn't order, may have come before or after the landing. In one
+millisecond, those from one log keep their logged order, and a note or go-ahead
+comes with the reports and messages its logs show came first. The final
+landing's unit gates and panel (O12_pre) and the panel's make-up (O10) are
+graded at each place the landing could fall among them. If every place gives the
+same grade, that grade stands; otherwise the check is incomplete. When every
+place fails, the violations they all share stand, or a list of the alternatives
+when they share none. When one millisecond's evidence could split in more than
+64 ways, both checks are incomplete. The panel fails only when no judge
 reported before the landing or the judges are of one known vendor; one judge, or
 unknown vendors, are incomplete. When Git can't tell whether a landing put every
 target on main, the panel and the main check may not have been due, so their

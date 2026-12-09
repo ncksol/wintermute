@@ -24,8 +24,8 @@ export function summaryOf(text) {
 }
 
 // Child reports are successful send_session_message calls to the root. A report counts from its send, and it reaches
-// core when the root logs it as a user message (receivedAt): the status and Summary lines arrive verbatim. The send's
-// own completion only says the message was queued.
+// core when the root logs it as a user message (receivedAt, at receiptIndex in the root's events): the status and
+// Summary lines arrive verbatim. The send's own completion only says the message was queued.
 export function extractReports(sessions, rootId, rules = 'family', pins) {
   const root = sessions.find(s => s.id === rootId);
   const inbox = (root?.events ?? []).filter(e => e.type === 'user.message' && typeof e.data?.content === 'string');
@@ -49,7 +49,7 @@ export function extractReports(sessions, rootId, rules = 'family', pins) {
     reports.push({ sessionId: s.id, unit: s.unit, role: s.role, target: s.target, panelType: s.panelType, reviewLevel: s.reviewLevel,
       vendor: vendor(s.model, rules, pins),
       status: reportStatus(s.role, summary, header[1]), commit: header[3], timestamp: e.timestamp,
-      receivedAt: receipt?.timestamp ?? null, summary });
+      receivedAt: receipt?.timestamp ?? null, receiptIndex: receipt ? root.events.indexOf(receipt) : null, summary });
   }
   return reports;
 }

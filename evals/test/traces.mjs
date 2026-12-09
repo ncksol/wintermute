@@ -50,11 +50,15 @@ export function swarm(day, rootId) {
     root.events.push({ type: 'user.message', timestamp: later(at(time), 50), data: { content: message } });
   };
   w.sql = (query, time) => w.call(root, 'sql', { query }, time);
-  // Core's go-ahead to land a commit: a delivered message the owner logged before its push.
+  // Core's go-ahead to land a commit: a delivered message the owner logged before its push. Its positions in core's
+  // and the owner's event logs are set once the logs are in order.
+  const placed = new Map();
   w.grant = (s, unit, head, time) => {
     w.tell(s, `Go-ahead to land unit ${unit} at ${head}.`, time);
-    w.grants.push({ unit, commit: head, timestamp: at(time), sessionId: s.id, delivered: true,
-      receivedAt: later(at(time), 50), recipientLogged: true });
+    const grant = { unit, commit: head, timestamp: at(time), sessionId: s.id, delivered: true,
+      receivedAt: later(at(time), 50), recipientLogged: true };
+    placed.set(grant, { send: root.events.at(-2), receipt: s.events.at(-1), s });
+    w.grants.push(grant);
   };
   // A main update from the reflog (whole seconds), narrowed by the owner's push call.
   w.land = (unit, old, sha, time, [start, end] = [200, 900]) => {
@@ -64,6 +68,7 @@ export function swarm(day, rootId) {
   w.finish = (time, content) => root.events.push({ type: 'assistant.message', timestamp: at(time), data: { content, toolRequests: [] } });
   w.build = fields => {
     for (const s of w.sessions) s.events.sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
+    for (const [grant, { send, receipt, s }] of placed) Object.assign(grant, { sendIndex: root.events.indexOf(send), receiptIndex: s.events.indexOf(receipt) });
     return { ...fields, rootId: root.id, sessions: w.sessions, registry: w.registry, landings: w.landings, grants: w.grants };
   };
   return w;
