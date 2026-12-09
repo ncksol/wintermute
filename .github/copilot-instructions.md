@@ -64,7 +64,7 @@ The grader encodes the rules of each plugin release (`RELEASES` and `KNOWN_REFS`
   npm test && npm run validate
   ```
 
-  The `plugin-validate` workflow runs the same checks on every PR, forks included, and on every push to `main`, with a read-only token and no secrets: `npm test` and `npm run validate` on Node.js 22, and `npm run validate` only on Node.js 18, whose test runner cancels some tests that wait on an unref'd timer.
+  The `plugin-validate` workflow runs the same checks on every PR, forks included, and on every push to `main`, with a read-only token and no secrets: `npm run validate` on Node.js 18, 22 and 24, and `npm test` only on Node.js 24. On Node.js 18 to 22 the test runner cancels the tests in `tests/hub.test.mjs` and `tests/project-roots.test.mjs` that wait only on an unref'd timer, so run `npm test` locally on Node.js 24.
 - After any change under `plugin/ui/`, also run `npm run check:layout` from `plugin/`. It needs a local Chrome, Chromium or Edge (set `CHROME_PATH` to choose one), and every view and state it checks must report 0 issues.
 - After any change under `evals/`, run from `evals/` (Node.js 22.16 or later):
 
