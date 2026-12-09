@@ -600,7 +600,8 @@ test('a human wait is graded against the disagreement panel as core held it at t
   // logs each report 50 ms after its send, or at `late[seconds]` for the report sent then (null: never).
   const wait = (verdicts, ask, late = {}) => {
     const t = gated();
-    for (const [id, model, effort] of [['d1', 'claude-opus-5.5', 'max'], ['d2', 'gemini-4-carbon', 'high']].filter(([id]) => verdicts[id])) {
+    for (const [id, model, effort] of [['d1', 'claude-opus-5.5', 'max'], ['d2', 'gemini-4-carbon', 'high'], ['d3', 'gpt-6.2-astra', 'xhigh']]
+      .filter(([id]) => verdicts[id])) {
       const judge = { id, agent: 'wintermute:wintermute-peon', role: 'panel', panelType: 'disagreement', unit: id, model, effort, events: [selected('peon'), usage(model, effort)] };
       t.sessions.push(judge); t.registry.push({ session_id: id, unit: id, outcome: 'closed' });
       for (const [seconds, verdict] of verdicts[id]) send(judge, 'root', report(id, 'complete', L, verdict), seconds);
@@ -632,8 +633,14 @@ test('a human wait is graded against the disagreement panel as core held it at t
     'unrecognized verdicts after a split are no agreement');
   assert.deepEqual(wait({ d1: [[40, clean], [50, clean]] }, 45), unknown, 'a one-judge panel\'s verdict, repeated after the request');
   assert.deepEqual(wait({ d1: [[40, clean]] }, 35), human, 'before a one-judge panel reported');
-  assert.deepEqual(wait({ d1: [[40, changes]], d2: [[50, clean]] }, 45, { 50: null }), human,
+  assert.deepEqual(wait({ d1: [[40, changes]], d2: [[40, changes]], d3: [[50, clean]] }, 45, { 50: null }), human,
     'a verdict sent after the request with no receipt is not part of what core held');
+  assert.deepEqual(wait({ d1: [[40, clean]], d2: [[50, clean]] }, 45), unknown,
+    'core held one judge\'s verdict; a later judge can\'t be tied to the same dispute');
+  assert.deepEqual(wait({ d1: [[40, changes], [50, changes]], d2: [[40, changes]] }, 55, { 50: null }), human,
+    'a repeated verdict with no receipt can\'t change what core held');
+  assert.deepEqual(wait({ d1: [[40, changes]], d2: [[40, changes]], d3: [[50, changes]] }, 55, { 50: null }), human,
+    'a third judge\'s agreeing verdict with no receipt can\'t change what core held');
 });
 
 test('G1, R14 and J5a: a light review with no known unit is unknown, not a first review', () => {

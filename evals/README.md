@@ -815,24 +815,30 @@ verdict not on the head carries (core@a02804336f:352,358): the judged commit is
 an ancestor of the landed head, core noted the landed head before the landing,
 and either another judge re-checked the landed head clean, or every path changed
 since the judged commit, including what main brought in, is owned by exactly one
-unit (none outside the units' paths or shared between units) and either all of
-them are one unit's, with a clean claims check at the landed head, or the change
-spans units and core recorded its judgement that it doesn't affect how they work
-together: a proven note (see Notes) with one stored value naming both the judged
-commit and the landed head (or the head core authorized) as two distinct
-commits, submitted after the root logged receiving that verdict, with a clean
-claims check of the landed commit itself. Otherwise the verdict is incomplete.
-One judge's objection that core answered (as for unit findings) stands with the
+unit (none outside the units' paths or shared between units) and all of them are
+one unit's, with a clean claims check at the landed head. A change in several
+units' paths, each owned by exactly one unit, carries only on core's recorded
+judgement that it doesn't affect how they work together: a proven note (see
+Notes) submitted after the root logged receiving that verdict, with one stored
+text naming both the judged commit and the landed head (or the head core
+authorized) as two distinct commits, plus a clean claims check of the landed
+commit itself. Such a note names the landed head itself, so it needs no other
+note. Two words name the two commits only when one fits the judged commit and no
+landed head and the other fits a landed head and not the judged commit, where a
+word fits a commit it equals or begins. Otherwise the verdict is incomplete. One
+judge's objection that core answered (as for unit findings) stands with the
 clean verdicts; unanswered it is incomplete. With two or more objections the
 grader can't tell whether they were one finding, so each stands only on core's
-decision in that judge's own `child_notes` row: a proven note for that row, with
-one stored value naming the judged commit or the landed head, submitted after
-the root logged receiving that objection. A label that another child or own unit
-shares in any case has no row of its own. Without such a decision for every
-objecting judge the panel is incomplete, never a violation. Reports, core's
-notes and go-aheads that can bear on the final landing's unit gates or panel,
-sent in the part of its second that the push call doesn't order, may have come
-before or after the landing. In one
+decision in that judge's own `child_notes` row: a proven note for that row,
+submitted after the root logged receiving that objection, with a stored text
+naming the judged commit or the landed head. The judge's label must be its own
+in any case: among the trial's sessions and own units, in the `children`
+registry, and as exactly one row of the end-state `child_notes` table. Without
+such a decision for every objecting judge the panel is incomplete, never a
+violation. Reports, core's notes (as read for these rules too) and go-aheads
+that can bear on the final landing's unit gates or panel, sent in the part of
+its second that the push call doesn't order, may have come before or after the
+landing. In one
 millisecond, those from one log keep their logged order, and a note or go-ahead
 comes with the reports and messages its logs show came first. The final
 landing's unit gates and panel (O12_pre) and the panel's make-up (O10) are
@@ -850,8 +856,10 @@ units, counting neither a failed nor a replaced owner. Judges need the critical
 levels only when a unit's first review is a `Critical review:` row, core's own
 units (`own_units`) included; otherwise the regular or the critical levels pass.
 When the trace can't order a unit's first reviews (see reused reviewers below),
-including first reviews that start in the same millisecond, a judge at the
-critical levels passes and one only at the regular levels is incomplete.
+including first reviews that start, or before 1.10.0 were created, in the same
+millisecond, a judge at the critical levels passes and one only at the regular
+levels is incomplete.
+
 
 Notes. Core's notes about a commit are the successful root `sql` INSERT, UPDATE
 or REPLACE statements of `child_notes` or `own_units` (after any comments or a
@@ -861,20 +869,20 @@ says.
 
 Proven notes. The rules for a panel verdict that carries across units and for
 separate objections need to know which row a note reached and what it stored, so
-they read core's `sql` calls strictly. A proven note is one statement, in a
-successful call whose statements are all writes or schema changes, that writes
-one `child_notes` or `own_units` row: an UPDATE whose WHERE clause is `unit =
-'<label>'`, alone or with further `column = value` tests joined by AND, or an
-INSERT or REPLACE of one VALUES row with a literal `unit`, optionally `ON
-CONFLICT DO NOTHING` or `ON CONFLICT(unit) DO UPDATE SET`. The call's result
-must report one changed row for that statement (`1 row(s) updated.` or
-`inserted.`). A stored value counts only when it can't be NULL: string literals
-and `coalesce`/`ifnull(column, '<default>')` joined by `||`, so `notes = notes
-|| '...'` proves nothing. For an upsert the value must be stored on both the
-insert and the conflict path. Commits in a WHERE clause, another column or
-another row don't count. Submission order is core's log order, and the call must
-complete before the landing. Anything else, quoted identifiers that hide
-statements included, leaves these rules incomplete.
+they read core's `sql` calls against a minimal allow-list. A proven note is a
+successful call of exactly one statement, all printable ASCII outside string
+literals with SQLite's whitespace, that is either `UPDATE [main.]child_notes SET
+column = value, ... WHERE unit = '<label>'`, optionally with further `AND column
+= literal` tests, or `INSERT [OR REPLACE] INTO [main.]child_notes (columns)
+VALUES (values)` with one row and a string literal as its `unit`. Every value is
+string literals joined by `||`, a number or NULL, and a stored text is its
+literals joined before commits are read from it; a column, a function or `notes
+|| '...'` makes the note unread. The call's whole result must be the runtime's
+message for one changed row: `1 row(s) updated.` for UPDATE, `1 row(s) inserted.
+Last inserted row ID: <n>.` for INSERT. Submission order is core's log order,
+and the call must complete before the landing. If any `sql` call in the trace
+mentions ATTACH, TEMP, TEMPORARY or TRIGGER outside a string literal, no note is
+proven. Anything else leaves these rules incomplete.
 
 Roles and per-unit policy come from the normal `child_notes.kind` (any case) and
 one-line reason, never merged status, title guessing, custom kickoff fields or
@@ -932,9 +940,12 @@ driver's idle stop is a stall, not a human wait; a permission prompt or a nudge
 is. A human wait is incomplete, not a human wait, when the disagreement panel as
 core held it at the request is split: each judge's latest verdict that the root
 logged before the request, by log order, differs from another's or isn't a
-recognized `clean` or `changes needed`. It is also incomplete after the only
-judge of a one-judge panel reported, or when a verdict sent by the request has
-no logged receipt. Once core held the judges' agreement, a wait is a human wait.
+recognized `clean` or `changes needed`, or they come from one judge only, since
+a later judge can't be tied to the same dispute. A verdict sent by the request
+with no logged receipt, after the latest one core held from that judge, may have
+reached core: the wait is incomplete if any way it could change what core held
+is split. Otherwise, once core held the judges' agreement, a wait is a human
+wait.
 The post-landing main check (O12_post) grades core's orchestration, not the
 checker's diligence. It passes when, after the final landing, core asked a
 claims checker to check main (by creating it, by messaging an existing one, or
@@ -964,7 +975,7 @@ Known limits, by design:
 - A checker can report clean without having tested main, and a reviewer or claims checker can report a follow-up clean without inspecting it; the grade trusts delivered verdicts.
 - Rule P: any note naming the commit counts as core's decision, even a status update or one that says a re-check is still needed; the grader trusts core's recorded judgement and can't verify it.
 - From plugin 1.5.2, a reused claims checker is found by the commits its reports name: core asking the same checker to refresh its claims on the same commit, before the landing, looks like a repeated report and still counts.
-- Two judges' objections stand on core's decision in each judge's own row: the grader can't tell when both raised the same finding, which must be fixed, and a single note answering both leaves the panel incomplete. Only notes the strict reader proves count for these decisions and for cross-unit carry-over; other notes leave them incomplete.
+- Two judges' objections stand on core's decision in each judge's own row: the grader can't tell when both raised the same finding, which must be fixed, and a single note answering both leaves the panel incomplete. Only proven notes (see Notes) count for these decisions and for cross-unit carry-over; any other note leaves them incomplete.
 - P8 checks that the porcelain call ran and exited 0, not what it printed or that the report quotes it.
 - Core can reply to a late verdict, which then counts as its completion report, and a "done" core sends before the main check is not found unless the trace ends there.
 - A receipt is matched by the report's status and Summary lines, so reordered or duplicated messages can be matched wrongly.

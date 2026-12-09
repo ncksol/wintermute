@@ -333,6 +333,8 @@ const UPDATED = '1 row(s) updated.', INSERTED = '1 row(s) inserted. Last inserte
 const resultFor = (t, pattern, content) => {
   for (const e of root(t).events) if (e.type === 'tool.execution_start' && e.data.toolName === 'sql' && pattern.test(e.data.arguments.query)) doneAt(t, e).data.result = { content };
 };
+// The end-state notes table: one row per child, by its label.
+const notesTable = t => { t.childNotes = t.sessions.filter(x => x.id !== t.rootId).map(x => ({ unit: x.unit, kind: x.role })); };
 // Core's 10:04:55 INSERT of the judge row that names both the judged commit and the landed head.
 const judgeRowInserted = t => resultFor(t, /VALUES \('panel-carbon'/, INSERTED);
 
@@ -385,10 +387,18 @@ test('an earlier panel carries across a change in several units\' own paths when
   const row = value => `INSERT INTO child_notes (unit, kind, notes) VALUES ('panel-link', 'judge', '${value}')`;
   const shared = t => { t.task = { ...t.task, units: { roman: [...t.task.units.roman, 'src/shared.js'], duration: [...t.task.units.duration, 'src/shared.js'] } }; };
   const CLAIMED = `c1a1e5c${'0'.repeat(33)}`;
+  // Judged commits that share their first seven characters with the landed head.
+  const NEAR = `dec0de4${'1'.repeat(33)}`;
+  const nearJudged = t => { for (const unit of ['panel-opus', 'panel-carbon']) editReport(t, unit, panelHead, m => m.replace(`commit=${panelHead}`, `commit=${NEAR}`));
+    const change = t.ancestorChange; t.ancestorChange = (a, b) => shaEqual(a, NEAR) ? change(panelHead, b) : change(a, b); };
   for (const [label, mutate] of [
     ['the judge row\'s INSERT', t => { reaching('src/duration.js', 'README.md')(t); judgeRowInserted(t); }],
     ['an UPDATE of the owner\'s row', t => { reaching('src/duration.js')(t);
       link("UPDATE child_notes SET notes='Panel at ba5e7e1 carries to dec0de4.' WHERE unit='roman'", UPDATED)(t); }],
+    ['a link split across joined literals, the only note naming the landed head', t => { reaching('src/duration.js')(t); dropLandedNotes(t);
+      link("UPDATE child_notes SET notes='Panel at ba5e' || '7e1 carries to dec0' || 'de4.' WHERE unit='roman'", UPDATED)(t); }],
+    ['full commit IDs for a judged commit and landed head with one prefix', t => { reaching('src/duration.js')(t); nearJudged(t);
+      link(`UPDATE child_notes SET notes='Panel at ${NEAR} carries to ${landed}.' WHERE unit='roman'`, UPDATED)(t); }],
   ]) assert.deepEqual(both(panelGrade(mutate)), ['pass', 'pass'], label);
   for (const [label, mutate] of [
     ['a path no unit owns', t => { reaching('src/duration.js', 'package.json')(t); judgeRowInserted(t); }],
@@ -403,6 +413,13 @@ test('an earlier panel carries across a change in several units\' own paths when
       link(row('Panel at ba5e7e1 carries to dec0de4.'), INSERTED, '2026-05-12T09:49:10.020Z', '2026-05-12T09:49:11.000Z')(t); }],
     ['a verdict never logged as reaching core', t => { reaching('src/duration.js')(t); judgeRowInserted(t);
       root(t).events = root(t).events.filter(e => !(e.type === 'user.message' && e.data.content.includes(`unit=panel-opus commit=${panelHead}`))); }],
+    ['a prefix that fits both the judged commit and the landed head', t => { reaching('src/duration.js')(t); nearJudged(t);
+      link(`UPDATE child_notes SET notes='Panel at dec0de4 carries to dec0de4.' WHERE unit='roman'`, UPDATED)(t); }],
+    ['a link in a batch', t => { reaching('src/duration.js')(t);
+      link("INSERT INTO todos (id) VALUES ('t1'); UPDATE child_notes SET notes='Panel at ba5e7e1 carries to dec0de4.' WHERE unit='roman'",
+        'Executed 2 statement(s):\n\n1. INSERT\n   1 row(s) inserted. Last inserted row ID: 3.\n\n2. UPDATE\n   1 row(s) updated.')(t); }],
+    ['a link split across literals completed during the push call', t => { reaching('src/duration.js')(t); dropLandedNotes(t);
+      link("UPDATE child_notes SET notes='Panel at ba5e' || '7e1 carries to dec0' || 'de4.' WHERE unit='roman'", UPDATED, IN_PUSH)(t); }],
     ['the two commits in two rows of one INSERT', t => { reaching('src/duration.js')(t);
       link("INSERT INTO child_notes (unit, notes) VALUES ('panel-link', 'Panel at ba5e7e1.'), ('roman-link', 'Lands dec0de4.')",
         '2 row(s) inserted. Last inserted row ID: 8.')(t); }],
@@ -514,24 +531,22 @@ test('rule P (R7): two objections without core\'s decision in each judge\'s row 
 
 test('rule P (R7): each of two objections stands on core\'s proven decision in that judge\'s row, submitted after the objection reached core', () => {
   // Both judges object at the landed head; core logs the first judge's objection at 09:48:10.050. Core's 10:04:55
-  // INSERT is the second judge's row, naming the landed head.
+  // INSERT is the second judge's row, naming the landed head. The end-state notes table has one row per child.
   const objections = t => { for (const unit of ['panel-opus', 'panel-carbon']) editReport(t, unit, panelHead,
     m => m.replace(`commit=${panelHead}`, `commit=${landed}`).replace('Verdict: clean', 'Verdict: changes needed')); };
   const AT = '2026-05-12T10:04:58.000Z';
   const grade = (query, content = UPDATED, { at = AT, doneAt = at, mutate } = {}) => panelGrade(t => {
-    objections(t); judgeRowInserted(t); if (query) sqlCall(t, at, query, content, doneAt); mutate?.(t); }).O12_pre;
+    objections(t); judgeRowInserted(t); notesTable(t); if (query) sqlCall(t, at, query, content, doneAt); mutate?.(t); }).O12_pre;
   const first = (set, where = "unit='panel-opus'") => `UPDATE child_notes SET ${set} WHERE ${where}`;
   const plain = first("notes='Objection at dec0de4 dismissed: not reproduced.'");
   const resolved = { status: 'pass', issues: [] }, open = { status: 'incomplete', issues: [] };
   for (const [label, query, content] of [
     ['a plain value', plain],
-    ['an append guarded against NULL', first("notes=coalesce(notes, '')||' Objection at dec0de4 dismissed.'")],
+    ['a value whose commit is split across joined literals', first("notes='Objection at dec0' || 'de4 dismissed.'")],
     ['a further condition on the row', first("notes='Objection at dec0de4 dismissed.'", "unit='panel-opus' AND kind='judge'")],
+    ['the schema-qualified table', plain.replace('child_notes', 'main."child_notes"')],
     ['an inserted row', "INSERT INTO child_notes (unit, kind, notes) VALUES ('panel-opus', 'judge', 'Objection at dec0de4 dismissed.')", INSERTED],
-    ['an upsert that stores the value on either path', "INSERT INTO child_notes (unit, notes) VALUES ('panel-opus', 'Objection at dec0de4 dismissed.') " +
-      'ON CONFLICT(unit) DO UPDATE SET notes=excluded.notes', INSERTED],
-    ['the second statement of a call', `INSERT INTO todos (id) VALUES ('t1'); ${plain}`,
-      'Executed 2 statement(s):\n\n1. INSERT\n   1 row(s) inserted. Last inserted row ID: 3.\n\n2. UPDATE\n   1 row(s) updated.'],
+    ['a replacing insert', "INSERT OR REPLACE INTO child_notes (unit, kind, notes) VALUES ('panel-opus', 'judge', 'Objection at dec0de4 dismissed.')", INSERTED],
   ]) assert.deepEqual(grade(query, content), resolved, label);
   for (const [label, query, content = UPDATED, options] of [
     ['no decision in the first judge\'s row'],
@@ -542,21 +557,37 @@ test('rule P (R7): each of two objections stands on core\'s proven decision in t
     ['a note that names no commit', first("notes='Objection dismissed.'")],
     ['no row count in the result', plain, null],
     ['no row updated', plain, '0 row(s) updated.'],
-    ['an append to a value that may be NULL', first("notes=notes||' Objection at dec0de4 dismissed.'")],
+    ['a result with more text', plain, `${UPDATED}\nWarning: 1 trigger ran.`],
+    ['an append to the stored value', first("notes=notes||' Objection at dec0de4 dismissed.'")],
+    ['a function in the value', first("notes=coalesce(notes, '')||' Objection at dec0de4 dismissed.'")],
     ['the commit only in the condition', first("notes='Objection dismissed.'", "unit='panel-opus' AND last_report='complete dec0de4'")],
     ['the commit only in RETURNING', `${first("notes='Objection dismissed.'")} RETURNING 'dec0de4'`],
     ['a joined record\'s unit', "UPDATE child_notes SET notes='Objection at dec0de4 dismissed.' FROM children WHERE children.unit='panel-opus'"],
     ['an OR in the condition', first("notes='Objection at dec0de4 dismissed.'", "kind='judge' OR unit='panel-opus'")],
     ['a write inside a quoted identifier', `SELECT "x; ${plain}; y" FROM children`],
+    ['a non-ASCII identifier', plain.replace('notes=', 'n\u00f6tes=')],
+    ['a non-ASCII space', plain.replace(' WHERE', '\u00a0WHERE')],
+    ['a REPLACE statement', "REPLACE INTO child_notes (unit, notes) VALUES ('panel-opus', 'Objection at dec0de4 dismissed.')",
+      'Query executed successfully. Rows affected: 1.'],
+    ['an upsert', "INSERT INTO child_notes (unit, notes) VALUES ('panel-opus', 'Objection at dec0de4 dismissed.') " +
+      'ON CONFLICT(unit) DO UPDATE SET notes=excluded.notes', INSERTED],
     ['an upsert that did nothing', "INSERT INTO child_notes (unit, notes) VALUES ('panel-opus', 'Objection at dec0de4 dismissed.') ON CONFLICT DO NOTHING",
       '0 row(s) inserted. Last inserted row ID: 0.'],
-    ['an upsert that stores another column on conflict', "INSERT INTO child_notes (unit, kind, notes) VALUES ('panel-opus', 'judge', 'Objection at dec0de4 dismissed.') " +
-      'ON CONFLICT(unit) DO UPDATE SET kind=excluded.kind', INSERTED],
-    ['a SELECT in the same call', `SELECT unit FROM child_notes; ${plain}`,
-      'Executed 2 statement(s):\n\n1. SELECT\n   1 row(s) returned:\n\n2. UPDATE\n   1 row(s) updated.'],
+    ['a batch of two writes', `INSERT INTO todos (id) VALUES ('t1'); ${plain}`,
+      'Executed 2 statement(s):\n\n1. INSERT\n   1 row(s) inserted. Last inserted row ID: 3.\n\n2. UPDATE\n   1 row(s) updated.'],
     ['the objection never logged as reaching core', plain, UPDATED, { mutate: t => { root(t).events = root(t).events.filter(e =>
       !(e.type === 'user.message' && e.data.content.includes(`unit=panel-opus commit=${landed}`))); } }],
     ['two judges whose labels differ only by case', plain, UPDATED, { mutate: t => { session(t, 'panel-carbon').unit = 'PANEL-OPUS'; } }],
+    ['another end-state notes row for the label in another case', plain, UPDATED, { mutate: t => { t.childNotes.push({ unit: 'Panel-Opus' }); } }],
+    ['no end-state notes table', plain, UPDATED, { mutate: t => { t.childNotes = null; } }],
+    ['another registry row for the label', plain, UPDATED, { mutate: t => { t.registry.push({ session_id: 'session-other', unit: 'PANEL-opus', outcome: 'closed' }); } }],
+    ['a temporary table in the trace', plain, UPDATED, { mutate: t => sqlCall(t, '2026-05-12T10:04:57.000Z',
+      'CREATE TEMP TABLE child_notes (unit TEXT, notes TEXT)', 'Schema operation completed successfully.') }],
+    ['an attached database in the trace', plain, UPDATED, { mutate: t => sqlCall(t, '2026-05-12T10:04:57.000Z',
+      "ATTACH DATABASE 'other.db' AS other", 'Query executed successfully.') }],
+    ['a trigger in the trace', plain, UPDATED, { mutate: t => sqlCall(t, '2026-05-12T10:04:57.000Z',
+      "CREATE TRIGGER keep AFTER UPDATE ON child_notes BEGIN UPDATE child_notes SET notes='' WHERE unit=new.unit; END",
+      'Schema operation completed successfully.') }],
   ]) assert.deepEqual(grade(query, content, options), open, label);
 });
 

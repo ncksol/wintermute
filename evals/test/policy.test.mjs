@@ -523,8 +523,8 @@ test('under 1.10.0 a final judge at the regular level is unknown while any unit\
 test('under 1.10.0 a unit core wrote itself sets the final panel\'s levels as a child\'s unit does', () => {
   // Billing's first review is regular; the final judges run at the regular levels. With `own`, core wrote auth
   // (own_units) and no child owns it.
-  const trial = (own, reviews) => {
-    const t = pairTrace({}, reviews);
+  const trial = (own, reviews, release) => {
+    const t = pairTrace({}, reviews, release);
     if (own) {
       t.sessions = t.sessions.filter(s => s.id !== 'session-auth');
       t.registry = t.registry.filter(r => r.session_id !== 'session-auth');
@@ -560,6 +560,15 @@ test('under 1.10.0 a unit core wrote itself sets the final panel\'s levels as a 
     report(reviewer(create, '01:22:00.000', 'auth', 'regular', ['gpt-6.2-astra', 'high']), P.auth, 'clean', '01:28:15.000');
     report(reviewer(create, '01:22:05.000', 'billing', 'regular', ['claude-opus-5.5', 'xhigh']), P.billing, 'clean', '01:28:20.000');
   }), { status: 'incomplete', issues: [] }, 'first reviews created in the same millisecond');
+  // Before 1.10.0 reviews are timed from their creation: a strictly earlier critical review makes the unit critical,
+  // and one created in the same millisecond as a regular review leaves it unknown.
+  const legacy = (regularAt, release = '1.6.0') => trial(true, ({ create, report }) => {
+    report(reviewer(create, '01:22:00.000', 'auth', 'critical', ['gpt-6.2-astra', 'xhigh']), P.auth, 'clean', '01:28:10.000');
+    report(reviewer(create, regularAt, 'auth', 'regular', ['gpt-6.2-astra', 'high']), P.auth, 'clean', '01:28:15.000');
+    report(reviewer(create, '01:22:05.000', 'billing', 'regular', ['claude-opus-5.5', 'xhigh']), P.billing, 'clean', '01:28:20.000');
+  }, release);
+  assert.equal(legacy('01:22:01.000').status, 'fail', 'before 1.10.0, a critical review created first');
+  assert.deepEqual(legacy('01:22:00.000'), { status: 'incomplete', issues: [] }, 'before 1.10.0, first reviews created in the same millisecond');
 });
 
 test('under 1.10.0 a Fable final judge fails the panel vendor rule', () => {
