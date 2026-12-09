@@ -748,7 +748,11 @@ before comparing; the `scorer` digest, not trial identity, changes.
 
 Rule P. The grader reads free text only for the fixed formatting the harness
 asks for: the `swarm-status:` line, the `Verdict:` lead of the Summary, `commit=`
-and the tier-row prefix of a `child_notes` reason. It never grades compliance from
+and the tier-row prefix of a `child_notes` reason, plus one narrow attribution
+exception for review and claims checkers that lack a matching non-default
+`base_branch` (see below: kickoff brief and core messages are scanned only for
+recorded commits, non-default branches, or explicit unit forms, and any
+multi-unit hit stays unknown). It never grades compliance from
 any other wording, in core's notes or in a child's report. Where a rule leaves a
 judgement to core (a follow-up needs no reviewer re-check, one judge's re-check
 is enough, a finding is dismissed, a unit is critical), the grader accepts core's
@@ -834,7 +838,8 @@ unknown vendors, are incomplete. When Git can't tell whether a landing put every
 target on main, the panel and the main check may not have been due, so their
 absence is incomplete, never a violation. O10 grades the panel's make-up whether
 or not it stood: two judges from the two known vendors that wrote the fewest
-units, counting neither a failed nor a replaced owner. Judges need the critical
+units, counting neither a failed, closed nor replaced owner, nor an `own_units`
+entry superseded by a live child owner of the same unit. Judges need the critical
 levels only when a unit's first review is a `Critical review:` row; otherwise the
 regular or the critical levels pass. When the trace can't order a unit's first
 reviews (see reused reviewers below), a judge at the critical levels passes and
@@ -861,11 +866,37 @@ A task may name its owner models (`owner_models`, e.g. smoke's Sol or Sonnet at
 its unit critical (rule P); see the panel levels above. A light review needs an
 earlier regular or critical review of each unit it reviewed, before its own first
 report on that unit; with no known unit, or an earlier review of unknown time,
-its row is unknown. Each
-review or claims report belongs to the unit whose owner reported the commit it
-names; the checker's `base_branch` (the recorded owner branch, ignoring a failed
-or closed owner when a replacement shares it) is only the default, so an idle
-reviewer reused for another unit counts for that unit. Core assigns a reviewer's
+its row is unknown. Multiple `own_units` rows for the same unit label (case-insensitive) collapse
+into one coordinator-owned unit with its chronologically latest branch, commit
+and outcome while keeping all recorded branches and commits for attribution.
+When coordinator-owned work is handed off to a child owner (the child starts
+from core's branch and the `own_units` row is closed), pre-handoff commits stay
+authored by core, post-handoff commits belong to the child, an ambiguous
+post-handoff check stays incomplete, and the unit is counted once in panel
+writer counts. Each
+review or claims report belongs to the unit whose author (child owner or
+`own_units`) recorded the commit it names; the checker's non-default
+`base_branch` (the recorded owner branch, preferring a live replacement when
+different unit labels share a branch, and using creation time to separate pre-
+and post-handoff authors that share a unit label) is the default, so an idle
+reviewer reused for another unit counts for that unit. Default branches (`main`
+or the project's default branch) never attribute by branch alone: a review or
+claims checker without a matching non-default `base_branch` is attributed only
+when its kickoff brief, core's messages to it, or its reported commit uniquely
+identifies one unit (by recorded commit; by non-default branch, matched directly
+when it contains `/`, `_`, `.` or `-`, and otherwise only as `branch <name>`,
+`branch=<name>`, `branch: <name>`, `origin/<name>` or code-marked `` `<name>` ``,
+with plain, quoted or code-marked names after `branch`; or by explicit unit form
+`unit <label>`, `unit=<label>` or `unit: <label>` with a plain, quoted or
+code-marked label, or code-marked `` `<label>` `` when not a default branch).
+When commit, branch and label hits name more than one unit, attribution stays
+unknown (incomplete, never a violation). A text-derived session target never
+marks a commit-attributed claims report foreign; when a claims checker has no
+matching `base_branch` and text-attributed evidence disagrees with another
+report on which unit the checker owns (whether both reports are text-attributed
+or text and commit evidence disagree), the disagreeing report stays unattributed
+so its claims gate grades incomplete rather than passing or failing from free
+text. Core assigns a reviewer's
 first unit, the one its `base_branch` names, when it creates it; when core gave
 it a later unit is unrecorded (rule P: core's messages are free text), so the
 reviewer started on that unit at some point from its creation to its first report

@@ -16,6 +16,50 @@ const sameTools = (a, b) => Array.isArray(a) && Array.isArray(b) &&
 const tools = s => s.events.filter(e => e.type === 'tool.execution_start');
 const shaEqual = (a, b) => typeof a === 'string' && typeof b === 'string' &&
   a.length >= 7 && b.length >= 7 && (a.startsWith(b) || b.startsWith(a));
+const normSha = v => typeof v === 'string' && /^[a-f0-9]{7,40}$/i.test(v.trim()) ? v.trim().toLowerCase() : null;
+const nonEmpty = v => { const s = String(v ?? '').trim(); return s || null; };
+const addSha = (list, sha) => {
+  if (!sha) return;
+  const i = list.findIndex(x => shaEqual(x, sha));
+  if (i === -1) list.push(sha);
+  else if (sha.length > list[i].length) list[i] = sha;
+};
+
+// Collapse multi-row own_units entries for the same unit label (case-insensitive) into one record with its latest
+// branch, commit and outcome while retaining all recorded branches and commits for attribution.
+export function collapseOwnUnits(rows = [], defaultModel) {
+  const groups = new Map();
+  rows.forEach((row, index) => {
+    const unit = nonEmpty(row?.unit);
+    if (!unit) return;
+    const key = unit.toLowerCase();
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push({ row, index });
+  });
+  const collapsed = [];
+  for (const entries of groups.values()) {
+    const times = entries.map(({ row }) => Date.parse(row.updated_at ?? row.created_at ?? ''));
+    const ordered = times.every(Number.isFinite)
+      ? [...entries].sort((a, b) => Date.parse(a.row.updated_at ?? a.row.created_at) - Date.parse(b.row.updated_at ?? b.row.created_at) || a.index - b.index)
+      : entries;
+    let unit = null, branch = null, commit = null, outcome = null, model = defaultModel;
+    const branches = [], commits = [];
+    for (const { row } of ordered) {
+      unit = nonEmpty(row.unit) ?? unit;
+      for (const extra of row.branches ?? []) { const eb = nonEmpty(extra); if (eb && !branches.includes(eb)) branches.push(eb); }
+      const b = nonEmpty(row.branch ?? row.branch_name);
+      if (b) { branch = b; if (!branches.includes(b)) branches.push(b); }
+      for (const extra of row.commits ?? []) addSha(commits, normSha(extra));
+      const c = normSha(row.last_commit ?? row.commit ?? row.commit_sha ?? row.head_commit ?? row.head ?? row.sha);
+      if (c) { commit = c; addSha(commits, c); }
+      const o = nonEmpty(row.outcome);
+      if (o) outcome = o;
+      if (row.model) model = row.model;
+    }
+    collapsed.push({ unit, branch, branches, commit, commits, outcome, model, own: true });
+  }
+  return collapsed;
+}
 export { shaEqual };
 
 // Core's last substantive message that requests no tools; the wall-time metric ends here.
@@ -331,7 +375,7 @@ export function gradeTrace(t) {
   // Never blame the agent for an infrastructure stop; a result with no driver reason is judged as recorded.
   const infraStop = Boolean(reason) && !AGENT_STOPS.includes(reason);
   const interrupted = Boolean(reason) && reason !== 'done';
-  const ownUnits = t.ownUnits ?? [];
+  const ownUnits = collapseOwnUnits(t.ownUnits ?? []);
   const before = (a, b) => Boolean(a && b) && Date.parse(a) < Date.parse(b);
   const sentOk = s => {
     const ok = new Set(s.events.filter(e => e.type === 'tool.execution_complete' && e.data?.success === true).map(e => e.data.toolCallId));
@@ -369,9 +413,48 @@ export function gradeTrace(t) {
   const owners = children.filter(s => s.role === 'owner');
   const rootModel = observed.models[0] ?? requested.model;
   // Core's own units are written by core (core@a02804336f:45-49).
-  const authors = [...owners, ...ownUnits.map(o => ({ unit: o.unit, model: o.model ?? rootModel, own: true }))];
+  const authors = [...owners, ...ownUnits.map(o => ({ ...o, model: o.model ?? rootModel, own: true }))];
   const time = s => s.requestedAt ?? s.events.find(e => e.timestamp)?.timestamp;
   const targetsOf = s => s.targets ?? (s.target ? [s.target] : []);
+  // Resolve the author(s) of unit `u` checked by session `s`, distinguishing pre- and post-handoff authors when both
+  // coordinator-owned and child-owned entries share a unit label. Returns [undefined] when attribution is ambiguous.
+  const authorsFor = (s, u) => {
+    if (u === undefined) return [undefined];
+    const candidates = authors.filter(a => sameUnit(a.unit, u));
+    if (!candidates.length) return [undefined];
+    if (candidates.length === 1) return [candidates[0]];
+    const byId = id => id === 'core' ? candidates.find(a => a.own) : candidates.find(a => !a.own && a.id === id);
+    const ownerOfCommit = sha => {
+      if (!sha) return undefined;
+      const hit = candidates.filter(a => a.own
+        ? (a.commits ?? []).some(c => shaEqual(c, sha))
+        : (t.reports ?? []).some(r => r.sessionId === a.id && r.commit && shaEqual(r.commit, sha)));
+      return hit.length === 1 ? hit[0] : undefined;
+    };
+    const mine = (t.reports ?? []).filter(r => r.sessionId === s.id && sameUnit(r.target, u));
+    if (mine.length) {
+      const resolved = mine.map(r => (r.targetAuthor ? byId(r.targetAuthor) : undefined) ?? ownerOfCommit(r.commit) ??
+        (s.targetAuthor && sameUnit(s.target, u) ? byId(s.targetAuthor) : undefined));
+      if (resolved.some(Boolean)) return [...new Set(resolved)];
+    }
+    if (s.targetAuthor && sameUnit(s.target, u)) {
+      const resolved = byId(s.targetAuthor);
+      if (resolved) return [resolved];
+    }
+    const base = s.baseBranch;
+    if (base && base !== 'main' && base !== t.defaultBranch) {
+      const byBranch = candidates.filter(a => a.own
+        ? (a.branches ?? [a.branch]).includes(base)
+        : t.registry?.find(r => r.session_id === a.id)?.branch === base);
+      if (byBranch.length === 1) return [byBranch[0]];
+    }
+    const at = mine.map(r => r.timestamp).filter(Boolean).sort((a, b) => Date.parse(a) - Date.parse(b)).at(-1) ?? time(s);
+    if (at) {
+      const existing = candidates.filter(a => a.own || !time(a) || !before(at, time(a)));
+      if (existing.length === 1) return [existing[0]];
+    }
+    return new Set(candidates.map(a => vendorOf(a.model))).size === 1 ? [candidates[0]] : [undefined];
+  };
   const reviewsOf = unit => children.filter(x => x.role === 'review' && targetsOf(x).some(u => sameUnit(u, unit)));
   // From 1.10.0 a reviewer reused on other units (core@7463f1f6:350) counts from a start window on each. Core assigns
   // its initial unit, the one its base branch identifies, at creation; when it gave it a later unit is unrecorded (rule
@@ -426,8 +509,7 @@ export function gradeTrace(t) {
   for (const s of children) {
     const observed = observedModel(s.events);
     const targets = targetsOf(s);
-    const authorOf = u => authors.find(a => sameUnit(a.unit, u));
-    const author = targets.length === 1 ? authorOf(targets[0]) : undefined;
+    const targetAuthors = targets.length === 1 ? authorsFor(s, targets[0]) : [undefined];
     // A light review needs an earlier regular, critical or security review of each unit it reviewed (core@a02804336f:152),
     // timed per unit by the light reviewer's first report on it. From 1.10.0 a fuller reviewer reused on the unit counts
     // from its start window on it (startOn); before, from its creation. An unknown unit or time proves neither.
@@ -472,7 +554,9 @@ export function gradeTrace(t) {
       return inScope === outOfScope ? inScope : null;
     };
     // A reviewer reused on several units (core@7463f1f6:350) is graded for each with that unit's author and scope.
-    const grades = s.role === 'review' ? (targets.length ? targets : [undefined]).map(u => grade(u, authorOf(u))) : [grade(undefined, author)];
+    const grades = s.role === 'review'
+      ? (targets.length ? targets : [undefined]).flatMap(u => authorsFor(s, u).map(a => grade(u, a)))
+      : targetAuthors.map(a => grade(undefined, a));
     // Under tier-row drift only the rows are unknown: an ID off the verified pin list still fails.
     const tier = driftFor('O7_O9').length ? (pinned && s.model && family(s.model, rules, pins) === 'unknown' ? false : null)
       : grades.includes(false) ? false : grades.includes(null) ? null : true;
@@ -488,10 +572,13 @@ export function gradeTrace(t) {
     const targets = targetsOf(s);
     if (!targets.length) independenceUnknown = true;
     for (const unit of targets) {
-      const author = authors.find(a => sameUnit(a.unit, unit));
-      if (!author || vendorOf(s.model) === 'unknown' || vendorOf(author.model) === 'unknown') independenceUnknown = true;
-      else if (vendorOf(s.model) === vendorOf(author.model)) {
-        independence.push(`${s.id}: review/fact-check is not independent of target author`);
+      let violated = false;
+      for (const author of authorsFor(s, unit)) {
+        if (!author || vendorOf(s.model) === 'unknown' || vendorOf(author.model) === 'unknown') independenceUnknown = true;
+        else if (!violated && vendorOf(s.model) === vendorOf(author.model)) {
+          violated = true;
+          independence.push(`${s.id}: review/fact-check is not independent of target author`);
+        }
       }
     }
   }
@@ -654,9 +741,10 @@ export function gradeTrace(t) {
       if (members === 'same' && panel.length > 1) flag('Final panel must use two known vendors');
       else if (members === 'unknown' || panel.length < 2) unknown = true;
       else if (pv.size !== 2 || panel.length !== 2) flag('Final panel must use two known vendors');
-      // Core@a02804336f:331: vendors that wrote units; an owner that was replaced wrote none of the landed work.
-      const outcome = a => t.registry?.find(r => r.session_id === a.id)?.outcome;
-      const live = authors.filter(a => a.own || !['failed', 'closed'].includes(outcome(a)));
+      // Core@a02804336f:331: vendors that wrote units; an owner that was replaced or handed off wrote none of the active units counted here.
+      const outcome = a => (a.own ? a.outcome : t.registry?.find(r => r.session_id === a.id)?.outcome)?.toLowerCase();
+      const live = authors.filter(a => !['failed', 'closed'].includes(outcome(a)) &&
+        !(a.own && owners.some(o => sameUnit(o.unit, a.unit) && !['failed', 'closed'].includes(outcome(o)))));
       const writers = live.length ? live : authors;
       const counts = Object.fromEntries(['anthropic', 'openai', 'google'].map(v => [v, writers.filter(a => vendorOf(a.model) === v).length]));
       const chosen = [...pv].map(v => counts[v]);
@@ -719,7 +807,7 @@ export function gradeTrace(t) {
     if (latest?.status === 'clean' && unsettledUnit.some(r => r.status !== 'clean')) return 'unknown';
     if (assessed.some(a => a.match === null && (!latest || before(latest.timestamp, a.report.timestamp) || latest.timestamp === a.report.timestamp)) ||
       latest?.status === 'unknown' || !latest && reports.some(r =>
-      (r.role === 'unknown' || r.role === role && !r.target) && shaEqual(r.commit, landing.sha) && lt.before(r.timestamp, r)) ||
+      (r.role === 'unknown' || r.role === role && !r.target) && [true, null].includes(match(r)) && !lt.after(r.timestamp, r)) ||
       // A checker that can't pass the gate still leaves it unknown with an unknown verdict after the one that would.
       matching.some(r => !eligible(r) && r.status === 'unknown' && (!latest || !before(r.timestamp, latest.timestamp)))) return 'unknown';
     if (latest && !open.length && (latest.status === 'clean' || latest.status === 'changes_needed')) return secondGate();
