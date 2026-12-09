@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createFakeEngine } from '../engine/fake-engine.mjs';
 import { createHub } from '../server/hub.mjs';
+import { keepingAlive } from './helpers/keep-alive.mjs';
 import { exampleSnapshot } from './helpers/ui.mjs';
 
 /** A fake page request and response. block(fn) decides which writes the socket takes; drain() empties it. */
@@ -342,7 +343,7 @@ test('the last finished refresh, and when the wait for the next one began, outli
   }
 });
 
-test('a read waiting on an engine that is replaced is answered by the new engine; one waiting when the hub closes fails as retriable', { timeout: 5000 }, async () => {
+test('a read waiting on an engine that is replaced is answered by the new engine; one waiting when the hub closes fails as retriable', { timeout: 5000 }, keepingAlive(async () => {
   const first = controlledEngine('A', { lastRefreshAt: 1111 }, { getRunSummary: () => new Promise(() => {}) });
   const second = controlledEngine('B', {}, { getRunSummary: async id => ({ id, from: 'B' }) });
   const engines = [first, second];
@@ -366,7 +367,7 @@ test('a read waiting on an engine that is replaced is answered by the new engine
   } finally {
     hub.close();
   }
-});
+}));
 
 test('a read keeps the engine while it runs: the engine is dropped as idle, and retired, only once the read ends', async () => {
   let finishRead;
@@ -388,7 +389,7 @@ test('a read keeps the engine while it runs: the engine is dropped as idle, and 
   }
 });
 
-test('a read leaves nothing behind once it ends, while one still running when its engine is replaced runs again on the new one', { timeout: 5000 }, async () => {
+test('a read leaves nothing behind once it ends, while one still running when its engine is replaced runs again on the new one', { timeout: 5000 }, keepingAlive(async () => {
   const first = controlledEngine('A', {}, {
     getRunSummary: id => (id === 'bad' ? Promise.reject(new Error('unreadable')) : new Promise(() => {})),
   });
@@ -414,4 +415,4 @@ test('a read leaves nothing behind once it ends, while one still running when it
   } finally {
     hub.close();
   }
-});
+}));
