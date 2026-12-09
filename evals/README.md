@@ -842,25 +842,43 @@ one only at the regular levels is incomplete.
 
 Notes. Core's notes about a commit are the successful root `sql` INSERT, UPDATE
 or REPLACE statements of `child_notes` or `own_units` (after any comments or a
-`WITH` clause) with a value naming the landed commit or the head core
-authorized, in any column. Only that such a note exists counts, never what it
-says. The `sql` tool records only a row count for a write, so a note that takes
-a value from stored data (a FROM in what it inserts, or in an UPDATE's SET
-clause) names a commit only when a later read shows that commit in a column the
-note wrote, in the rows it wrote. The read selects bare columns or `*` from that
-table alone. Its `column = value` key must pick exactly the rows the note
-changed: the UPDATE's own key, or values the INSERT wrote as they are, with as
-many rows as the note changed. Nothing that could change the table may run
-between the two, and neither call may overlap another `sql` call. An append
-(`col = col || …`) counts only past the value a read of that one row showed just
-before it. The grader reads only complete printed rows; a value that holds a pipe
-or a line break leaves the output unread. A note that takes stored values names
-no other commit when such reads show every column it wrote. Otherwise it may name
-any commit, so where it could decide a re-check, a finding or the panel's make-up,
-the check is incomplete. The same holds for a write to a notes table in another
-schema. A write that changed no rows, and a statement of a batch at or after the
-one that failed, counts for nothing. The grader recognises `child_notes` and
-`own_units` in any quoting, unqualified or in the `main` schema.
+`WITH` clause) that name the landed commit or the head core authorized. Only
+that such a note exists counts, never what it says. A note that takes no value
+from stored data names a commit when one of its string values does, wherever
+that string is, in a condition too; in a failed call it never counts. A note
+that takes a value from stored data (a FROM in what it inserts, or in an
+UPDATE's SET clause) gets no credit for its string values, and the `sql` tool
+records only a row count for it. It names a commit only when a later read shows
+that commit in a column the note wrote, in the rows it wrote, and all of these
+hold:
+- The note is a plain UPDATE, or a plain INSERT with a column list, that names
+  no column twice: no REPLACE, OR clause, upsert or RETURNING.
+- The read is `SELECT *` or a list of bare column names from that table alone,
+  with no aliases, operators or value words such as `current_timestamp`, and
+  its printed headings are the columns it names. It is filtered only by
+  `column = value` terms joined by AND, and perhaps ordered.
+- The read's key picks exactly the rows the note changed: the UPDATE's own key,
+  or values the INSERT wrote as they are. It prints as many rows as the note's
+  printed count.
+- Each is the only statement of its call, neither call overlaps another `sql`
+  call, and nothing that could change the table runs between them.
+- An append (`col = col || …`) counts only past the value that such a read of
+  that one row showed just before it.
+- No `sql` call in the trial names, outside string values, a temporary or
+  attached schema, a trigger, a view, a rollback or savepoint, or a foreign key
+  (`TEMP`, `TEMPORARY`, `ATTACH`, `TRIGGER`, `VIEW`, `ROLLBACK`, `SAVEPOINT`,
+  `REFERENCES`, `FOREIGN` or `foreign_keys`, quoted or not).
+
+The grader reads only complete printed rows; a value that holds a pipe or a line
+break leaves the output unread. A note that takes stored values names no other
+commit when such reads show every column it wrote. Otherwise, or when its call
+failed and may have run it, it may name any commit, so where it could decide a
+re-check, a finding or the panel's make-up, the check is incomplete. A write to
+a table the grader can't place (another schema, or a name in single quotes,
+which SQLite also accepts) counts the same way when it takes stored values or
+names the commit in a string. A write that printed a count of 0 rows counts for
+nothing. The grader recognises `child_notes` and `own_units` bare or in double
+quotes, backticks or brackets, unqualified or in the `main` schema.
 
 Roles and per-unit policy come from the normal `child_notes.kind` (any case) and
 one-line reason, never merged status, title guessing, custom kickoff fields or
@@ -945,7 +963,7 @@ are not graded.
 Known limits, by design:
 - A checker can report clean without having tested main, and a reviewer or claims checker can report a follow-up clean without inspecting it; the grade trusts delivered verdicts.
 - Rule P: any note naming the commit counts as core's decision, even a status update or one that says a re-check is still needed; the grader trusts core's recorded judgement and can't verify it.
-- A note's string values count wherever they are in the statement, even in a condition; only a note that takes stored values must show its commit in the rows it wrote.
+- A note that takes no stored values counts with the commit in any string value, even one in a condition.
 - From plugin 1.5.2, a reused claims checker is found by the commits its reports name: core asking the same checker to refresh its claims on the same commit, before the landing, looks like a repeated report and still counts.
 - Two judges' objections are incomplete even when they were the same finding and core answered it.
 - P8 checks that the porcelain call ran and exited 0, not what it printed or that the report quotes it.

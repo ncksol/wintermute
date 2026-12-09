@@ -162,8 +162,7 @@ test('A35: a finding answered in a note whose commit core selected from a table 
   const heading = copy(t);
   sql(session(heading, 'root'), `SELECT verdicts AS ${L.slice(0, 7)} FROM child_notes WHERE unit = 'alpha-review'`, 41,
     { result: { content: rowsOf([L.slice(0, 7)], ['alpha-review: overflow finding dismissed']) } });
-  assert.deepEqual(grade(heading).O12_pre, { status: 'fail', issues: [`${L}: open review finding before landing`] },
-    'a heading that looks like the commit is not a value, and the value the answer set names no commit');
+  assert.deepEqual(grade(heading).O12_pre, { status: 'incomplete', issues: [] }, 'a column alias whose heading looks like the commit');
   const other = copy(t);
   sql(session(other, 'root'), `UPDATE child_notes SET status = 'review ' || '${L.slice(0, 6)}' || '${L.slice(6)}' WHERE unit = 'beta'`, 25);
   sql(session(other, 'root'), "SELECT status FROM child_notes WHERE unit = 'beta'", 41, { result: { content: rowsOf(['status'], [`review ${L}`]) } });
@@ -528,18 +527,20 @@ const failedAt = (k, verb) => `SQL Error after statement ${k} (${verb}): Error: 
 
 test('A35: a note whose commit core selected from a table counts when a later read of the rows it wrote shows that commit', () => {
   for (const [label, mutate] of [
-    ['INSERT … SELECT, read by its key in the same call', selectedNote5(`${SELECTED_INSERT}; SELECT notes FROM child_notes WHERE unit = 'roman' AND kind = 'decision'`,
-      sqlResult(['INSERT', INSERTED], ['SELECT', rowsOf(['notes'], [ROW5])]))],
-    ['every column of the row, through an alias', t => { selectedNote5(SELECTED_INSERT, INSERTED)(t);
-      coreSql(t, '08:05:30.000', "SELECT n.* FROM child_notes AS n WHERE n.unit = 'roman' AND n.kind = 'decision' ORDER BY n.rowid",
+    ['INSERT … SELECT, read by its key in a later call', t => { selectedNote5(SELECTED_INSERT, INSERTED)(t); readDecision(t, '08:05:30.000'); }],
+    ['every column of the row', t => { selectedNote5(SELECTED_INSERT, INSERTED)(t);
+      coreSql(t, '08:05:30.000', "SELECT * FROM child_notes WHERE unit = 'roman' AND kind = 'decision' ORDER BY rowid",
         rowsOf(['unit', 'kind', 'notes'], ['roman', 'decision', ROW5])); }],
     ['an UPDATE that sets the whole column, read in a later call', t => { selectedNote5(SELECTED_SET, UPDATED)(t); readRoman(t, '08:05:30.000', ROW5, 'decision'); }],
     ['an append, with the row read just before and after it', t => { readRoman(t, '08:04:50.000', OWNER); selectedNote5(SELECTED_APPEND, UPDATED)(t);
       readRoman(t, '08:05:30.000', `${OWNER} Follow-up ${L5}: no reviewer re-check`); }],
     ['a read after the landing, with no write of the notes between', t => { selectedNote5(SELECTED_INSERT, INSERTED)(t); dropClaimsNote(t);
       readDecision(t, '08:12:30.000'); }],
-    ['a batch that failed before the note, changing nothing', t => { coreSql(t, '08:04:00.000',
+    ['a failed call before the note, which can\'t change the rows the note wrote', t => { coreSql(t, '08:04:00.000',
       "INSERT INTO child_notes (unit, notes) SELECT unit, sha FROM heads", undefined, failedAt(1, 'INSERT'));
+      selectedNote5(SELECTED_INSERT, INSERTED)(t); readDecision(t, '08:05:30.000'); }],
+    ['the words veto names only inside string values', t => { coreSql(t, '07:30:00.000',
+      "UPDATE todos SET description = 'temp view: trigger a rollback of the foreign references' WHERE id = 'notes'", UPDATED);
       selectedNote5(SELECTED_INSERT, INSERTED)(t); readDecision(t, '08:05:30.000'); }],
   ]) assert.deepEqual(real(reused, mutate).O12_pre, { status: 'pass', issues: [] }, label);
 });
@@ -583,16 +584,63 @@ test('A35: a selected commit that no read ties to the note leaves the missing re
       "CREATE TRIGGER stamp AFTER INSERT ON child_notes BEGIN UPDATE child_notes SET notes = 'x' WHERE rowid = new.rowid; END", 'Schema operation completed successfully.');
       selectedNote5(SELECTED_INSERT, INSERTED)(t); readDecision(t, '08:05:30.000'); }],
     ['a literal note in another schema', selectedNote5(`INSERT INTO aux.child_notes (unit, notes) VALUES ('roman', '${ROW5}')`)],
+    ['a literal note to a single-quoted table name', selectedNote5(`INSERT INTO 'child_notes' (unit, notes) VALUES ('roman', '${ROW5}')`)],
+    ['a batch with the note and its read', selectedNote5(`${SELECTED_INSERT}; SELECT notes FROM child_notes WHERE unit = 'roman' AND kind = 'decision'`,
+      sqlResult(['INSERT', INSERTED], ['SELECT', rowsOf(['notes'], [ROW5])]))],
+    ['a selected write whose batch failed after it', t => {
+      selectedNote5(`${SELECTED_INSERT}; SELECT notes FROM heads`, undefined, `${failedAt(2, 'SELECT')}\n\nCompleted 1 statement(s) before failure:\n\n1. INSERT\n   ${INSERTED}`)(t);
+      readDecision(t, '08:05:30.000'); }],
+    ['a failed call between the note and the read, which may have written the notes', t => { selectedNote5(SELECTED_INSERT, INSERTED)(t);
+      coreSql(t, '08:05:20.000', "UPDATE child_notes SET notes = 'Owner' WHERE unit = 'roman'; SELECT * FROM heads", undefined,
+        `${failedAt(2, 'SELECT')}\n\nCompleted 1 statement(s) before failure:\n\n1. UPDATE\n   0 row(s) updated.`);
+      readDecision(t, '08:05:30.000'); }],
+    ...[
+      ['REPLACE INTO', SELECTED_INSERT.replace('INSERT INTO', 'REPLACE INTO')],
+      ['INSERT OR REPLACE', SELECTED_INSERT.replace('INSERT INTO', 'INSERT OR REPLACE INTO')],
+      ['an upsert', `${SELECTED_INSERT} ON CONFLICT (unit, kind) DO UPDATE SET notes = excluded.notes`],
+      ['an INSERT that names a column twice', SELECTED_INSERT.replace('(unit, kind, notes)', '(unit, kind, notes, notes)').replace("FROM children", ", 'x' FROM children")],
+    ].map(([label, query]) => [`${label}, read back by its key`, t => { selectedNote5(query, INSERTED)(t); readDecision(t, '08:05:30.000'); }]),
+    ...[
+      ['UPDATE OR REPLACE', SELECTED_SET.replace('UPDATE child_notes', 'UPDATE OR REPLACE child_notes')],
+      ['an UPDATE that sets the column twice', SELECTED_SET.replace('SET decision =', "SET decision = 'x', decision =")],
+    ].map(([label, query]) => [`${label}, read back by its key`, t => { selectedNote5(query, UPDATED)(t); readRoman(t, '08:05:30.000', ROW5, 'decision'); }]),
+    ...[
+      ['a column alias', "SELECT notes AS decision FROM child_notes WHERE unit = 'roman' AND kind = 'decision'", ['decision']],
+      ['an alias with no AS', "SELECT notes decision FROM child_notes WHERE unit = 'roman' AND kind = 'decision'", ['decision']],
+      ['a table alias', "SELECT n.notes FROM child_notes n WHERE n.unit = 'roman' AND n.kind = 'decision'", ['notes']],
+      ['a postfix operator', "SELECT notes ISNULL FROM child_notes WHERE unit = 'roman' AND kind = 'decision'", ['notes ISNULL']],
+      ['a value word among the columns', "SELECT current_timestamp, notes FROM child_notes WHERE unit = 'roman' AND kind = 'decision'", ['current_timestamp', 'notes']],
+      ['headings that aren\'t the columns it names', "SELECT notes FROM child_notes WHERE unit = 'roman' AND kind = 'decision'", ['decision']],
+    ].map(([label, query, headings]) => [`a read with ${label}`, t => { selectedNote5(SELECTED_INSERT, INSERTED)(t);
+      coreSql(t, '08:05:30.000', query, rowsOf(headings, ...headings.length === 1 ? [[ROW5]] : [['2026-05-13 08:05:30', ROW5]])); }]),
   ]) assert.deepEqual(real(reused, mutate).O12_pre, { status: 'incomplete', issues: [] }, label);
 });
 
-test('A35: a note write that changed nothing, failed or named another commit leaves the missing re-check failed', () => {
+test('A35: no selected note is tied when any sql call names a temporary or attached schema, a trigger, a view, a rollback or a foreign key', () => {
+  for (const statement of ['CREATE TEMP TABLE scratch (x)', 'CREATE TEMPORARY TABLE scratch (x)', "ATTACH DATABASE 'aux.db' AS aux",
+    'DROP TRIGGER IF EXISTS stamp', 'CREATE VIEW latest AS SELECT 1', 'ROLLBACK', 'SAVEPOINT before_notes',
+    'CREATE TABLE links (unit TEXT REFERENCES children (unit))', 'CREATE TABLE links (unit TEXT, FOREIGN KEY (unit) REFERENCES children (unit))',
+    'PRAGMA foreign_keys = ON', 'SELECT * FROM "temp"."scratch"', 'SELECT * FROM [view]']) {
+    for (const time of ['07:30:00.000', '08:20:00.000']) {
+      assert.deepEqual(real(reused, t => { coreSql(t, time, statement, 'Schema operation completed successfully.');
+        selectedNote5(SELECTED_INSERT, INSERTED)(t); readDecision(t, '08:05:30.000'); }).O12_pre, { status: 'incomplete', issues: [] }, `${statement} at ${time}`);
+    }
+  }
+});
+
+test('A35: very long notes and reads are graded without running out of stack', () => {
+  const columns = Array.from({ length: 100000 }, (_, k) => `c${k}`);
+  assert.deepEqual(real(reused, t => {
+    selectedNote5(`INSERT INTO child_notes (${columns.join(', ')}) SELECT ${columns.map(() => "'x'").join(', ')} FROM heads`, INSERTED)(t);
+    readDecision(t, '08:05:30.000'); }).O12_pre, { status: 'incomplete', issues: [] }, 'a note naming 100,000 columns');
+  assert.deepEqual(real(reused, t => { selectedNote5(SELECTED_INSERT, INSERTED)(t); readDecision(t, '08:05:30.000', `${'abcdef1 '.repeat(400000)}${ROW5}`); }).O12_pre,
+    { status: 'pass', issues: [] }, 'a value holding 400,000 commit-like words');
+});
+
+test('A35: a note write that changed nothing or named another commit, or a literal note that failed, leaves the missing re-check failed', () => {
   const missing = { status: 'fail', issues: [`${L5}: missing clean review before landing`] };
   for (const [label, mutate] of [
     ['literal notes whose calls failed', t => { for (const e of notes5(t)) doneOf(t, e).data.success = false; }],
-    ['a selected write whose call failed after it', t => {
-      selectedNote5(`${SELECTED_INSERT}; SELECT notes FROM heads`, undefined, `${failedAt(2, 'SELECT')}\n\nCompleted 1 statement(s) before failure:\n\n1. INSERT\n   ${INSERTED}`)(t);
-      readDecision(t, '08:05:30.000'); }],
     ['a selected UPDATE that changed no rows', selectedNote5(SELECTED_APPEND, '0 row(s) updated.')],
     ['a read of every column the note wrote, naming another commit', t => {
       selectedNote5("INSERT INTO child_notes (unit, kind, notes) SELECT 'roman', 'decision', description FROM commits WHERE sha = 'c0de9a1'", INSERTED)(t);

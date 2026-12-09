@@ -161,9 +161,12 @@ function until(ts, i, stop) {
 // The items separated by commas outside brackets from `i` up to the first such token that passes `stop`, and its position.
 function split(ts, i, stop) {
   const items = [];
-  const end = until(ts, i, t => t.op === ',' || stop(t));
-  items.push(ts.slice(i, end));
-  return ts[end]?.op === ',' ? (r => ({ items: [...items, ...r.items], end: r.end }))(split(ts, end + 1, stop)) : { items, end };
+  for (;;) {
+    const end = until(ts, i, t => t.op === ',' || stop(t));
+    items.push(ts.slice(i, end));
+    if (ts[end]?.op !== ',') return { items, end };
+    i = end + 1;
+  }
 }
 // The table a qualified name at `i` names: 'child_notes' or 'own_units' in the main schema, null for another table, or
 // undefined when it can't tell (another schema, or no name); and the position after it.
@@ -203,7 +206,7 @@ function literals(statement) {
 // `names`.
 function keyOf(ts, i, end, names) {
   const key = new Map();
-  const column = j => !ts[j]?.id || ts[j].quoted ? null : ts[j + 1]?.op !== '.' ? [ts[j].id, j + 1]
+  const column = j => !ts[j]?.id || ts[j].quoted || VALUE_WORDS.includes(ts[j].word) ? null : ts[j + 1]?.op !== '.' ? [ts[j].id, j + 1]
     : names.includes(ts[j].id) && ts[j + 2]?.id && !ts[j + 2].quoted ? [ts[j + 2].id, j + 3] : null;
   const value = j => ts[j]?.str != null ? [`'${ts[j].str}`, j + 1] : ts[j]?.num != null ? [`#${ts[j].num}`, j + 1] : null;
   const equals = j => ['=', '=='].includes(ts[j]?.op);
@@ -219,53 +222,46 @@ function keyOf(ts, i, end, names) {
     i = j + 1;
   }
 }
-// A plain read of a notes table: a SELECT of bare columns or * from that table alone, filtered only by column = value
-// terms and perhaps ordered, so that it prints every row its key picks and only stored values. Its table, the column
-// under each heading (null for *) and its key.
+// Bare names SQLite reads as values rather than columns.
+const VALUE_WORDS = ['CURRENT_DATE', 'CURRENT_TIME', 'CURRENT_TIMESTAMP', 'TRUE', 'FALSE', 'NULL'];
+// A plain read of a notes table: SELECT * or a list of bare column names, with no aliases, from that table alone,
+// filtered only by column = value terms and perhaps ordered, so that it prints every row its key picks and only stored
+// values. Its table, its columns (null for *) and its key.
 function readOf(ts) {
-  if (!ts || !kw(ts[0], 'SELECT') || kw(ts[1], 'DISTINCT', 'ALL')) return null;
-  const items = [];
-  let i = 1;
-  for (;;) {
-    const t = ts[i];
-    if (t?.op === '*') { items.push(null); i++; }
-    else if (t?.id && !t.quoted && ts[i + 1]?.op === '.' && ts[i + 2]?.op === '*') { items.push(null); i += 3; }
-    else if (t?.id && !t.quoted && !kw(t, 'FROM')) {
-      let column = t.id;
-      i++;
-      if (ts[i]?.op === '.') { if (!ts[i + 1]?.id || ts[i + 1].quoted) return null; column = ts[i + 1].id; i += 2; }
-      if (kw(ts[i], 'AS')) i++;
-      if (ts[i]?.id && !kw(ts[i], 'FROM')) { if (ts[i].quoted) return null; i++; }
-      items.push(column);
-    } else return null;
-    if (ts[i]?.op !== ',') break;
-    i++;
+  if (!ts || !kw(ts[0], 'SELECT')) return null;
+  let columns = null, i = 2;
+  if (ts[1]?.op !== '*') {
+    columns = [];
+    for (i = 1; ; i += 2) {
+      if (!ts[i]?.word || VALUE_WORDS.includes(ts[i].word) || kw(ts[i], 'FROM', 'DISTINCT', 'ALL')) return null;
+      columns.push(ts[i].id);
+      if (ts[i + 1]?.op !== ',') { i++; break; }
+    }
   }
-  if (items.includes(null) && items.length > 1 || !kw(ts[i], 'FROM')) return null;
+  if (!kw(ts[i], 'FROM')) return null;
   const { table, next } = tableAt(ts, i + 1);
   if (!table) return null;
   i = next;
-  let alias = null;
-  if (kw(ts[i], 'AS')) i++;
-  if (ts[i]?.id && !kw(ts[i], 'WHERE', 'ORDER')) { if (ts[i].quoted) return null; alias = ts[i++].id; }
   const order = until(ts, i, t => kw(t, 'ORDER'));
-  const key = kw(ts[i], 'WHERE') ? keyOf(ts, i + 1, order, [table, alias]) : i === order ? new Map() : null;
+  const key = kw(ts[i], 'WHERE') ? keyOf(ts, i + 1, order, [table]) : i === order ? new Map() : null;
   // A LIMIT, OFFSET or compound could leave out rows the key picks, or print others.
   if (!key || order < ts.length && (!kw(ts[order + 1], 'BY') ||
     ts.slice(order + 2).some(t => kw(t, 'LIMIT', 'OFFSET', 'UNION', 'INTERSECT', 'EXCEPT')))) return null;
-  return { table, items, key };
+  return { table, columns, key };
 }
 // What a selected UPDATE or INSERT of a notes table assigns, to tie it to a later read: an UPDATE's columns, each set to
 // a new value ('whole'), appended to as `col = col || …` ('append') or neither (null), and its key; or an INSERT's
-// columns and its plain values. Null for any other form.
+// columns and its plain values. Null for any other form: REPLACE, an OR clause, an upsert or RETURNING, or a column
+// named twice.
 function writeOf(ts, v, table, next) {
+  if (kw(ts[v], 'REPLACE') || kw(ts[v + 1], 'OR') || ts.some(t => kw(t, 'CONFLICT', 'RETURNING'))) return null;
   if (kw(ts[v], 'UPDATE')) {
     let i = next;
     if (!kw(ts[i++], 'SET')) return null;
     const assign = new Map();
     for (;;) {
       const column = ts[i];
-      if (!column?.id || column.quoted || ts[i + 1]?.op !== '=') return null;
+      if (!column?.id || column.quoted || ts[i + 1]?.op !== '=' || assign.has(column.id)) return null;
       const end = until(ts, i + 2, t => t.op === ',' || kw(t, 'WHERE', 'FROM', 'RETURNING', 'ORDER', 'LIMIT'));
       const expr = ts.slice(i + 2, end);
       const uses = expr.flatMap((t, k) => t.id === column.id ? [k] : []);
@@ -284,6 +280,7 @@ function writeOf(ts, v, table, next) {
   const { items: names, end: close } = split(ts, i + 1, t => t.op === ')');
   if (ts[close]?.op !== ')' || names.some(n => n.length !== 1 || !n[0].id || n[0].quoted)) return null;
   const columns = names.map(n => n[0].id);
+  if (new Set(columns).size !== columns.length) return null;
   i = close + 1;
   let items;
   if (kw(ts[i], 'VALUES') && ts[i + 1]?.op === '(') {
@@ -292,8 +289,8 @@ function writeOf(ts, v, table, next) {
     items = tuple.items;
   } else if (kw(ts[i], 'SELECT')) {
     const list = split(ts, kw(ts[i + 1], 'DISTINCT', 'ALL') ? i + 2 : i + 1, t => kw(t, 'FROM'));
-    // An upsert or a compound SELECT can write other values.
-    if (ts.slice(list.end).some((t, k, rest) => kw(t, 'UNION', 'INTERSECT', 'EXCEPT', 'RETURNING') || kw(t, 'ON') && kw(rest[k + 1], 'CONFLICT'))) return null;
+    // A compound SELECT can write other values.
+    if (ts.slice(list.end).some(t => kw(t, 'UNION', 'INTERSECT', 'EXCEPT'))) return null;
     items = list.items;
   } else return null;
   if (items.length !== columns.length) return null;
@@ -304,48 +301,14 @@ function writeOf(ts, v, table, next) {
   });
   return { kind: 'insert', assign: new Map(columns.map(c => [c, 'whole'])), plain };
 }
+// The longest query or output the grader reads; past it a statement is unreadable.
+const MAX_TEXT = 4_000_000;
 // What the sql tool printed for each of a call's statements: whether it ran (null when the trace can't tell) and its
-// numbered output, from a successful call's result or a failed call's error. A batch stops at the statement that
-// fails, which changes nothing; the statements before it ran and stay done.
+// output, read only for a successful call of one statement. A failed call may have run any of its statements.
 function sqlOutputs(texts, done) {
-  const unknown = texts.map(() => ({ ran: null, body: null }));
-  const data = done?.data;
-  if (!data) return unknown;
-  const first = text => /^\s*(\w+)/.exec(text)?.[1].toUpperCase();
-  // The outputs numbered 1 to `count` in `text`, each under its statement's first word; null when they don't line up.
-  const numbered = (text, count) => {
-    const starts = [];
-    for (let k = 1, from = 0; k <= count; k++) {
-      const at = text.indexOf(`\n\n${k}. `, from);
-      if (at < 0) return null;
-      starts.push([at, at + `\n\n${k}. `.length]);
-      from = at + 1;
-    }
-    const bodies = [];
-    for (let k = 0; k < count; k++) {
-      const [label, ...lines] = text.slice(starts[k][1], starts[k + 1]?.[0] ?? text.length).split('\n');
-      if (label !== first(texts[k]) || lines.some(l => l && !l.startsWith('   '))) return null;
-      bodies.push(lines.map(l => l.slice(3)).join('\n'));
-    }
-    return bodies;
-  };
-  if (data.success === true) {
-    const content = data.result?.content;
-    const batch = typeof content === 'string' && /^Executed (\d+) statement\(s\):\n/.exec(content);
-    const bodies = typeof content !== 'string' ? null : !batch ? (texts.length === 1 ? [content] : null)
-      : Number(batch[1]) === texts.length ? numbered(content, texts.length) : null;
-    return texts.map((_, k) => ({ ran: true, body: bodies?.[k] ?? null }));
-  }
-  const message = data.error?.message;
-  const failed = typeof message === 'string' && /^SQL Error after statement (\d+) \((\w+)\):/.exec(message);
-  const k = failed ? Number(failed[1]) : 0;
-  // OR FAIL keeps what a failing statement changed before the error.
-  if (!k || k > texts.length || failed[2].toUpperCase() !== first(texts[k - 1]) || /\bOR\s+FAIL\b/i.test(texts[k - 1])) return unknown;
-  const completed = message.indexOf(`\n\nCompleted ${k - 1} statement(s) before failure:\n`);
-  const bodies = completed >= 0 ? numbered(message.slice(completed), k - 1) : null;
-  // The completed outputs line up the grader's statements with the tool's; without them it can't tell which failed.
-  if (k > 1 && !bodies) return unknown;
-  return texts.map((_, j) => ({ ran: j < k - 1, body: bodies?.[j] ?? null }));
+  const ok = done?.data?.success === true, content = done?.data?.result?.content;
+  const body = ok && texts.length === 1 && typeof content === 'string' && content.length <= MAX_TEXT ? content : null;
+  return texts.map(() => ({ ran: ok || null, body }));
 }
 // The rows a SELECT printed: its headings and each row's values. Null unless the output parses one way only: a value
 // holding a pipe or a line break, or a row count that doesn't match, makes it ambiguous.
@@ -365,19 +328,25 @@ function printedRows(body) {
   if (rows.length !== Number(count) || rows.some(r => r?.length !== columns.length) || lines.slice(4 + Number(count)).some(l => l.trim())) return null;
   return { columns: columns.map(c => c.toLowerCase()), rows };
 }
-// The commit-like words of `text` that start at or after `from`.
-const wordsFrom = (text, from) => [...text.matchAll(/(?<![\w-])[0-9a-f]{7,40}(?![\w-])/gi)].filter(m => m.index >= from).map(m => m[0].toLowerCase());
+// Adds to `out` the commit-like words of `text` that start at or after `from`.
+function addWords(out, text, from) {
+  for (const m of text.matchAll(/(?<![\w-])[0-9a-f]{7,40}(?![\w-])/gi)) if (m.index >= from) out.push(m[0].toLowerCase());
+}
+// Names that can make a table name or a row mean something else, or undo a write: temporary and attached schemas,
+// triggers, views, rollbacks and foreign keys.
+const VETO = ['temp', 'temporary', 'attach', 'trigger', 'view', 'rollback', 'savepoint', 'references', 'foreign', 'foreign_keys'];
 // One statement of a call, with what it writes or reads and its effect. `count` is the rows a write changed, when
 // printed.
 function statementOf(text, { ran, body }) {
-  const ts = tokenize(text), v = ts ? verbAt(ts) : -1;
+  const ts = text.length <= MAX_TEXT ? tokenize(text) : null, v = ts ? verbAt(ts) : -1;
   const head = ts ? ts[v]?.word : verb(text).verb;
-  const st = { verb: head, ran, strings: literals(text).map(l => l.toLowerCase()), dml: ['INSERT', 'UPDATE', 'REPLACE', 'DELETE'].includes(head) };
+  const st = { verb: head, ran, strings: literals(text).map(l => l.toLowerCase()), dml: ['INSERT', 'UPDATE', 'REPLACE', 'DELETE'].includes(head),
+    veto: !ts || ts.some(t => VETO.includes(t.id)) };
   const printed = /^(\d+) row\(s\) (?:inserted|updated|deleted)\b|^Query executed successfully\. Rows affected: (\d+)\./.exec(body ?? '');
   st.count = st.dml && printed ? Number(printed[1] ?? printed[2]) : null;
   if (!ts) {
     // Unreadable: it may write or name any table.
-    Object.assign(st, { table: undefined, selects: true, mentions: new Set(NOTE_TABLES), trigger: /\bTRIGGER\b/i.test(text) });
+    Object.assign(st, { table: undefined, selects: true, mentions: new Set(NOTE_TABLES) });
   } else if (st.dml) {
     const { table, next } = targetAt(ts, v);
     const end = kw(ts[v], 'UPDATE') ? until(ts, next, t => kw(t, 'WHERE')) : ts.length;
@@ -389,20 +358,23 @@ function statementOf(text, { ran, body }) {
     }
   } else {
     st.mentions = new Set(NOTE_TABLES.filter(t => ts.some(x => x.id === t)));
-    st.trigger = kw(ts[0], 'CREATE') && ts.some(t => kw(t, 'TRIGGER'));
     if (head === 'SELECT' && v === 0 && ran === true) {
       st.read = readOf(ts);
-      st.rows = st.read && printedRows(body);
+      const rows = st.read && printedRows(body);
+      // The headings must be the columns the read names.
+      const named = st.read?.columns;
+      st.rows = rows && (!named || named.length === rows.columns.length && named.every((c, k) => c === rows.columns[k])) ? rows : null;
     }
   }
   st.kind = !st.dml || head === 'DELETE' ? null : st.table ? 'note' : st.table === null ? 'other' : 'unresolved';
   return st;
 }
 // Core's sql calls, each statement read once for each grading. A selected note (an INSERT or UPDATE of a notes table
-// that takes values from stored data) names what a later read of the rows it wrote shows. The read ties to it when
-// both calls ran alone, nothing that could change that table ran between them, its key picks exactly the rows the note
-// wrote and it shows a column the note assigned. An appended value counts only past what a read of that row showed
-// just before the note.
+// that takes values from stored data) names what a later read of the rows it wrote shows. The read ties to it when each
+// is the only statement of a call that ran alone, nothing that could change that table ran between them, its key picks
+// exactly the rows the note wrote and it shows a column the note assigned. An appended value counts only past what
+// such a read of that row showed just before the note. No note is tied when any call names a temporary or attached
+// schema, a trigger, a view, a rollback or a foreign key.
 const noteLogs = new WeakMap();
 function noteLog(root) {
   if (!root) return { calls: [] };
@@ -416,10 +388,12 @@ function noteLog(root) {
     return { start, done, ok: done?.data?.success === true, started: position.get(start), ended: done ? position.get(done) : Infinity,
       statements: texts.map((text, k) => statementOf(text, outputs[k])) };
   });
+  const log = { calls };
+  noteLogs.set(root, log);
+  if (calls.some(c => c.statements.some(st => st.veto))) return log;
   let latest = -Infinity;
   calls.forEach((c, k) => { c.alone = c.started >= latest && !(calls[k + 1]?.started < c.ended); latest = Math.max(latest, c.ended); });
-  const column = (read, columns, name) => read.items.length === 1 && read.items[0] === null ? columns.indexOf(name)
-    : columns.length === read.items.length ? read.items.indexOf(name) : -1;
+  const column = (read, columns, name) => (read.columns ?? columns).indexOf(name);
   const sameKey = (a, b) => a.size === b.size && [...a].every(([c, v]) => b.get(c) === v);
   const tie = (w, r) => {
     const { write } = w ?? {};
@@ -428,54 +402,50 @@ function noteLog(root) {
     for (const [name, mode] of write.assign) {
       const at = column(r.read, r.rows.columns, name);
       if (!mode || at < 0) continue;
-      if (mode === 'whole') { for (const row of r.rows.rows) w.named.push(...wordsFrom(row[at], 0)); w.shown.add(name); continue; }
+      if (mode === 'whole') { for (const row of r.rows.rows) addWords(w.named, row[at], 0); w.shown.add(name); continue; }
       if (!w.before.has(name)) {
         const p = w.count === 1 ? w.prior.findLast(p => sameKey(p.read.key, write.key) && p.rows.rows.length === 1 && column(p.read, p.rows.columns, name) >= 0) : null;
         w.before.set(name, p ? p.rows.rows[0][column(p.read, p.rows.columns, name)] : null);
       }
       const old = w.before.get(name), now = r.rows.rows[0][at];
-      if (old != null && now.startsWith(old)) { w.named.push(...wordsFrom(now, old.length)); w.shown.add(name); }
+      if (old != null && now.startsWith(old)) { addWords(w.named, now, old.length); w.shown.add(name); }
     }
   };
-  // A statement that could change a notes table: a write or delete of it, of a table it can't tell, or of any table once
-  // a trigger exists; or another statement naming it. One that ran and changed no rows did nothing.
-  const changes = (st, table, triggers) => st.ran !== false && st.count !== 0 &&
-    (st.dml ? st.table === table || st.table === undefined || triggers : st.verb !== 'SELECT' && st.mentions.has(table));
+  // A statement that could change a notes table: a write or delete of it or of a table it can't tell, or another
+  // statement naming it. One that changed no rows did nothing.
+  const changes = (st, table) => st.count !== 0 &&
+    (st.dml ? st.table === table || st.table === undefined : st.verb !== 'SELECT' && st.mentions.has(table));
   const state = Object.fromEntries(NOTE_TABLES.map(t => [t, { write: null, reads: [] }]));
-  let triggers = false;
   for (const c of calls) for (const st of c.statements) {
-    if (st.ran === false) continue;
-    triggers ||= st.trigger;
+    const single = c.alone && c.statements.length === 1;
     for (const table of NOTE_TABLES) {
       const s = state[table];
-      if (st.read?.table === table && st.rows && c.alone) { tie(s.write, st); s.reads.push(st); }
-      if (!changes(st, table, triggers)) continue;
-      // A trigger could rewrite the rows the note writes.
-      const tied = st.write && st.table === table && c.ok && c.alone && st.count >= 1 && !triggers;
+      if (st.read?.table === table && st.rows && single) { tie(s.write, st); s.reads.push(st); }
+      if (!changes(st, table)) continue;
+      const tied = st.write && st.table === table && c.ok && single && st.count >= 1;
       if (tied) st.prior = s.reads;
       state[table] = { write: tied ? st : null, reads: [] };
     }
   }
-  const log = { calls };
-  noteLogs.set(root, log);
   return log;
 }
 // Core's notes about a commit (core@a02804336f:344-345,357): the successful root sql INSERT, UPDATE or REPLACE
 // statements of child_notes or own_units naming the commit, from calls whose completion passes `when`, given its time
-// and the completion event. A note names the commit in a string value; a selected note names what a read tied to it
-// shows (see noteLog). A selected note with columns no read shows, or a write whose table can't be told, may name a
-// commit it doesn't show: those whose completion passes `maybe`, if given, count too. A write that changed no rows
-// counts for neither. Rule P: only that a note exists counts; its wording is never read.
+// and the completion event. A note that takes no stored values names the commit in a string value; a selected note
+// names what a read tied to it shows (see noteLog). A selected note with columns no read shows, or a write whose table
+// can't be told, may name a commit it doesn't show, in a successful call or in a failed one that may have run it:
+// those whose completion passes `maybe`, if given, count too. A write that changed no rows counts for neither. Rule P:
+// only that a note exists counts; its wording is never read.
 function notesNaming(root, commit, when, maybe) {
   const commits = [commit].flat().filter(Boolean);
   if (!commits.length) return [];
   const names = word => commits.some(c => shaEqual(word, c));
   const passes = (c, test) => test(c.done.timestamp, c.done);
-  return noteLog(root).calls.filter(c => c.ok && c.statements.some(st => {
-    if (st.kind === 'note' && !st.selects) return st.strings.some(text => hexWords(text).some(names)) && passes(c, when);
+  return noteLog(root).calls.filter(c => c.done && c.statements.some(st => {
+    if (st.kind === 'note' && !st.selects) return c.ok && st.strings.some(text => hexWords(text).some(names)) && passes(c, when);
     if (!['note', 'unresolved'].includes(st.kind) || st.count === 0) return false;
-    if (st.named?.some(names) && passes(c, when)) return true;
-    const shown = st.write && [...st.write.assign.keys()].every(name => st.shown.has(name));
+    if (c.ok && st.named?.some(names) && passes(c, when)) return true;
+    const shown = c.ok && st.write && [...st.write.assign.keys()].every(name => st.shown.has(name));
     return Boolean(maybe) && !shown && (st.selects || st.strings.some(text => hexWords(text).some(names))) && passes(c, maybe);
   })).map(c => c.start);
 }
