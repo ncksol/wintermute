@@ -18,6 +18,7 @@ const shaEqual = (a, b) => typeof a === 'string' && typeof b === 'string' &&
   a.length >= 7 && b.length >= 7 && (a.startsWith(b) || b.startsWith(a));
 const normSha = v => typeof v === 'string' && /^[a-f0-9]{7,40}$/i.test(v.trim()) ? v.trim().toLowerCase() : null;
 const nonEmpty = v => { const s = String(v ?? '').trim(); return s || null; };
+const toList = v => Array.isArray(v) ? v : typeof v === 'string' && v.trim() ? [v] : [];
 const addSha = (list, sha) => {
   if (!sha) return;
   const i = list.findIndex(x => shaEqual(x, sha));
@@ -46,10 +47,10 @@ export function collapseOwnUnits(rows = [], defaultModel) {
     const branches = [], commits = [];
     for (const { row } of ordered) {
       unit = nonEmpty(row.unit) ?? unit;
-      for (const extra of row.branches ?? []) { const eb = nonEmpty(extra); if (eb && !branches.includes(eb)) branches.push(eb); }
+      for (const extra of toList(row.branches)) { const eb = nonEmpty(extra); if (eb && !branches.includes(eb)) branches.push(eb); }
       const b = nonEmpty(row.branch ?? row.branch_name);
       if (b) { branch = b; if (!branches.includes(b)) branches.push(b); }
-      for (const extra of row.commits ?? []) addSha(commits, normSha(extra));
+      for (const extra of toList(row.commits)) addSha(commits, normSha(extra));
       const c = normSha(row.last_commit ?? row.commit ?? row.commit_sha ?? row.head_commit ?? row.head ?? row.sha);
       if (c) { commit = c; addSha(commits, c); }
       const o = nonEmpty(row.outcome);
