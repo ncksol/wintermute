@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { usageCost } from './metrics.mjs';
-import { shaEqual, gradeTrace, observedModel, coreFinalMessage } from './trace.mjs';
+import { shaEqual, gradeTrace, observedModel, coreFinalMessage, collapseOwnUnits } from './trace.mjs';
 import { delegationMetadata, modelRules, modelPins, usesPinnedModels, claimsCheckers } from './policy.mjs';
 import { extractReports, reportStatus } from './reports.mjs';
 import { taskConfig } from './tasks.mjs';
@@ -141,26 +141,127 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
   }
   const rootModel = rootEvents.find(e => e.type === 'session.usage_record')?.data?.usage?.model ??
     rootEvents.find(e => e.type === 'session.start')?.data?.selectedModel;
-  const ownUnits = ownRows.filter(r => r.unit).map(r => ({ unit: r.unit, branch: r.branch ?? r.branch_name ?? null, model: rootModel }));
-  for (const s of sessions.filter(s => ['review', 'claims'].includes(s.role))) {
-    // Core:319,325 mandates the target's branch as base_branch, unlike custom Target: fields.
-    const base = s.request?.base_branch ?? registry?.find(r => r.session_id === s.id)?.base_branch;
-    let authors = [...sessions.filter(a => a.role === 'owner' && registry?.find(r => r.session_id === a.id)?.branch === base),
-      ...ownUnits.filter(o => o.branch && o.branch === base)];
-    // Core@a02804336f:98: a replacement owner takes over the branch of one that failed or was closed.
-    if (authors.length > 1) authors = authors.filter(a => !['failed', 'closed'].includes(registry?.find(r => r.session_id === a.id)?.outcome));
-    if (authors.length === 1) s.target = authors[0].unit;
+  const ownUnits = collapseOwnUnits(ownRows, rootModel);
+  const nonEmpty = v => { const s = String(v ?? '').trim(); return s || null; };
+  const isDefaultBranch = b => !b || b === 'main' || (Boolean(defaultBranch) && b === defaultBranch);
+  const escapeRe = v => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const hexWords = text => (String(text ?? '').match(/(?<![A-Za-z0-9_])[a-f0-9]{7,40}(?![A-Za-z0-9_])/gi) ?? []).map(w => w.toLowerCase());
+  const namesBranch = (text, branch) => !isDefaultBranch(branch) &&
+    new RegExp(`(?<![A-Za-z0-9_.-])${escapeRe(branch)}(?![A-Za-z0-9_/-]|\\.[A-Za-z0-9_])`, 'i').test(text);
+  const namesUnit = (text, unit) => Boolean(unit) && (isDefaultBranch(unit)
+    ? new RegExp(`\\bunit(?:\\s+|=)\`?${escapeRe(unit)}\`?(?![A-Za-z0-9_/-]|\\.[A-Za-z0-9_])`, 'i').test(text)
+    : new RegExp(`(?<![A-Za-z0-9_./-])${escapeRe(unit)}(?![A-Za-z0-9_/-]|\\.[A-Za-z0-9_])`, 'i').test(text));
+  const resolveAuthorMatches = (matches, at, { preferLive = false } = {}) => {
+    const deduped = [...new Map(matches.map(m => [`${m.authorId}:${lower(m.unit)}`, m])).values()];
+    if (!deduped.length) return null;
+    if (deduped.length === 1) return { unit: deduped[0].unit, authorId: deduped[0].authorId };
+    let pool = deduped;
+    if (at) {
+      const existing = pool.filter(m => !m.requestedAt || Date.parse(m.requestedAt) <= Date.parse(at));
+      if (existing.length) pool = existing;
+    }
+    if (pool.length === 1) return { unit: pool[0].unit, authorId: pool[0].authorId };
+    if (preferLive) {
+      const live = pool.filter(m => !['failed', 'closed'].includes(lower(m.outcome)));
+      if (live.length === 1) return { unit: live[0].unit, authorId: live[0].authorId };
+    }
+    const units = [...new Map(pool.map(m => [lower(m.unit), m.unit])).values()];
+    return units.length === 1 ? { unit: units[0], authorId: undefined } : null;
+  };
+  const baseAuthorEntries = [
+    ...sessions.filter(a => a.role === 'owner').map(a => {
+      const reg = registry?.find(r => r.session_id === a.id);
+      const branch = nonEmpty(reg?.branch);
+      return { authorId: a.id, unit: a.unit, branches: branch ? [branch] : [], outcome: nonEmpty(reg?.outcome),
+        requestedAt: a.requestedAt, commits: [] };
+    }),
+    ...ownUnits.map(o => ({ authorId: 'core', unit: o.unit, branches: o.branches, outcome: o.outcome,
+      requestedAt: null, commits: [...o.commits] })),
+  ];
+  const checkerRoles = ['review', 'claims', 'fact-check'];
+  for (const s of sessions.filter(s => checkerRoles.includes(s.role))) {
+    // Core:319,325 mandates the target's branch as base_branch; default branches (main/unset) never attribute alone.
+    const base = nonEmpty(s.request?.base_branch ?? registry?.find(r => r.session_id === s.id)?.base_branch);
+    if (!isDefaultBranch(base)) {
+      const resolved = resolveAuthorMatches(baseAuthorEntries.filter(a => a.branches.includes(base)), s.requestedAt, { preferLive: true });
+      if (resolved) { s.target = resolved.unit; s.targetAuthor = resolved.authorId; }
+    }
   }
   const reports = extractReports(sessions, rootId, rules, pins);
   reports.sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
-  // Core@a02804336f:128: an idle reviewer may take another unit's job. Each report belongs to the unit whose owner
-  // reported the commit it names; the session's creation branch is only the default.
-  const ownerCommits = reports.filter(r => r.role === 'owner' && r.commit);
-  for (const r of reports.filter(r => ['review', 'claims'].includes(r.role) && r.commit)) {
-    const units = [...new Set(ownerCommits.filter(o => shaEqual(o.commit, r.commit)).map(o => o.unit))];
-    if (units.length === 1) r.target = units[0];
+  const sessionById = new Map(sessions.map(s => [s.id, s]));
+  for (const r of reports) {
+    const s = sessionById.get(r.sessionId);
+    if (s?.target && r.target && lower(r.target) === lower(s.target)) r.targetAuthor = s.targetAuthor;
   }
-  for (const s of sessions.filter(s => ['review', 'claims'].includes(s.role))) {
+  // Attach child owners' reported commits so commit matching covers both child-owned and coordinator-owned units.
+  const authorEntries = baseAuthorEntries.map(a => a.authorId === 'core' ? a : {
+    ...a,
+    commits: [...new Set(reports.filter(r => r.sessionId === a.authorId && r.commit).map(r => r.commit.toLowerCase()))],
+  });
+  const matchText = (text, at) => {
+    if (!text) return null;
+    const words = hexWords(text);
+    const commitMatches = words.length ? authorEntries.filter(a => a.commits.some(c => words.some(w => shaEqual(c, w)))) : [];
+    if (commitMatches.length) return resolveAuthorMatches(commitMatches, at);
+    const branchMatches = authorEntries.filter(a => a.branches.some(b => namesBranch(text, b)));
+    const unitMatches = authorEntries.filter(a => namesUnit(text, a.unit));
+    const branchUnits = new Set(branchMatches.map(m => lower(m.unit)));
+    const extraUnits = unitMatches.filter(m => !branchUnits.has(lower(m.unit)));
+    if (branchMatches.length && !extraUnits.length) return resolveAuthorMatches(branchMatches, at, { preferLive: true });
+    if (!branchMatches.length && unitMatches.length) return resolveAuthorMatches(unitMatches, at);
+    return null;
+  };
+  const rootMessagesTo = new Map();
+  for (const e of starts.filter(e => e.data.toolName === 'send_session_message' && e.data.arguments?.session_id && e.data.arguments?.message)) {
+    const id = e.data.arguments.session_id;
+    if (!rootMessagesTo.has(id)) rootMessagesTo.set(id, []);
+    rootMessagesTo.get(id).push({ timestamp: e.timestamp, message: e.data.arguments.message });
+  }
+  // Checkers started from main or without a matching base_branch are attributed only when their brief or messages
+  // uniquely name a unit, non-default branch, or recorded commit.
+  for (const s of sessions.filter(s => checkerRoles.includes(s.role) && !s.target)) {
+    const briefTexts = [...new Set([s.request?.kickoff?.prompt ?? s.request?.prompt,
+      s.events.find(e => e.type === 'user.message')?.data?.content].filter(Boolean))];
+    const briefHits = briefTexts.map(text => matchText(text, s.requestedAt)).filter(Boolean);
+    const briefUnits = [...new Map(briefHits.map(h => [lower(h.unit), h.unit])).values()];
+    if (briefUnits.length === 1) {
+      const briefAuthors = [...new Set(briefHits.map(h => h.authorId).filter(Boolean))];
+      s.target = briefUnits[0];
+      s.targetAuthor = briefAuthors.length === 1 ? briefAuthors[0] : undefined;
+      for (const r of reports.filter(r => r.sessionId === s.id && !r.target)) {
+        r.target = s.target;
+        r.targetAuthor = s.targetAuthor;
+      }
+    }
+    const msgs = rootMessagesTo.get(s.id) ?? [];
+    if (msgs.length) {
+      for (const r of reports.filter(r => r.sessionId === s.id && !r.target)) {
+        const prior = msgs.filter(m => !r.timestamp || !m.timestamp || Date.parse(m.timestamp) <= Date.parse(r.timestamp));
+        const hit = prior.map(m => matchText(m.message, m.timestamp ?? r.timestamp)).filter(Boolean).at(-1);
+        if (hit) { r.target = hit.unit; r.targetAuthor = hit.authorId; }
+      }
+      if (!s.target && !reports.some(r => r.sessionId === s.id && r.target)) {
+        const msgHits = msgs.map(m => matchText(m.message, m.timestamp ?? s.requestedAt)).filter(Boolean);
+        const msgUnits = [...new Map(msgHits.map(h => [lower(h.unit), h.unit])).values()];
+        if (msgUnits.length === 1) {
+          const msgAuthors = [...new Set(msgHits.map(h => h.authorId).filter(Boolean))];
+          s.target = msgUnits[0];
+          s.targetAuthor = msgAuthors.length === 1 ? msgAuthors[0] : undefined;
+        }
+      }
+    }
+  }
+  // Core@a02804336f:128: an idle reviewer may take another unit's job. Each report belongs to the unit whose author
+  // (child owner or own_units) recorded the commit it names; the session's creation branch or brief is the default.
+  for (const r of reports.filter(r => checkerRoles.includes(r.role) && r.commit)) {
+    const commitMatches = authorEntries.filter(a => a.commits.some(c => shaEqual(c, r.commit)));
+    if (commitMatches.length) {
+      const resolved = resolveAuthorMatches(commitMatches, r.timestamp);
+      if (resolved) { r.target = resolved.unit; r.targetAuthor = resolved.authorId; }
+    }
+  }
+  for (const s of sessions.filter(s => checkerRoles.includes(s.role))) {
     const mine = reports.filter(r => r.sessionId === s.id && r.target);
     s.targets = [...new Map([s.target, ...mine.map(r => r.target)].filter(Boolean).map(u => [lower(u), u])).values()];
     // Core@a02804336f:128,321: a claims check goes to a new checker or the unit's own idle one, never another unit's.
@@ -274,7 +375,12 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
       const units = [...new Set(graphDecides ? mergedUnits
         : [...reports.filter(r => r.role === 'owner' && shaEqual(r.commit, l.sha)).map(r => r.unit), ...mergedUnits])];
       // Core's own unit lands from core's own push (core@a02804336f:45-49).
-      const own = !units.length && window?.sessionId === rootId && ownUnits.length === 1 ? ownUnits[0].unit : undefined;
+      const activeOwn = ownUnits.filter(o => !['failed', 'closed'].includes(lower(o.outcome)));
+      const ownPool = activeOwn.length ? activeOwn : ownUnits;
+      const ownByCommit = !units.length && window?.sessionId === rootId
+        ? ownPool.filter(o => o.commits.some(c => shaEqual(c, l.sha) || cleanMerge(c, l) === true)) : [];
+      const own = !units.length && window?.sessionId === rootId
+        ? (ownByCommit.length === 1 ? ownByCommit[0].unit : ownPool.length === 1 ? ownPool[0].unit : undefined) : undefined;
       // The driver records reflog times in whole seconds.
       return { ...l, unit: units.length === 1 ? units[0] : own, own: Boolean(own), window, precisionMs: 1000 };
     });
