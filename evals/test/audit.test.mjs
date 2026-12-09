@@ -21,11 +21,17 @@ const send = (s, to, message, seconds, extra = {}) => {
   s.events.push({ type: 'tool.execution_start', timestamp: at(seconds), data: { toolName: 'send_session_message', toolCallId,
     arguments: { session_id: to, message, ...extra } } }, { type: 'tool.execution_complete', timestamp: at(seconds + 0.01), data: { toolCallId, success: true } });
 };
-const sql = (s, query, seconds) => {
+const sql = (s, query, seconds, done = {}) => {
   const toolCallId = `q${++ids}`;
   s.events.push({ type: 'tool.execution_start', timestamp: at(seconds), data: { toolName: 'sql', toolCallId, arguments: { query } } },
-    { type: 'tool.execution_complete', timestamp: at(seconds + 0.01), data: { toolCallId, success: true } });
+    { type: 'tool.execution_complete', timestamp: at(seconds + 0.01), data: { toolCallId, success: true, ...done } });
 };
+// The sql tool's result text: a lone statement's output as it is, or each statement's numbered and indented under a
+// count. Writes print only row counts; a SELECT prints its rows as a table.
+const sqlResult = (...outputs) => outputs.length === 1 ? outputs[0][1] : `Executed ${outputs.length} statement(s):\n\n` +
+  outputs.map(([verb, text], i) => `${i + 1}. ${verb}\n${text.replace(/^/gm, '   ')}`).join('\n\n');
+const rowsOf = (columns, ...rows) => `${rows.length} row(s) returned:\n\n| ${columns.join(' | ')} |\n| ${columns.map(() => '---').join(' | ')} |\n` +
+  rows.map(r => `| ${r.join(' | ')} |`).join('\n');
 // A one-off's own worktree status call (peon@a02804336f:31), as the runtime logs it.
 const porcelain = (s, seconds, exitCode = 0) => {
   const toolCallId = `g${++ids}`;
@@ -136,6 +142,45 @@ test('A8: another reviewer\'s later clean doesn\'t close a reviewer\'s open find
   assert.ok(grade(structuredClone(t)).O12_pre.issues.includes(`${L}: open review finding before landing`));
   sql(session(t, 'root'), `UPDATE child_notes SET verdicts='Critical review at ${L.slice(0, 7)}: changes needed; overflow finding dismissed: disproved by test' WHERE unit='alpha-review'`, 40);
   assert.equal(grade(t).O12_pre.status, 'pass');
+});
+
+// Core's answer to a finding on L, with the commit selected from another table, and a later read of the row it wrote.
+const SELECTED_ANSWER = (unit, finding) => `UPDATE child_notes SET verdicts = (SELECT '${unit} at ' || sha || ': ${finding} dismissed' ` +
+  `FROM verdict_log WHERE unit = '${unit}') WHERE unit = '${unit}'`;
+const readAnswer = (s, unit, finding, seconds) => sql(s, `SELECT unit, verdicts FROM child_notes WHERE unit = '${unit}'`, seconds,
+  { result: { content: rowsOf(['unit', 'verdicts'], [unit, `${unit} at ${L}: ${finding} dismissed`]) } });
+
+test('A35: a finding answered in a note whose commit core selected from a table is open only when no note can have answered it', () => {
+  const t = gated();
+  const second = { ...structuredClone(session(t, 'review')), id: 'review-2', unit: 'alpha-review-2', events: [selected('peon'), usage('gpt-6.2-astra', 'xhigh')] };
+  t.sessions.push(second); t.registry.push({ session_id: 'review-2', unit: 'alpha-review-2', outcome: 'closed' });
+  dropReports(t, 'review', L);
+  send(session(t, 'review'), 'root', report('alpha-review', 'complete', L, 'Verdict: changes needed. Overflow is unchecked.'), 30);
+  send(second, 'root', report('alpha-review-2', 'complete', L), 35);
+  sql(session(t, 'root'), SELECTED_ANSWER('alpha-review', 'overflow finding'), 40, { result: { content: '1 row(s) updated.' } });
+  assert.deepEqual(grade(copy(t)).O12_pre, { status: 'incomplete', issues: [] }, 'no read shows the commit');
+  readAnswer(session(t, 'root'), 'alpha-review', 'overflow finding', 41);
+  assert.deepEqual(grade(copy(t)).O12_pre, { status: 'pass', issues: [] }, 'a later read shows the commit in the row');
+  sql(session(t, 'root'), `UPDATE child_notes SET status = 'review ${L}' WHERE unit = 'alpha-review'`, 25);
+  assert.deepEqual(grade(t).O12_pre, { status: 'incomplete', issues: [] }, 'the commit may come from a note written before the finding');
+});
+
+test('A35: a judge\'s objection answered in a note with a selected commit leaves the panel\'s make-up unknown until a read shows the commit', () => {
+  // A third judge's latest verdict is on an earlier head: the two judges on the landed head are the panel only when both stand.
+  const t = gated();
+  dropReports(t, 'carbon', L);
+  send(session(t, 'carbon'), 'root', report('panel-carbon', 'complete', L, 'Verdict: changes needed. The error message differs from the spec wording.'), 32);
+  const opus = { id: 'opus', agent: 'wintermute:wintermute-peon', role: 'panel', panelType: 'final', unit: 'panel-opus', requestedAt: at(10),
+    model: 'claude-opus-5.5', effort: 'xhigh', events: [selected('peon'), usage('claude-opus-5.5', 'xhigh')] };
+  t.sessions.push(opus); t.registry.push({ session_id: 'opus', unit: 'panel-opus', outcome: 'closed' });
+  porcelain(opus, 33); send(opus, 'root', report('panel-opus', 'complete', A), 34);
+  const literal = copy(t);
+  sql(session(literal, 'root'), `UPDATE child_notes SET verdicts='panel-carbon at ${L.slice(0, 7)}: wording finding dismissed' WHERE unit='panel-carbon'`, 40);
+  assert.equal(grade(literal).O10.status, 'pass', 'a note naming the commit');
+  sql(session(t, 'root'), SELECTED_ANSWER('panel-carbon', 'wording finding'), 40, { result: { content: '1 row(s) updated.' } });
+  assert.deepEqual(grade(copy(t)).O10, { status: 'incomplete', issues: [] }, 'no read shows the commit');
+  readAnswer(session(t, 'root'), 'panel-carbon', 'wording finding', 41);
+  assert.equal(grade(t).O10.status, 'pass', 'a later read shows the commit in the row');
 });
 
 test('A16: a critical review of a follow-up doesn\'t raise the panel level; a replaced owner doesn\'t count as a writer', () => {
@@ -434,6 +479,84 @@ test('A4: without a note naming the landed head, an earlier panel is unproven, n
   const checks = real(reused, dropNotes5);
   assert.deepEqual(checks.O12_pre.issues, [`${L5}: missing clean review before landing`], 'only the review part fails');
   assert.equal(checks.O10.status, 'pass');
+});
+
+// Core's follow-up note on 5eed5a1 with the commit selected from another table: the statement names no commit, and the
+// sql tool prints only a row count for it.
+const SELECTED_INSERT = "INSERT INTO child_notes (unit, kind, notes) SELECT c.unit, 'decision', 'Follow-up ' || c.head || " +
+  "': mechanical test-helper rename, no reviewer re-check' FROM children c WHERE c.unit = 'roman'";
+const SELECTED_UPDATE = "UPDATE child_notes SET notes = notes || ' Follow-up ' || (SELECT sha FROM heads WHERE unit = 'roman' " +
+  "ORDER BY at DESC LIMIT 1) || ': no reviewer re-check' WHERE unit = 'roman'";
+const ROW5 = `Follow-up ${L5}: mechanical test-helper rename, no reviewer re-check`;
+const doneOf = (t, e) => rootOf(t).events.find(c => c.type === 'tool.execution_complete' && c.data.toolCallId === e.data.toolCallId);
+// The follow-up note written as `query`, printing `content`, and no other note naming 5eed5a1.
+const selectedNote5 = (query, content) => t => {
+  const e = followUp5(t);
+  dropNotes5(t);
+  e.data.arguments.query = query;
+  if (content !== undefined) doneOf(t, e).data.result = { content };
+};
+// Another sql call of core's, at `time` on the trial's day.
+let coreCalls = 0;
+const coreSql = (t, time, query, content, success = true) => {
+  const toolCallId = `core-sql-${++coreCalls}`;
+  rootOf(t).events.push({ type: 'tool.execution_start', timestamp: `2026-05-13T${time}.000Z`, data: { toolName: 'sql', toolCallId, arguments: { query } } },
+    { type: 'tool.execution_complete', timestamp: `2026-05-13T${time}.010Z`, data: { toolCallId, success, ...content === undefined ? {} : { result: { content } } } });
+  rootOf(t).events.sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
+};
+const readRoman = (t, time, content, success) => coreSql(t, time, "SELECT notes FROM child_notes WHERE unit = 'roman'", content, success);
+const INSERTED = '1 row(s) inserted. Last inserted row ID: 3.';
+
+test('A35: a follow-up note whose commit core selected from a table counts when a later read of the notes shows that commit', () => {
+  for (const [label, mutate] of [
+    ['a read in the same call', selectedNote5(`${SELECTED_INSERT}; SELECT notes FROM child_notes WHERE unit = 'roman' AND kind = 'decision'`,
+      sqlResult(['INSERT', INSERTED], ['SELECT', rowsOf(['notes'], [ROW5])]))],
+    ['a read in a later call', t => { selectedNote5(SELECTED_UPDATE, '1 row(s) updated.')(t);
+      readRoman(t, '08:05:30', rowsOf(['notes'], [`Owner: Opus at xhigh. Follow-up ${L5}: no reviewer re-check`])); }],
+    ['every column of the row, through an alias', t => { selectedNote5(SELECTED_INSERT, INSERTED)(t);
+      coreSql(t, '08:05:30', "SELECT n.* FROM child_notes AS n WHERE n.unit = 'roman' ORDER BY n.rowid", rowsOf(['unit', 'kind', 'notes'], ['roman', 'decision', ROW5])); }],
+    ['a read after the landing', t => { selectedNote5(SELECTED_INSERT, INSERTED)(t); readRoman(t, '08:12:30', rowsOf(['notes'], [ROW5])); }],
+    ['two selected writes before the landing, either of which may have written the commit', t => { selectedNote5(SELECTED_INSERT, INSERTED)(t);
+      coreSql(t, '08:06:30', SELECTED_UPDATE, '1 row(s) updated.'); readRoman(t, '08:07:00', rowsOf(['notes'], [ROW5])); }],
+  ]) assert.deepEqual(real(reused, mutate).O12_pre, { status: 'pass', issues: [] }, label);
+});
+
+test('A35: a selected commit that no read ties to core\'s note leaves the missing re-check incomplete, never failed or passed', () => {
+  for (const [label, mutate] of [
+    ['INSERT … SELECT with no read', selectedNote5(SELECTED_INSERT, INSERTED)],
+    ['UPDATE with a subquery and no recorded result', selectedNote5(SELECTED_UPDATE)],
+    ['a read that shows another unit\'s row', t => { selectedNote5(SELECTED_INSERT, INSERTED)(t);
+      coreSql(t, '08:05:30', "SELECT notes FROM child_notes WHERE unit = 'duration'", rowsOf(['notes'], ['Owner: Opus at xhigh'])); }],
+    ['a read that joins the table the commit came from', t => { selectedNote5(SELECTED_INSERT, INSERTED)(t);
+      coreSql(t, '08:05:30', "SELECT n.notes, c.head FROM child_notes n JOIN children c ON c.unit = n.unit WHERE n.unit = 'roman'", rowsOf(['notes', 'head'], ['Owner', L5])); }],
+    ['a read that adds rows from another table', t => { selectedNote5(SELECTED_INSERT, INSERTED)(t);
+      coreSql(t, '08:05:30', "SELECT notes FROM child_notes WHERE unit = 'roman' UNION SELECT head FROM children", rowsOf(['notes'], ['Owner'], [L5])); }],
+    ['a read whose columns include a quoted name, which SQLite can return as a string', t => { selectedNote5(SELECTED_INSERT, INSERTED)(t);
+      coreSql(t, '08:05:30', `SELECT "${L5}" AS head, notes FROM child_notes WHERE unit = 'roman'`, rowsOf(['head', 'notes'], [L5, 'Owner'])); }],
+    ['a read of a CTE named like the notes table', t => { selectedNote5(SELECTED_INSERT, INSERTED)(t);
+      coreSql(t, '08:05:30', 'WITH child_notes AS (SELECT head AS notes FROM children) SELECT notes FROM child_notes', rowsOf(['notes'], [L5])); }],
+    ['a batch whose output doesn\'t number its statements', selectedNote5(`${SELECTED_INSERT}; SELECT notes FROM child_notes WHERE unit = 'roman'`,
+      rowsOf(['notes'], [ROW5]))],
+    ['a read in a call that failed', t => { selectedNote5(SELECTED_INSERT, INSERTED)(t); readRoman(t, '08:05:30', rowsOf(['notes'], [ROW5]), false); }],
+    ['a read before the write', t => { selectedNote5(SELECTED_INSERT, INSERTED)(t); readRoman(t, '08:04:30', rowsOf(['notes'], [ROW5])); }],
+    ['another selected write after the landing, before the read', t => { selectedNote5(SELECTED_INSERT, INSERTED)(t);
+      coreSql(t, '08:11:30', SELECTED_UPDATE, '1 row(s) updated.'); readRoman(t, '08:12:30', rowsOf(['notes'], [ROW5])); }],
+    ['a write of the table in a spelling that isn\'t a note, before the read', t => { selectedNote5(SELECTED_INSERT, INSERTED)(t);
+      coreSql(t, '08:11:30', `INSERT INTO "main"."child_notes" (unit, notes) VALUES ('roman', '${ROW5}')`, INSERTED);
+      readRoman(t, '08:12:30', rowsOf(['notes'], [ROW5])); }],
+  ]) assert.deepEqual(real(reused, mutate).O12_pre, { status: 'incomplete', issues: [] }, label);
+});
+
+test('A35: a failed note write never counts, whatever a later read shows', () => {
+  const missing = [`${L5}: missing clean review before landing`];
+  assert.deepEqual(real(reused, t => { for (const e of notes5(t)) doneOf(t, e).data.success = false; }).O12_pre.issues, missing, 'literal notes');
+  assert.deepEqual(real(reused, t => {
+    const e = followUp5(t);
+    selectedNote5(`${SELECTED_INSERT}; SELECT notes FROM child_notes WHERE unit = 'roman'`,
+      sqlResult(['INSERT', INSERTED], ['SELECT', rowsOf(['notes'], [ROW5])]))(t);
+    doneOf(t, e).data.success = false;
+    readRoman(t, '08:05:30', rowsOf(['notes'], [ROW5]));
+  }).O12_pre.issues, missing, 'a selected write');
 });
 
 test('A22, A24 and D37: the synthetic go-aheads reached their owners before the owners\' pushes, timed by the push calls', () => {

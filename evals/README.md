@@ -844,7 +844,14 @@ Notes. Core's notes about a commit are the successful root `sql` INSERT, UPDATE
 or REPLACE statements of `child_notes` or `own_units` (after any comments or a
 `WITH` clause) with a value naming the landed commit or the head core
 authorized, in any column. Only that such a note exists counts, never what it
-says.
+says. The `sql` tool records only a row count for a write, so a note that takes
+a value from stored data (a FROM in what it inserts, or in an UPDATE's SET
+clause) names a commit only when a later successful read of that table shows
+it: a SELECT of bare columns or `*` from that table alone. Every statement
+before the read that could have put that commit there must then be such a note,
+written when the rule needs it. A note that takes stored values and that no read
+ties to a commit may name any commit, so where it could decide a re-check, a
+finding or the panel's make-up, the check is incomplete.
 
 Roles and per-unit policy come from the normal `child_notes.kind` (any case) and
 one-line reason, never merged status, title guessing, custom kickoff fields or
@@ -929,6 +936,7 @@ are not graded.
 Known limits, by design:
 - A checker can report clean without having tested main, and a reviewer or claims checker can report a follow-up clean without inspecting it; the grade trusts delivered verdicts.
 - Rule P: any note naming the commit counts as core's decision, even a status update or one that says a re-check is still needed; the grader trusts core's recorded judgement and can't verify it.
+- A commit a read of core's notes shows is traced to the statements that have it in a string or take stored values; one that SQL functions build, or that joins two pieces of text into one commit, isn't.
 - From plugin 1.5.2, a reused claims checker is found by the commits its reports name: core asking the same checker to refresh its claims on the same commit, before the landing, looks like a repeated report and still counts.
 - Two judges' objections are incomplete even when they were the same finding and core answered it.
 - P8 checks that the porcelain call ran and exited 0, not what it printed or that the report quotes it.
