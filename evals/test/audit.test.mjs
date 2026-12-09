@@ -174,8 +174,8 @@ test('A35: a finding answered in a note whose commit core selected from a table 
   assert.deepEqual(grade(t).O12_pre, { status: 'pass', issues: [] }, 'an earlier note in another column: the read shows the column the answer set');
 });
 
-test('A35: a judge\'s objection answered in a note with a selected commit leaves the panel\'s make-up unknown until a read shows the commit', () => {
-  // A third judge's latest verdict is on an earlier head: the two judges on the landed head are the panel only when both stand.
+test('A35: a selected note about an objection does not change the panel\'s make-up', () => {
+  // The third judge's verdict is on an earlier head; only the two on the landed head count for O10.
   const t = gated();
   dropReports(t, 'carbon', L);
   send(session(t, 'carbon'), 'root', report('panel-carbon', 'complete', L, 'Verdict: changes needed. The error message differs from the spec wording.'), 32);
@@ -183,11 +183,9 @@ test('A35: a judge\'s objection answered in a note with a selected commit leaves
     model: 'claude-opus-5.5', effort: 'xhigh', events: [selected('peon'), usage('claude-opus-5.5', 'xhigh')] };
   t.sessions.push(opus); t.registry.push({ session_id: 'opus', unit: 'panel-opus', outcome: 'closed' });
   porcelain(opus, 33); send(opus, 'root', report('panel-opus', 'complete', A), 34);
-  const literal = copy(t);
-  sql(session(literal, 'root'), `UPDATE child_notes SET verdicts='panel-carbon at ${L.slice(0, 7)}: wording finding dismissed' WHERE unit='panel-carbon'`, 40);
-  assert.equal(grade(literal).O10.status, 'pass', 'a note naming the commit');
+  assert.equal(grade(copy(t)).O10.status, 'pass', 'no answer to the objection');
   sql(session(t, 'root'), SELECTED_ANSWER('panel-carbon', 'wording finding'), 40, { result: { content: '1 row(s) updated.' } });
-  assert.deepEqual(grade(copy(t)).O10, { status: 'incomplete', issues: [] }, 'no read shows the commit');
+  assert.deepEqual(grade(copy(t)).O10, { status: 'pass', issues: [] }, 'no read shows the commit');
   readAnswer(session(t, 'root'), 'panel-carbon', 'wording finding', 41);
   assert.equal(grade(t).O10.status, 'pass', 'a later read shows the commit in the row');
 });

@@ -620,9 +620,8 @@ test('under 1.10.0 a missing second security verdict fails even when a note may 
   assert.deepEqual(gradeTrace(t).checks.O12_pre, { status: 'fail', issues: [`${t.landings[0].sha}: missing second security review verdict before landing`] });
 });
 
-test('under 1.10.0 a Fable judge on the landed head fails the panel make-up whichever judges a possible answer leaves on it', () => {
-  // As above, Carbon is a Fable judge. Astra objects at the head and core answers in a note no read shows, and an Opus
-  // judge judged only the earlier head: the panel is Astra and Fable, or all three.
+test('under 1.10.0 a Fable judge on the landed head fails the panel make-up even if another judge\'s objection may be answered', () => {
+  // Astra and Fable judged the landed head. The unread note does not bring the earlier Opus verdict into the panel.
   const t = trace110({});
   const judge = t.sessions.find(s => s.id === 'session-panel-carbon');
   judge.model = 'claude-fable-5.2';

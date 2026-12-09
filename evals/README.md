@@ -856,12 +856,10 @@ unknown vendors, are incomplete. When Git can't tell whether a landing put every
 target on main, the panel and the main check may not have been due, so their
 absence is incomplete, never a violation. O10 grades the panel's make-up whether
 or not it stood: the judges on the landed head when two or more are, otherwise
-every judge's latest verdict. If a note might answer an objection and change
-whether the on-head panel stands, O10 grades both sets of judges. A judge whose
-commit Git can't match with the landed tree may be on the head, and the make-up
-is incomplete when the possible memberships grade differently. The panel needs
-two judges from the two known vendors that
-wrote the fewest units, excluding failed, closed and replaced owners and
+every judge's latest verdict. A judge whose commit Git can't match with the
+landed tree may be on the head, and the make-up is incomplete when the possible
+memberships grade differently. The panel needs two judges from the two known
+vendors that wrote the fewest units, excluding failed, closed and replaced owners and
 `own_units` entries superseded by a live child owner of the same unit. Judges need
 the critical levels only when a unit's first review is a `Critical review:` row,
 core's own units included; otherwise the regular or critical levels pass. When
@@ -905,8 +903,8 @@ The grader reads only complete printed rows; a value that holds a pipe or a line
 break leaves the output unread. A note that takes stored values names no other
 commit when such reads show every column it wrote. Otherwise, or when its call
 failed and may have run it, it may name any commit, so where it could decide a
-re-check, a finding or the panel's make-up, the check is incomplete. A write to
-a table the grader can't place (another schema, or a name in single quotes,
+re-check or a finding, the check is incomplete. A write to a table the grader
+can't place (another schema, or a name in single quotes,
 which SQLite also accepts) counts the same way when it takes stored values or
 names the commit in a string, and so does any statement the grader can't read
 or that is over 4,000,000 characters long. A selected note that printed a count

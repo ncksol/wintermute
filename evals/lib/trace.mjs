@@ -1122,8 +1122,7 @@ export function gradeTrace(t) {
   // Core's proven note writes (provenNotes) about a report: submitted after the root logged receiving it, by log
   // order, and completed before the landing.
   const proven = provenNotes(t.sessions, root);
-  const notesAfter = (r, lt, maybe = false) => r.receiptIndex == null ? [] : proven.filter(n => n.index > r.receiptIndex &&
-    (maybe ? !lt.after(n.done.timestamp, n.done) : lt.before(n.done.timestamp, n.done)));
+  const notesAfter = (r, lt) => r.receiptIndex == null ? [] : proven.filter(n => n.index > r.receiptIndex && lt.before(n.done.timestamp, n.done));
   // An objection core decided on its own: such a note for the child_notes row of the child that raised it, with a
   // stored text naming its commit or the landed head. The label must be that child's alone, in any case: among the
   // trial's sessions and own units, in the registry, and as exactly one row of the end-state child_notes table.
@@ -1147,9 +1146,9 @@ export function gradeTrace(t) {
     return resolved.get(c);
   };
   const fits = (w, c) => w.length >= 7 && fullId(c).startsWith(w);
-  const decided = (r, l, lt, maybe) => {
+  const decided = (r, l, lt) => {
     const commits = [r.commit, ...namedHeads(l, lt)].filter(Boolean);
-    return soleLabel(r) && notesAfter(r, lt, maybe).some(n => sameUnit(n.row, unitOfReport(r)) &&
+    return soleLabel(r) && notesAfter(r, lt).some(n => sameUnit(n.row, unitOfReport(r)) &&
       n.stored.some(text => hexWords(text).some(w => commits.some(c => fits(w, c)))));
   };
   const judgeSessions = rs => children.filter(s => s.role === 'panel' && s.panelType === 'final' && rs.some(r => r.sessionId === s.id));
@@ -1168,12 +1167,10 @@ export function gradeTrace(t) {
     // more objections the trace can't show whether they were one finding, so each stands only on core's decision in
     // the row of the judge that raised it.
     const adverse = judges.filter(r => r.status === 'changes_needed');
-    const standingBy = maybe => r => r.status === 'clean' || r.status === 'changes_needed' &&
-      (adverse.length === 1 ? answered(r, last, lt, maybe) : decided(r, last, lt, maybe));
-    const standing = standingBy(false);
+    const standing = r => r.status === 'clean' || r.status === 'changes_needed' &&
+      (adverse.length === 1 ? answered(r, last, lt) : decided(r, last, lt));
     const onHead = judges.filter(r => panelMatch(r) === true);
-    const exactBy = (on, stands) => on.length >= 2 && on.every(stands) && membership(on.map(r => r.vendor)) === 'distinct';
-    const exact = exactBy(onHead, standing);
+    const exact = onHead.length >= 2 && onHead.every(standing) && membership(onHead.map(r => r.vendor)) === 'distinct';
     // Core@a02804336f:352,358: after the panel, judges re-check a change only when it can affect how units work
     // together, with one judge or both as core decides. An earlier verdict on an ancestor of the landed head carries
     // when core noted the landed head and either another judge re-checked the landed head, or every path changed since
@@ -1202,17 +1199,11 @@ export function gradeTrace(t) {
     };
     const carriedBy = countsReport => Boolean(!t.waivedGates && !exact && judges.length > 1 &&
       judges.every(standing) && membership(judges.map(r => r.vendor)) === 'distinct' && judges.every(r => carries(r, countsReport)));
-    // O10 counts the judges on the landed head when two or more are, otherwise every judge's latest verdict. If a
-    // possible answer could change whether the on-head panel stands, grade both compositions. Unresolved commit
-    // matches can also put a judge on the head; null when there are too many possible memberships.
+    // O10 counts the judges on the landed head when two or more are, otherwise every judge's latest verdict.
+    // An unresolved commit match may put a judge on the head; null when there are too many possible memberships.
     const maybe = judges.filter(r => panelMatch(r) === null);
-    const all = judgeSessions(judges);
     const memberships = 2 ** maybe.length > MAX_ORDERS ? null : maybe.reduce((sets, r) => sets.flatMap(set => [set, [...set, r]]), [onHead])
-      .map(on => {
-        if (on.length < 2) return [all];
-        const head = judgeSessions(on);
-        return head.length !== all.length && !exactBy(on, standing) && exactBy(on, standingBy(true)) ? [head, all] : [head];
-      });
+      .map(on => judgeSessions(on.length >= 2 ? on : judges));
     return { judges, exact, carriedBy, memberships };
   };
   // The evidence that can bear on the final landing's unit gates or panel: final-panel verdicts, reports on its unit or
@@ -1251,13 +1242,13 @@ export function gradeTrace(t) {
   const panels = (places ?? []).map(panelAt);
   // The final landing's grade at every place it could fall: places that grade it differently leave it unknown. When
   // every place fails, the violations they share stand, or the alternatives (`why`) when they share none.
-  const consensus = (grades, why = 'Depending on where the final landing fell in its reflog second') => {
+  const consensus = grades => {
     const notes = [...new Set(grades.flatMap(g => g.notes ?? []))];
     const statuses = new Set(grades.map(g => g.issues.length ? 'fail' : g.unknown || g.notes?.length ? 'incomplete' : 'pass'));
     if (statuses.size !== 1 || !statuses.has('fail')) return { issues: [], unknown: statuses.size !== 1 || statuses.has('incomplete'), notes };
     const shared = grades[0].issues.filter(i => grades.every(g => g.issues.includes(i)));
     const alternatives = [...new Set(grades.map(g => g.issues.join('; ')))].map(a => `(${a})`).join(' or ');
-    return { issues: shared.length ? shared : [`${why}: ${alternatives}`], unknown: false, notes };
+    return { issues: shared.length ? shared : [`Depending on where the final landing fell in its reflog second: ${alternatives}`], unknown: false, notes };
   };
   if (!t.waivedGates && due) {
     // The make-up of one composition of the panel: its issues, and whether it is unknown.
@@ -1284,9 +1275,9 @@ export function gradeTrace(t) {
       else if (pv.size === 2 && chosen.sort((a, b) => a - b).some((n, i) => n !== expected[i])) unknown = true;
       return { issues, unknown };
     };
-    // Grade the compositions allowed by the notes for each possible head membership.
+    // Possible memberships that grade differently leave the make-up unknown.
     const makeUp = at => {
-      const grades = at?.memberships?.map(members => consensus(members.map(composition), 'Depending on which objection core\'s notes answered'));
+      const grades = at?.memberships?.map(composition);
       return grades && new Set(grades.map(g => JSON.stringify(g))).size === 1 ? grades[0] : { issues: [], unknown: true };
     };
     const grade = places ? consensus(panels.map(makeUp)) : { issues: [], unknown: true };
