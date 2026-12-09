@@ -16,7 +16,6 @@
     "cost",
     "copilot-app"
   ],
-  "category": "development",
   "extensions": {
     "com.github.copilot": {
       "logo": "docs/images/icon.svg"

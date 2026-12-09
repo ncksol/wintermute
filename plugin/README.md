@@ -58,7 +58,9 @@ Then start new sessions, or restart the app, to get the updated agents. A sessio
 
 ## Moving from the ai-tools marketplace
 
-Wintermute used to be in the `ai-tools` marketplace (`ncksol/ai_tools`), installed as `wintermute@ai-tools`. It now has its own repository and marketplace, and new releases come only from here. If you installed it from `ai-tools`, move to the new marketplace:
+Wintermute used to be in the `ai-tools` marketplace (`ncksol/ai_tools`), installed as `wintermute@ai-tools`. It now has its own repository and marketplace, and new releases come only from here. If you installed it from `ai-tools`, move to the new marketplace.
+
+If you started the dashboard in a browser with `npm start`, stop that launcher first with Ctrl+C in its terminal. Otherwise it keeps serving the old version on port 7927, and the new canvas reuses it. If you use the dashboard only in the app, skip this step.
 
 ```bash
 copilot plugin marketplace add ncksol/wintermute
@@ -66,7 +68,7 @@ copilot plugin uninstall wintermute@ai-tools
 copilot plugin install wintermute@wintermute
 ```
 
-Then restart the Copilot app. Don't keep both installed: the two copies have the same agent IDs (`wintermute:wintermute-core` and `wintermute:wintermute-peon`), the same canvas id (`swarm-dashboard`) and the same dashboard port (7927), so they get in each other's way. Keep the `ai-tools` marketplace if you use its other plugins. The dashboard's run history in `~/.copilot/swarm-dashboard/` doesn't depend on the marketplace, so it stays.
+Then restart the Copilot app. Don't keep both installed: the two copies have the same agent IDs (`wintermute:wintermute-core` and `wintermute:wintermute-peon`), the same canvas id (`swarm-dashboard`) and the same dashboard port (7927), so they get in each other's way. Keep the `ai-tools` marketplace if you use its other plugins. The dashboard's run history in `~/.copilot/swarm-dashboard/` doesn't depend on the marketplace, so it stays. To use the dashboard in a browser again, run `npm start` in the new plugin folder, `~/.copilot/installed-plugins/wintermute/wintermute`.
 
 ## The agents
 

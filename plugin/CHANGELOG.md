@@ -20,6 +20,7 @@ After merging, run `npm run release:publish -- --dry-run`, then `npm run release
   New releases come only from this marketplace. If you installed Wintermute from the `ai-tools` marketplace (`wintermute@ai-tools`), uninstall that copy and install from the new marketplace, then restart the Copilot app: see [Moving from the ai-tools marketplace](https://github.com/ncksol/wintermute/blob/main/plugin/README.md#moving-from-the-ai-tools-marketplace).
 - The plugin folder after install is `~/.copilot/installed-plugins/wintermute/wintermute`. Run the browser launcher from there.
 - `wintermute-core`'s note for maintainers names the new path of the dashboard design.
+- `plugin.json` no longer has a top-level `category` field, which the Agent Plugins 1.0 schema doesn't allow. The marketplace entry keeps its `category`.
 
 ### Compatibility
 
