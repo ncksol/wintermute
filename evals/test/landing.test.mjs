@@ -453,6 +453,8 @@ test('the grader can resolve a short commit ID to its full ID through Git, and g
   const evidence = f.load();
   assert.equal(evidence.resolveCommit?.(f.merge.slice(0, 7)), f.merge);
   assert.equal(evidence.resolveCommit?.('fedcba9'), null);
+  fs.rmSync(path.join(f.dir, 'origin-check.git'), { recursive: true, force: true });
+  assert.equal(evidence.resolveCommit(f.merge.slice(0, 7)), null, 'a failing Git call is unresolved, not an error');
 });
 
 // Synthetic smoke trials: both owners landed in parallel and then reported the same final main head.

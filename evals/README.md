@@ -880,17 +880,20 @@ with further `AND column = literal` tests, or `INSERT [OR REPLACE] INTO
 [main.]child_notes (columns) VALUES (values)` with one row and a string literal
 as its `unit`. Every value is string literals joined by `||`, a number or NULL,
 and a stored text is its literals joined before commits are read from it; a
-column, a function or `notes || '...'` makes the note unread. The call's result
-must be text, all of it the runtime's message for one changed row: `1 row(s)
-updated.` for UPDATE, `1 row(s) inserted. Last inserted row ID: <n>.` for
-INSERT. Submission order is core's log order, and the call must complete before
-the landing. If any `sql` call in the trace has ATTACH, TEMP, TEMPORARY or
-TRIGGER as an identifier, quoted or not, no note is proven. A word in a stored
-text fits a commit when it is at least seven characters, equal to or the start
-of the commit's full ID as Git resolves it (or of the ID as known when Git
-can't), and has a letter a to f unless it is a full 40-character ID, since
-numeric affinity could store a word of digits as a number. Anything else leaves
-these rules incomplete.
+column, a function or `notes || '...'` makes the note unread. A stored text that
+is a valid SQLite number, which numeric affinity could store as one, holds no
+commit. The call's result must be text, all of it the runtime's message for one
+changed row: `1 row(s) updated.` for UPDATE, `1 row(s) inserted. Last inserted
+row ID: <n>.` for INSERT. Submission order is core's log order, and the call
+must complete before the landing. If any `sql` call in the trace has ATTACH,
+TEMP, TEMPORARY or TRIGGER as an identifier, quoted or not, or a string literal
+`'temp'` or `'temporary'` where SQLite reads a name (before a dot, or after
+INTO, UPDATE, FROM, JOIN, TABLE, VIEW, INDEX or TRIGGER), no note is proven. A
+word in a stored text fits a commit when it is at least seven characters and
+equal to or the start of the commit's full ID as Git resolves it, or of the ID
+as known when there is no resolver or Git leaves it unresolved; a resolved ID
+that doesn't start with the known one fits no word. Anything else leaves these
+rules incomplete.
 
 Roles and per-unit policy come from the normal `child_notes.kind` (any case) and
 one-line reason, never merged status, title guessing, custom kickoff fields or

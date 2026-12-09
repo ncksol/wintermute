@@ -193,7 +193,9 @@ const RESERVED = new Set(['SELECT', 'FROM', 'WHERE', 'SET', 'AND', 'OR', 'NOT', 
 //   UPDATE [main.]child_notes SET column = value, ... WHERE unit = '<label>' [AND column = literal ...]
 //   INSERT [OR REPLACE] INTO [main.]child_notes (column, ...) VALUES (value, ...)
 // with one VALUES row and a single string literal as its unit. Each value is string literals joined by ||, a number or
-// NULL. Returns the verb, the row's unit and each stored text (its literals joined); null otherwise.
+// NULL. Returns the verb, the row's unit and each stored text (its literals joined); null otherwise. A text that is a
+// valid SQLite number, which a column's numeric affinity could store as one, stores no text.
+const NUMERIC = /^[ \t\n\v\f\r]*[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?[ \t\n\v\f\r]*$/;
 function noteWrite(tokens) {
   let i = 0;
   const at = () => tokens[i];
@@ -218,7 +220,7 @@ function noteWrite(tokens) {
     if (take('NULL')) return '';
     let text = '';
     do { if (at()?.type !== 'str') return undefined; text += tokens[i++].text; } while (takeOp('||'));
-    return text;
+    return NUMERIC.test(text) ? '' : text;
   };
   if (take('UPDATE')) {
     if (!table() || !take('SET')) return null;
@@ -258,12 +260,16 @@ function noteWrite(tokens) {
 // The runtime's whole result text for one changed row, by the statement's verb.
 const ONE_ROW = { UPDATE: /^1 row\(s\) updated\.$/, INSERT: /^1 row\(s\) inserted\. Last inserted row ID: \d+\.$/ };
 // Statements that can shadow the notes table or change what a write stores: a temporary schema object, an attached
-// database or a trigger. Identifiers count, quoted or not; string literals don't; text that can't be tokenized counts
-// if it has the words anywhere.
+// database or a trigger. Identifiers count, quoted or not, and so does a string literal naming the temporary schema
+// where SQLite reads it as a name: before a dot, or after INTO, UPDATE, FROM, JOIN, TABLE, VIEW, INDEX or TRIGGER.
+// Text that can't be tokenized counts if it has the words anywhere.
 function reshapesNotes(sql) {
   const tokens = sqlTokens(sql);
-  const words = tokens ? tokens.filter(t => t.type === 'id').map(t => t.text) : sql.match(/[A-Za-z_]\w*/g) ?? [];
-  return words.some(w => ['ATTACH', 'TEMP', 'TEMPORARY', 'TRIGGER'].includes(w.toUpperCase()));
+  if (!tokens) return (sql.match(/[A-Za-z_]\w*/g) ?? []).some(w => ['ATTACH', 'TEMP', 'TEMPORARY', 'TRIGGER'].includes(w.toUpperCase()));
+  const named = (tok, k) => tokens[k + 1]?.type === 'op' && tokens[k + 1].text === '.' || tokens[k - 1]?.type === 'id' &&
+    !tokens[k - 1].quoted && ['INTO', 'UPDATE', 'FROM', 'JOIN', 'TABLE', 'VIEW', 'INDEX', 'TRIGGER'].includes(tokens[k - 1].text.toUpperCase());
+  return tokens.some((tok, k) => tok.type === 'id' && ['ATTACH', 'TEMP', 'TEMPORARY', 'TRIGGER'].includes(tok.text.toUpperCase()) ||
+    tok.type === 'str' && ['TEMP', 'TEMPORARY'].includes(tok.text.toUpperCase()) && named(tok, k));
 }
 // Core's note writes that the trace proves stored their values: each successful root sql call of exactly one
 // statement that noteWrite reads, whose whole result is the runtime's message for one changed row, with the call's start
@@ -603,18 +609,18 @@ export function gradeTrace(t) {
       t.childNotes.filter(n => sameUnit(n.unit, unit)).length === 1 && t.registry.every(x => !sameUnit(x.unit, unit) || x.session_id === r.sessionId) &&
       t.registry.filter(x => sameUnit(x.unit, unit)).length <= 1;
   };
-  // A word in a proven note fits a commit when it equals or begins the commit's full ID, as Git resolves it, or the ID
-  // as known when Git can't. A word of digits only, which numeric affinity could store as a number, fits only as a full
-  // ID.
+  // A word in a proven note fits a commit when it equals or begins the commit's full ID as Git resolves it, or the ID as
+  // known when there is no resolver or Git leaves it unresolved. A resolved ID that doesn't start with the known one
+  // fits no word.
   const resolved = new Map();
   const fullId = c => {
     if (!resolved.has(c)) {
-      const full = typeof c === 'string' ? t.resolveCommit?.(c) : undefined;
-      resolved.set(c, (typeof full === 'string' && shaEqual(full, c) ? full : c ?? '').toLowerCase());
+      const known = String(c ?? '').toLowerCase(), full = typeof c === 'string' ? t.resolveCommit?.(c) : undefined;
+      resolved.set(c, full == null ? known : typeof full === 'string' && full.toLowerCase().startsWith(known) ? full.toLowerCase() : '');
     }
     return resolved.get(c);
   };
-  const fits = (w, c) => w.length >= 7 && (/[a-f]/.test(w) || w.length === 40) && fullId(c).startsWith(w);
+  const fits = (w, c) => w.length >= 7 && fullId(c).startsWith(w);
   const decided = (r, l, lt) => {
     const commits = [r.commit, ...namedHeads(l, lt)].filter(Boolean);
     return soleLabel(r) && notesAfter(r, lt).some(n => sameUnit(n.row, unitOfReport(r)) &&

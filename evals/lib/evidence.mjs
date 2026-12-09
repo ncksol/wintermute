@@ -354,7 +354,9 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
   };
   const frames = readWsFrames(dir);
   return { task, rootId, tools, sessions, registry, reports, grants, landings, run, coreAgent, accountGate: frames && accountGate(frames),
-    childNotes: tables.includes('child_notes') ? notes : null, resolveCommit: sha => resolveCommit(sha, originGitDir),
+    childNotes: tables.includes('child_notes') ? notes : null,
+    // A Git error or timeout leaves the commit unresolved rather than stopping the grade.
+    resolveCommit: sha => { try { return resolveCommit(sha, originGitDir); } catch { return null; } },
     waivedGates: !task.gates, waivedPostCheck: !task.gates && !smokeRequiresPostCheck,
     ownerModels: task.owner_models, defaultBranch, stalls: run?.stalls, equivalentReview,
     equivalentClaims, equivalentPanel, ancestorChange, landingChange, targetsLanded, ownUnits, gitErrors,

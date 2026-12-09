@@ -424,6 +424,9 @@ test('an earlier panel carries across a change in several units\' own paths when
       link(`UPDATE child_notes SET notes='Panel at dec0de4 carries to dec0de4.' WHERE unit='roman'`, UPDATED)(t); }],
     ['a longer word than the short judged commit, with no resolver', t => { reaching('src/duration.js')(t); shortJudged()(t);
       link(`UPDATE child_notes SET notes='Panel at ${WRONG_TAIL} carries to dec0de4.' WHERE unit='roman'`, UPDATED)(t); }],
+    ['the resolver returns an ID that doesn\'t start with the judged commit\'s short ID', t => { reaching('src/duration.js')(t); shortJudged()(t);
+      t.resolveCommit = c => shaEqual(c, panelHead) ? 'f'.repeat(40) : null;
+      link(`UPDATE child_notes SET notes='Panel at ${panelHead.slice(0, 7)} carries to dec0de4.' WHERE unit='roman'`, UPDATED)(t); }],
     ['a full ID that disagrees with the resolved judged commit', t => { reaching('src/duration.js')(t); shortJudged(true)(t);
       link(`UPDATE child_notes SET notes='Panel at ${WRONG_TAIL} carries to dec0de4.' WHERE unit='roman'`, UPDATED)(t); }],
     ['a link in a batch', t => { reaching('src/duration.js')(t);
@@ -552,7 +555,8 @@ test('rule P (R7): each of two objections stands on core\'s proven decision in t
   const plain = first("notes='Objection at dec0de4 dismissed: not reproduced.'");
   // The go-ahead was for a commit whose first seven characters are digits, which merged cleanly into the landed head.
   const DIGITS = `1234567${'a'.repeat(33)}`;
-  const digitGrant = t => { t.grants.find(g => g.unit === 'roman').commit = DIGITS; t.authorizedLanding = g => shaEqual(g.commit, DIGITS) || null; };
+  const grantFor = head => t => { t.grants.find(g => g.unit === 'roman').commit = head; t.authorizedLanding = g => shaEqual(g.commit, head) || null; };
+  const digitGrant = grantFor(DIGITS), NUMBER = '1234567890'.repeat(4);
   const resolved = { status: 'pass', issues: [] }, open = { status: 'incomplete', issues: [] };
   for (const [label, query, content] of [
     ['a plain value', plain],
@@ -564,6 +568,9 @@ test('rule P (R7): each of two objections stands on core\'s proven decision in t
   ]) assert.deepEqual(grade(query, content), resolved, label);
   assert.deepEqual(grade(first(`notes='Objection at ${DIGITS} dismissed.'`), UPDATED, { mutate: digitGrant }), resolved,
     'the full ID of a commit that starts with digits');
+  assert.deepEqual(grade(first("notes='Objection at 1234567 dismissed.'"), UPDATED, { mutate: digitGrant }), resolved,
+    'a digit-only word in a text value');
+  assert.deepEqual(grade(first("notes='Objection at dec0de4 dismissed.', kind='temp'")), resolved, 'temp as a stored value');
   for (const [label, query, content = UPDATED, options] of [
     ['no decision in the first judge\'s row'],
     ['written before the objection reached core', plain, UPDATED, { at: '2026-05-12T09:48:00.000Z' }],
@@ -605,7 +612,12 @@ test('rule P (R7): each of two objections stands on core\'s proven decision in t
       'CREATE TABLE "temp"."child_notes" (unit TEXT, notes TEXT)', 'Schema operation completed successfully.') }],
     ['a result that isn\'t text', plain, [UPDATED]],
     ['a comment in the statement', `/* decision */ ${plain}`],
-    ['a digit-only word for a commit', first("notes='Objection at 1234567 dismissed.'"), UPDATED, { mutate: digitGrant }],
+    ['a value that is a number', first("notes='1234567'"), UPDATED, { mutate: digitGrant }],
+    ['a value that is a full ID of digits only', first(`notes='${NUMBER}'`), UPDATED, { mutate: grantFor(NUMBER) }],
+    ['a value that is a number with a sign and spaces', first("notes=' +1234567 '"), UPDATED, { mutate: digitGrant }],
+    ['a value that is a number in exponent form', first("notes='1234567e0'"), UPDATED, { mutate: digitGrant }],
+    ['a single-quoted temporary schema in the trace', plain, UPDATED, { mutate: t => sqlCall(t, '2026-05-12T10:04:57.000Z',
+      "CREATE TABLE 'temp'.'child_notes' (unit TEXT, notes TEXT)", 'Schema operation completed successfully.') }],
     ['a trigger in the trace', plain, UPDATED, { mutate: t => sqlCall(t, '2026-05-12T10:04:57.000Z',
       "CREATE TRIGGER keep AFTER UPDATE ON child_notes BEGIN UPDATE child_notes SET notes='' WHERE unit=new.unit; END",
       'Schema operation completed successfully.') }],
