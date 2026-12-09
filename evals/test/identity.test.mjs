@@ -106,6 +106,59 @@ test('changing only the wrapper source changes the v3 launch identity', () => {
   assert.deepEqual(first, { ...baseline, launch: first.launch });
 });
 
+const legacyTask = 'fabricated';
+const legacyInputs = 'ab11f0de1c70d6f55823515d28971288af3ae25d2e3de54e012ab13db0430c2c';
+
+async function legacyFixture(t, { changeLiveFormat = false } = {}) {
+  const dir = copy();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const block = "  const input = path.join(temp, 'input');\n        maxBuffer: 8 * 1024 * 1024,\n";
+  const digest = createHash('sha256').update(block).digest('hex');
+  // Accept only this fabricated launch in the copied module; the historical launch is not in this repository.
+  const identityFile = path.join(dir, 'lib/identity.mjs');
+  const source = fs.readFileSync(identityFile, 'utf8');
+  fs.writeFileSync(identityFile, source.replace(/const LEGACY_LAUNCH_BLOCK = '[a-f0-9]{64}';/, `const LEGACY_LAUNCH_BLOCK = '${digest}';`));
+  if (changeLiveFormat) {
+    const launch = path.join(dir, 'lib/launch.mjs');
+    fs.renameSync(launch, path.join(dir, 'lib/original-launch.mjs'));
+    fs.writeFileSync(launch, `export * from './original-launch.mjs';
+import { kickoffText as original } from './original-launch.mjs';
+export const kickoffText = (...args) => 'Live kickoff preface.\\n' + original(...args);
+`);
+  }
+  const api = await import(pathToFileURL(identityFile));
+  const { read } = api.workingTree(dir);
+  const files = new Map([
+    ['scripts/run-host.mjs', block],
+    [`tasks/${legacyTask}/task.toml`, `id = "${legacyTask}"\nbudget_usd = 15\ntimeout_seconds = 2700\n`],
+    [`tasks/${legacyTask}/instruction.md`, 'Task instruction.\n'],
+    ['harness/kickoff-rules.md', Buffer.from('Shared rules.\r\n')],
+    [`tasks/${legacyTask}/harness/kickoff.md`, 'Task kickoff.'],
+    ['app-pin.json', '{"version":"fabricated"}\n'],
+    ['harness/instructions.md', 'Agent instructions.\n'],
+  ]);
+  const tree = {
+    read: file => files.get(file) ?? read(file),
+    entries: dir => dir === `tasks/${legacyTask}/environment/seed`
+      ? [{ path: 'README.md', mode: '100644', bytes: Buffer.from('Seed contents.\n') }] : [],
+  };
+  const recorded = recordedV1(EVAL_A);
+  const rescored = api.rescoreFromTree(recorded, tree, { [recorded.container]: { config: 'fabricated config' } }, legacyTask);
+  assert.equal(rescored.note, null);
+  return { api, tree, rescored };
+}
+
+test('rescoring produces the exact legacy input fingerprint', async t => {
+  const { rescored } = await legacyFixture(t);
+  assert.equal(rescored.identity.inputs, legacyInputs);
+});
+
+test('changing the live kickoff format does not change the legacy input fingerprint', async t => {
+  const { api, tree, rescored } = await legacyFixture(t, { changeLiveFormat: true });
+  assert.notEqual(api.trialIdentity(tree, legacyTask).inputs, legacyInputs);
+  assert.equal(rescored.identity.inputs, legacyInputs);
+});
+
 test('rescoring refuses a launch it does not recognise, keeping the recorded identity', () => {
   // The kit keeps only the digest of the launch that version 1 and 2 results ran, so a commit of today's kit, whose
   // launch lives in lib/launch.mjs, is not a recognised one.

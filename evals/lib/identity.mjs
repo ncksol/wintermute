@@ -50,18 +50,25 @@ export function launchDescriptor(read) {
 const launchDigest = descriptor => digest([['launch', JSON.stringify(descriptor)]]);
 
 // read(relPath) returns the file's bytes or null; entries(relDir) returns [{ path, mode, bytes }] under that directory.
-export function trialIdentity({ read, entries }, taskId) {
+export function trialIdentity(tree, taskId) {
+  return identityFromTree(tree, taskId);
+}
+
+function identityFromTree({ read, entries }, taskId, { legacy = false } = {}) {
   const config = taskFields(read(`tasks/${taskId}/task.toml`));
-  const seed = entries(seedDir(taskId)).sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
-  if (!seed.length) throw new Error(`Seed ${seedDir(taskId)} not found`);
+  const seedPath = legacy ? legacyTaskPath(LEGACY_LAUNCH.seed, taskId) : seedDir(taskId);
+  const seed = entries(seedPath).sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+  if (!seed.length) throw new Error(`Seed ${seedPath} not found`);
+  const inputFiles = legacy ? LEGACY_LAUNCH.inputs : INPUT_FILES;
   return {
     app: sha256(JSON.stringify(JSON.parse(String(read('app-pin.json'))))),
-    inputs: digest([['kickoff.md', kickoffText(read, taskId)], ...INPUT_FILES.map(([from, to]) => [to, read(from)]),
+    inputs: digest([['kickoff.md', legacy ? legacyKickoffText(read, taskId) : kickoffText(read, taskId)],
+      ...inputFiles.map(([from, to]) => [to, read(from)]),
       ...seed.map(e => [`seed/${e.path}:${e.mode}`, e.bytes])]),
     driver: digest([['scripts/driver.mjs', read('scripts/driver.mjs')], ['lib/security.mjs', read('lib/security.mjs')],
       ['lib/control.mjs', read('lib/control.mjs')], ['lib/account.mjs', read('lib/account.mjs')],
       ['spend-guard', spendGuard(read('lib/metrics.mjs'))]]),
-    launch: launchDigest(launchDescriptor(read)),
+    launch: launchDigest(legacy ? LEGACY_LAUNCH : launchDescriptor(read)),
     task: digest([['config', JSON.stringify(TRIAL_TASK_FIELDS.map(k => [k, config[k] ?? null]))]]),
     caps: capsText(trialCaps(config)),
     identityVersion: IDENTITY_VERSION,
@@ -116,6 +123,18 @@ export const LEGACY_LAUNCH = {
   seed: 'tasks/<task>/environment/seed',
   mounts: ['scripts/driver.mjs', 'lib/security.mjs', 'lib/metrics.mjs', 'lib/policy.mjs', 'lib/control.mjs', 'lib/account.mjs'],
 };
+
+const legacyTaskPath = (pattern, taskId) => pattern.replace('<task>', () => taskId);
+// Preserve the bytes delivered by the recognised legacy launch, even if the live kickoff format changes.
+function legacyKickoffText(read, taskId) {
+  return LEGACY_LAUNCH.kickoff.map(pattern => {
+    const file = legacyTaskPath(pattern, taskId);
+    const bytes = read(file);
+    if (bytes == null) throw new Error(`Kickoff part ${file} not found`);
+    return String(bytes);
+  }).join('\n\n');
+}
+
 export function legacyLaunchBlock(source) {
   const text = String(source ?? '');
   const start = text.indexOf("  const input = path.join(temp, 'input');");
@@ -150,7 +169,7 @@ export function rescoreFromTree(identity, tree, receipts, taskId, recorded = {})
   const block = legacyLaunchBlock(tree.read('scripts/run-host.mjs'));
   if (!block || sha256(block) !== LEGACY_LAUNCH_BLOCK) return { identity, note: `Identity not recomputed: the launch at ${short} is not a recognised one` };
   try {
-    const computed = trialIdentity(tree, taskId);
+    const computed = identityFromTree(tree, taskId, { legacy: true });
     const index = identity.identityVersion === 2 ? identity.image : identity.container;
     const receipt = receipts[index];
     const { harness, ...kept } = identity;
@@ -159,7 +178,7 @@ export function rescoreFromTree(identity, tree, receipts, taskId, recorded = {})
     const raw = String(identity.caps ?? '').match(/^(\d+(?:\.\d+)?)\/(\d+)$/);
     const caps = recorded.caps ? capsText(recorded.caps) : raw ? capsText(trialCaps({ budget_usd: Number(raw[1]), timeout_seconds: Number(raw[2]) })) : null;
     if (!caps) return { identity, note: `Identity not recomputed from ${short}: no recorded caps` };
-    return { identity: { ...kept, ...computed, caps, launch: launchDigest(LEGACY_LAUNCH), evalCommit: commit, image: index,
+    return { identity: { ...kept, ...computed, caps, evalCommit: commit, image: index,
       container: receipt?.config ?? `unknown:${index}` },
     note: receipt ? null : `Image ${index} has no build receipt; its config digest is unknown` };
   } catch (error) {
