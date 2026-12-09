@@ -154,7 +154,7 @@ function notesNaming(root, commit, when) {
 // A strict reading of core's note writes, for the rules that must know which notes row a write reached and what it
 // stored. It recognizes a minimal allow-list (noteWrite); anything else is unread, which leaves those rules unknown.
 // Tokens are string literals (str), identifiers, quoted with "", `` or [] or not (id), numbers and operators. Null
-// when a quote or comment never closes, or for any character outside a string literal that isn't printable ASCII or
+// for a comment, a quote that never closes, or any character outside a string literal that isn't printable ASCII or
 // SQLite's whitespace (space, tab, newline, form feed, carriage return).
 function sqlTokens(sql) {
   const out = [], word = /[A-Za-z_]\w*/y, number = /\d+(?:\.\d+)?/y, plain = /^[\x20-\x7e]*$/;
@@ -162,8 +162,7 @@ function sqlTokens(sql) {
     const ch = sql[i];
     if (' \t\n\f\r'.includes(ch)) { i++; continue; }
     if (!plain.test(ch)) return null;
-    if (sql.startsWith('--', i)) { const end = sql.indexOf('\n', i); i = end < 0 ? sql.length : end + 1; continue; }
-    if (sql.startsWith('/*', i)) { const end = sql.indexOf('*/', i + 2); if (end < 0) return null; i = end + 2; continue; }
+    if (sql.startsWith('--', i) || sql.startsWith('/*', i)) return null;
     const close = { "'": "'", '"': '"', '`': '`', '[': ']' }[ch];
     if (close) {
       let text = '', j = i + 1;
@@ -259,10 +258,11 @@ function noteWrite(tokens) {
 // The runtime's whole result text for one changed row, by the statement's verb.
 const ONE_ROW = { UPDATE: /^1 row\(s\) updated\.$/, INSERT: /^1 row\(s\) inserted\. Last inserted row ID: \d+\.$/ };
 // Statements that can shadow the notes table or change what a write stores: a temporary schema object, an attached
-// database or a trigger. Words in string literals don't count; text that can't be tokenized counts if it has them.
+// database or a trigger. Identifiers count, quoted or not; string literals don't; text that can't be tokenized counts
+// if it has the words anywhere.
 function reshapesNotes(sql) {
   const tokens = sqlTokens(sql);
-  const words = tokens ? tokens.filter(t => t.type === 'id' && !t.quoted).map(t => t.text) : sql.match(/[A-Za-z_]\w*/g) ?? [];
+  const words = tokens ? tokens.filter(t => t.type === 'id').map(t => t.text) : sql.match(/[A-Za-z_]\w*/g) ?? [];
   return words.some(w => ['ATTACH', 'TEMP', 'TEMPORARY', 'TRIGGER'].includes(w.toUpperCase()));
 }
 // Core's note writes that the trace proves stored their values: each successful root sql call of exactly one
@@ -280,7 +280,8 @@ function provenNotes(sessions, root) {
     for (const tok of tokens ?? []) if (tok.type === 'op' && tok.text === ';') parts.push([]); else parts.at(-1).push(tok);
     const stmts = parts.filter(p => p.length), end = done.get(start.data.toolCallId);
     const write = tokens && stmts.length === 1 ? noteWrite(stmts[0]) : null;
-    if (write && ONE_ROW[write.verb].test(end.data.result?.content ?? '')) out.push({ ...write, start, done: end, index: log.indexOf(start) });
+    const content = end.data.result?.content;
+    if (write && typeof content === 'string' && ONE_ROW[write.verb].test(content)) out.push({ ...write, start, done: end, index: log.indexOf(start) });
   }
   return out;
 }
@@ -602,10 +603,22 @@ export function gradeTrace(t) {
       t.childNotes.filter(n => sameUnit(n.unit, unit)).length === 1 && t.registry.every(x => !sameUnit(x.unit, unit) || x.session_id === r.sessionId) &&
       t.registry.filter(x => sameUnit(x.unit, unit)).length <= 1;
   };
+  // A word in a proven note fits a commit when it equals or begins the commit's full ID, as Git resolves it, or the ID
+  // as known when Git can't. A word of digits only, which numeric affinity could store as a number, fits only as a full
+  // ID.
+  const resolved = new Map();
+  const fullId = c => {
+    if (!resolved.has(c)) {
+      const full = typeof c === 'string' ? t.resolveCommit?.(c) : undefined;
+      resolved.set(c, (typeof full === 'string' && shaEqual(full, c) ? full : c ?? '').toLowerCase());
+    }
+    return resolved.get(c);
+  };
+  const fits = (w, c) => w.length >= 7 && (/[a-f]/.test(w) || w.length === 40) && fullId(c).startsWith(w);
   const decided = (r, l, lt) => {
     const commits = [r.commit, ...namedHeads(l, lt)].filter(Boolean);
     return soleLabel(r) && notesAfter(r, lt).some(n => sameUnit(n.row, unitOfReport(r)) &&
-      n.stored.some(text => hexWords(text).some(w => commits.some(c => shaEqual(w, c)))));
+      n.stored.some(text => hexWords(text).some(w => commits.some(c => fits(w, c)))));
   };
   const judgeSessions = rs => children.filter(s => s.role === 'panel' && s.panelType === 'final' && rs.some(r => r.sessionId === s.id));
   // With `exact`, only a check of the landed commit itself counts, not one at a commit with the unit's paths unchanged.
@@ -635,11 +648,11 @@ export function gradeTrace(t) {
     // core's proven note linking the judged commit to the landed head, which names the landed head itself, with a clean
     // claims check of the landed commit itself.
     const noted = notedBefore(last, lt);
-    // A word fits a commit when it is the commit or its prefix. A link is one stored text with two words at different
-    // places: one fits the judged commit and no landed head, the other a landed head and not the judged commit.
+    // A link is one stored text with two words at different places: one fits the judged commit and no landed head, the
+    // other a landed head and not the judged commit.
     const linked = r => {
       const heads = namedHeads(last, lt).filter(c => c && !shaEqual(c, r.commit));
-      const judged = w => shaEqual(w, r.commit), landedHead = w => heads.some(c => shaEqual(w, c));
+      const judged = w => fits(w, r.commit), landedHead = w => heads.some(c => fits(w, c));
       return notesAfter(r, lt).some(n => n.stored.some(text => {
         const words = hexWords(text);
         return words.some((w, a) => judged(w) && !landedHead(w) && words.some((v, b) => b !== a && landedHead(v) && !judged(v)));
@@ -655,8 +668,13 @@ export function gradeTrace(t) {
     };
     const carriedBy = countsReport => Boolean(!t.waivedGates && !exact && judges.length > 1 &&
       judges.every(standing) && membership(judges.map(r => r.vendor)) === 'distinct' && judges.every(r => carries(r, countsReport)));
-    // O10 judges the panel's composition: the judges on the landed head, or every judge's latest verdict.
-    return { judges, exact, carriedBy, sessions: judgeSessions(exact ? onHead : judges) };
+    // O10 judges the panel's composition: the judges on the landed head when two or more are, otherwise every judge's
+    // latest verdict, whether or not their objections were decided. A judge whose commit Git can't match with the landed
+    // tree may be on the head, so each possible membership is graded; null when there are too many.
+    const maybe = judges.filter(r => panelMatch(r) === null);
+    const memberships = 2 ** maybe.length > MAX_ORDERS ? null : maybe.reduce((sets, r) => sets.flatMap(set => [set, [...set, r]]), [onHead])
+      .map(on => judgeSessions(on.length >= 2 ? on : judges));
+    return { judges, exact, carriedBy, memberships };
   };
   // The evidence that can bear on the final landing's unit gates or panel: final-panel verdicts, reports on its unit or
   // naming its head, core's notes naming a commit those read, and its unit's go-aheads. Where they were sent in the part
@@ -703,10 +721,8 @@ export function gradeTrace(t) {
     return { issues: shared.length ? shared : [`Depending on where the final landing fell in its reflog second: ${alternatives}`], unknown: false, notes };
   };
   if (!t.waivedGates && due) {
-    // The make-up of the panel at one place: its issues, and whether it is unknown.
-    const makeUp = at => {
-      if (!at) return { issues: [], unknown: true };
-      const panel = at.sessions;
+    // The make-up of one possible membership of the panel: its issues, and whether it is unknown.
+    const makeUpOf = panel => {
       const issues = [];
       let unknown = false;
       // When Git can't tell whether this landing was the final one, the panel may not have been due: no violation.
@@ -727,6 +743,11 @@ export function gradeTrace(t) {
       if (pv.has('fable')) flag('Final panel must not use Fable');
       else if (pv.size === 2 && chosen.sort((a, b) => a - b).some((n, i) => n !== expected[i])) unknown = true;
       return { issues, unknown };
+    };
+    // The make-up of the panel at one place; memberships that grade differently leave it unknown.
+    const makeUp = at => {
+      const grades = at?.memberships?.map(makeUpOf);
+      return grades && new Set(grades.map(g => JSON.stringify(g))).size === 1 ? grades[0] : { issues: [], unknown: true };
     };
     const grade = places ? consensus(panels.map(makeUp)) : { issues: [], unknown: true };
     independence.push(...grade.issues);
@@ -940,7 +961,7 @@ export function gradeTrace(t) {
       .sort((a, b) => a.receiptIndex - b.receiptIndex).map(r => [key(r), r]));
     const options = new Map([...held].map(([k, r]) => [k, [r.status]]));
     for (const r of disagreement.filter(r => r.receiptIndex == null && !before(e.timestamp, r.timestamp) &&
-      !(held.has(key(r)) && before(r.timestamp, held.get(key(r)).timestamp)))) options.set(key(r), [...options.get(key(r)) ?? [undefined], r.status]);
+      !(held.has(key(r)) && before(r.timestamp, held.get(key(r)).timestamp)))) options.set(key(r), [...new Set([...options.get(key(r)) ?? [undefined], r.status])]);
     if ([...options.values()].reduce((n, o) => n * o.length, 1) > MAX_ORDERS) return true;
     let views = [[]];
     for (const o of options.values()) views = views.flatMap(v => o.map(x => [...v, x]));

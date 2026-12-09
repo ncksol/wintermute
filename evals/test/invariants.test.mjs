@@ -391,7 +391,14 @@ test('an earlier panel carries across a change in several units\' own paths when
   const NEAR = `dec0de4${'1'.repeat(33)}`;
   const nearJudged = t => { for (const unit of ['panel-opus', 'panel-carbon']) editReport(t, unit, panelHead, m => m.replace(`commit=${panelHead}`, `commit=${NEAR}`));
     const change = t.ancestorChange; t.ancestorChange = (a, b) => shaEqual(a, NEAR) ? change(panelHead, b) : change(a, b); };
+  // The judges report the judged commit by its short ID; with `resolve`, Git resolves the endpoints to full IDs.
+  const shortJudged = (resolve = false) => t => { for (const unit of ['panel-opus', 'panel-carbon']) editReport(t, unit, panelHead,
+    m => m.replace(`commit=${panelHead}`, `commit=${panelHead.slice(0, 7)}`));
+    if (resolve) t.resolveCommit = c => [panelHead, landed].find(full => shaEqual(full, c)) ?? null; };
+  const WRONG_TAIL = `${panelHead.slice(0, 7)}${'f'.repeat(33)}`;
   for (const [label, mutate] of [
+    ['the judged commit resolved to the full ID the note names', t => { reaching('src/duration.js')(t); shortJudged(true)(t);
+      link(`UPDATE child_notes SET notes='Panel at ${panelHead} carries to dec0de4.' WHERE unit='roman'`, UPDATED)(t); }],
     ['the judge row\'s INSERT', t => { reaching('src/duration.js', 'README.md')(t); judgeRowInserted(t); }],
     ['an UPDATE of the owner\'s row', t => { reaching('src/duration.js')(t);
       link("UPDATE child_notes SET notes='Panel at ba5e7e1 carries to dec0de4.' WHERE unit='roman'", UPDATED)(t); }],
@@ -415,6 +422,10 @@ test('an earlier panel carries across a change in several units\' own paths when
       root(t).events = root(t).events.filter(e => !(e.type === 'user.message' && e.data.content.includes(`unit=panel-opus commit=${panelHead}`))); }],
     ['a prefix that fits both the judged commit and the landed head', t => { reaching('src/duration.js')(t); nearJudged(t);
       link(`UPDATE child_notes SET notes='Panel at dec0de4 carries to dec0de4.' WHERE unit='roman'`, UPDATED)(t); }],
+    ['a longer word than the short judged commit, with no resolver', t => { reaching('src/duration.js')(t); shortJudged()(t);
+      link(`UPDATE child_notes SET notes='Panel at ${WRONG_TAIL} carries to dec0de4.' WHERE unit='roman'`, UPDATED)(t); }],
+    ['a full ID that disagrees with the resolved judged commit', t => { reaching('src/duration.js')(t); shortJudged(true)(t);
+      link(`UPDATE child_notes SET notes='Panel at ${WRONG_TAIL} carries to dec0de4.' WHERE unit='roman'`, UPDATED)(t); }],
     ['a link in a batch', t => { reaching('src/duration.js')(t);
       link("INSERT INTO todos (id) VALUES ('t1'); UPDATE child_notes SET notes='Panel at ba5e7e1 carries to dec0de4.' WHERE unit='roman'",
         'Executed 2 statement(s):\n\n1. INSERT\n   1 row(s) inserted. Last inserted row ID: 3.\n\n2. UPDATE\n   1 row(s) updated.')(t); }],
@@ -539,6 +550,9 @@ test('rule P (R7): each of two objections stands on core\'s proven decision in t
     objections(t); judgeRowInserted(t); notesTable(t); if (query) sqlCall(t, at, query, content, doneAt); mutate?.(t); }).O12_pre;
   const first = (set, where = "unit='panel-opus'") => `UPDATE child_notes SET ${set} WHERE ${where}`;
   const plain = first("notes='Objection at dec0de4 dismissed: not reproduced.'");
+  // The go-ahead was for a commit whose first seven characters are digits, which merged cleanly into the landed head.
+  const DIGITS = `1234567${'a'.repeat(33)}`;
+  const digitGrant = t => { t.grants.find(g => g.unit === 'roman').commit = DIGITS; t.authorizedLanding = g => shaEqual(g.commit, DIGITS) || null; };
   const resolved = { status: 'pass', issues: [] }, open = { status: 'incomplete', issues: [] };
   for (const [label, query, content] of [
     ['a plain value', plain],
@@ -548,6 +562,8 @@ test('rule P (R7): each of two objections stands on core\'s proven decision in t
     ['an inserted row', "INSERT INTO child_notes (unit, kind, notes) VALUES ('panel-opus', 'judge', 'Objection at dec0de4 dismissed.')", INSERTED],
     ['a replacing insert', "INSERT OR REPLACE INTO child_notes (unit, kind, notes) VALUES ('panel-opus', 'judge', 'Objection at dec0de4 dismissed.')", INSERTED],
   ]) assert.deepEqual(grade(query, content), resolved, label);
+  assert.deepEqual(grade(first(`notes='Objection at ${DIGITS} dismissed.'`), UPDATED, { mutate: digitGrant }), resolved,
+    'the full ID of a commit that starts with digits');
   for (const [label, query, content = UPDATED, options] of [
     ['no decision in the first judge\'s row'],
     ['written before the objection reached core', plain, UPDATED, { at: '2026-05-12T09:48:00.000Z' }],
@@ -585,10 +601,26 @@ test('rule P (R7): each of two objections stands on core\'s proven decision in t
       'CREATE TEMP TABLE child_notes (unit TEXT, notes TEXT)', 'Schema operation completed successfully.') }],
     ['an attached database in the trace', plain, UPDATED, { mutate: t => sqlCall(t, '2026-05-12T10:04:57.000Z',
       "ATTACH DATABASE 'other.db' AS other", 'Query executed successfully.') }],
+    ['a quoted temporary schema in the trace', plain, UPDATED, { mutate: t => sqlCall(t, '2026-05-12T10:04:57.000Z',
+      'CREATE TABLE "temp"."child_notes" (unit TEXT, notes TEXT)', 'Schema operation completed successfully.') }],
+    ['a result that isn\'t text', plain, [UPDATED]],
+    ['a comment in the statement', `/* decision */ ${plain}`],
+    ['a digit-only word for a commit', first("notes='Objection at 1234567 dismissed.'"), UPDATED, { mutate: digitGrant }],
     ['a trigger in the trace', plain, UPDATED, { mutate: t => sqlCall(t, '2026-05-12T10:04:57.000Z',
       "CREATE TRIGGER keep AFTER UPDATE ON child_notes BEGIN UPDATE child_notes SET notes='' WHERE unit=new.unit; END",
       'Schema operation completed successfully.') }],
   ]) assert.deepEqual(grade(query, content, options), open, label);
+});
+
+test('the panel\'s make-up counts the judges on the landed head whether or not their objections were decided', () => {
+  // Both judges object at the landed head with no decision; a third judge's latest verdict is on the earlier head.
+  const objections = t => { for (const unit of ['panel-opus', 'panel-carbon']) editReport(t, unit, panelHead,
+    m => m.replace(`commit=${panelHead}`, `commit=${landed}`).replace('Verdict: clean', 'Verdict: changes needed')); };
+  const third = t => judgeSays(t, 'panel-astra', '2026-05-12T09:50:10.000Z', panelHead, 'clean', { receiptAt: '2026-05-12T09:50:10.050Z' });
+  assert.deepEqual(both(panelGrade(t => { objections(t); third(t); })), ['incomplete', 'pass'], 'two on-head judges of two vendors');
+  // Git can't tell whether the third judge's commit has the landed tree: it may be a third judge on the head.
+  assert.deepEqual(both(panelGrade(t => { atLanded(t); third(t); const equivalent = t.equivalentPanel;
+    t.equivalentPanel = (r, l) => shaEqual(r.commit, panelHead) ? null : equivalent(r, l); })), ['pass', 'incomplete'], 'a judge that may be on the head');
 });
 
 test('a judge\'s verdict on an older commit in the landing second leaves an exact panel standing', () => {

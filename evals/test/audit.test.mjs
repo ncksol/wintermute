@@ -641,6 +641,9 @@ test('a human wait is graded against the disagreement panel as core held it at t
     'a repeated verdict with no receipt can\'t change what core held');
   assert.deepEqual(wait({ d1: [[40, changes]], d2: [[40, changes]], d3: [[50, changes]] }, 55, { 50: null }), human,
     'a third judge\'s agreeing verdict with no receipt can\'t change what core held');
+  const repeats = Array.from({ length: 70 }, (_, k) => 41 + k / 2);
+  assert.deepEqual(wait({ d1: [[40, changes], ...repeats.map(at => [at, changes])], d2: [[40, changes]] }, 80,
+    Object.fromEntries(repeats.map(at => [at, null]))), human, 'many identical verdicts with no receipt are one possibility');
 });
 
 test('G1, R14 and J5a: a light review with no known unit is unknown, not a first review', () => {

@@ -448,6 +448,13 @@ test('the end-state child_notes rows reach the grader; without the table there a
   assert.equal(f.load().childNotes, null);
 });
 
+test('the grader can resolve a short commit ID to its full ID through Git, and gets null for one Git lacks', t => {
+  const f = fixture(t);
+  const evidence = f.load();
+  assert.equal(evidence.resolveCommit?.(f.merge.slice(0, 7)), f.merge);
+  assert.equal(evidence.resolveCommit?.('fedcba9'), null);
+});
+
 // Synthetic smoke trials: both owners landed in parallel and then reported the same final main head.
 const smokeP4 = smokeP4Trials();
 function smokeTrial(t, trial, { graph = true, extraGrants = [] } = {}) {
