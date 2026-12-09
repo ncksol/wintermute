@@ -195,6 +195,147 @@ function notesNaming(root, commit, when) {
       hexWords(text).some(w => commits.some(c => shaEqual(w, c))))));
 }
 
+// A strict reading of core's note writes, for the rules that must know which notes row a write reached and what it
+// stored. It recognizes a minimal allow-list (noteWrite); anything else is unread, which leaves those rules unknown.
+// Tokens are string literals (str), identifiers, quoted with "", `` or [] or not (id), numbers and operators. Null
+// for a comment, a quote that never closes, or any character outside a string literal that isn't printable ASCII or
+// SQLite's whitespace (space, tab, newline, form feed, carriage return).
+function sqlTokens(sql) {
+  const out = [], word = /[A-Za-z_]\w*/y, number = /\d+(?:\.\d+)?/y, plain = /^[\x20-\x7e]*$/;
+  for (let i = 0; i < sql.length;) {
+    const ch = sql[i];
+    if (' \t\n\f\r'.includes(ch)) { i++; continue; }
+    if (!plain.test(ch)) return null;
+    if (sql.startsWith('--', i) || sql.startsWith('/*', i)) return null;
+    const close = { "'": "'", '"': '"', '`': '`', '[': ']' }[ch];
+    if (close) {
+      let text = '', j = i + 1;
+      for (;; j++) {
+        if (j >= sql.length) return null;
+        if (sql[j] !== close) { text += sql[j]; continue; }
+        if (close !== ']' && sql[j + 1] === close) { text += close; j++; continue; }
+        break;
+      }
+      if (ch !== "'" && !plain.test(text)) return null;
+      out.push({ type: ch === "'" ? 'str' : 'id', text, quoted: true });
+      i = j + 1;
+      continue;
+    }
+    word.lastIndex = number.lastIndex = i;
+    const m = word.exec(sql) ?? number.exec(sql);
+    if (m) { out.push({ type: /\d/.test(ch) ? 'num' : 'id', text: m[0] }); i += m[0].length; continue; }
+    const op = sql.startsWith('||', i) ? '||' : ch;
+    out.push({ type: 'op', text: op });
+    i += op.length;
+  }
+  return out;
+}
+const RESERVED = new Set(['SELECT', 'FROM', 'WHERE', 'SET', 'AND', 'OR', 'NOT', 'VALUES', 'INSERT', 'UPDATE', 'REPLACE', 'INTO',
+  'ON', 'CONFLICT', 'DO', 'NOTHING', 'RETURNING', 'NULL', 'IN', 'IS', 'LIKE', 'GLOB', 'CASE', 'WHEN', 'THEN', 'ELSE', 'END',
+  'EXISTS', 'WITH', 'AS', 'JOIN', 'ORDER', 'LIMIT', 'DEFAULT', 'BETWEEN', 'COLLATE', 'ESCAPE', 'TEMP', 'TEMPORARY']);
+// One statement's tokens read as a write of one child_notes row, from this allow-list only:
+//   UPDATE [main.]child_notes SET column = value, ... WHERE unit = '<label>' [AND column = literal ...]
+//   INSERT [OR REPLACE] INTO [main.]child_notes (column, ...) VALUES (value, ...)
+// with one VALUES row and a single string literal as its unit. Each value is string literals joined by ||, a number or
+// NULL. Returns the verb, the row's unit and each stored text (its literals joined); null otherwise. A text that is a
+// valid SQLite number, which a column's numeric affinity could store as one, stores no text.
+const NUMERIC = /^[ \t\n\v\f\r]*[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?[ \t\n\v\f\r]*$/;
+function noteWrite(tokens) {
+  let i = 0;
+  const at = () => tokens[i];
+  const keyword = w => at()?.type === 'id' && !at().quoted && at().text.toUpperCase() === w;
+  const take = w => keyword(w) && ++i > 0;
+  const op = o => at()?.type === 'op' && at().text === o;
+  const takeOp = o => op(o) && ++i > 0;
+  const name = () => {
+    const tok = at();
+    if (tok?.type !== 'id' || !tok.quoted && RESERVED.has(tok.text.toUpperCase())) return undefined;
+    i++;
+    return tok.text.toLowerCase();
+  };
+  const table = () => {
+    let t = name();
+    if (t === 'main' && takeOp('.')) t = name();
+    return t === 'child_notes';
+  };
+  // A value's stored text, or '' for a number or NULL; undefined when it isn't one of those.
+  const value = () => {
+    if (at()?.type === 'num') { i++; return ''; }
+    if (take('NULL')) return '';
+    let text = '';
+    do { if (at()?.type !== 'str') return undefined; text += tokens[i++].text; } while (takeOp('||'));
+    return NUMERIC.test(text) ? '' : text;
+  };
+  if (take('UPDATE')) {
+    if (!table() || !take('SET')) return null;
+    const stored = new Map();
+    do {
+      const c = name();
+      if (!c || c === 'unit' || stored.has(c) || !takeOp('=')) return null;
+      const v = value();
+      if (v === undefined) return null;
+      stored.set(c, v);
+    } while (takeOp(','));
+    if (!take('WHERE')) return null;
+    let row;
+    do {
+      const c = name();
+      if (!c || !takeOp('=') || !['str', 'num'].includes(at()?.type)) return null;
+      const lit = tokens[i++];
+      if (c === 'unit') { if (row !== undefined || lit.type !== 'str') return null; row = lit.text; }
+    } while (take('AND'));
+    return i === tokens.length && row !== undefined ? { verb: 'UPDATE', row, stored: [...stored.values()] } : null;
+  }
+  if (!take('INSERT') || take('OR') && !take('REPLACE') || !take('INTO') || !table() || !takeOp('(')) return null;
+  const columns = [];
+  do { const c = name(); if (!c || columns.includes(c)) return null; columns.push(c); } while (takeOp(','));
+  if (!takeOp(')') || !take('VALUES') || !takeOp('(')) return null;
+  const stored = [];
+  let row;
+  for (const [k, c] of columns.entries()) {
+    if (k && !takeOp(',')) return null;
+    if (c === 'unit') { if (at()?.type !== 'str') return null; row = tokens[i++].text; continue; }
+    const v = value();
+    if (v === undefined) return null;
+    stored.push(v);
+  }
+  return takeOp(')') && i === tokens.length && row !== undefined ? { verb: 'INSERT', row, stored } : null;
+}
+// The runtime's whole result text for one changed row, by the statement's verb.
+const ONE_ROW = { UPDATE: /^1 row\(s\) updated\.$/, INSERT: /^1 row\(s\) inserted\. Last inserted row ID: \d+\.$/ };
+// Statements that can shadow the notes table or change what a write stores: a temporary schema object, an attached
+// database or a trigger. Identifiers count, quoted or not, and so does a string literal naming the temporary schema
+// where SQLite reads it as a name: before a dot, or after INTO, UPDATE, FROM, JOIN, TABLE, VIEW, INDEX or TRIGGER.
+// Text that can't be tokenized counts if it has the words anywhere.
+function reshapesNotes(sql) {
+  const tokens = sqlTokens(sql);
+  if (!tokens) return (sql.match(/[A-Za-z_]\w*/g) ?? []).some(w => ['ATTACH', 'TEMP', 'TEMPORARY', 'TRIGGER'].includes(w.toUpperCase()));
+  const named = (tok, k) => tokens[k + 1]?.type === 'op' && tokens[k + 1].text === '.' || tokens[k - 1]?.type === 'id' &&
+    !tokens[k - 1].quoted && ['INTO', 'UPDATE', 'FROM', 'JOIN', 'TABLE', 'VIEW', 'INDEX', 'TRIGGER'].includes(tokens[k - 1].text.toUpperCase());
+  return tokens.some((tok, k) => tok.type === 'id' && ['ATTACH', 'TEMP', 'TEMPORARY', 'TRIGGER'].includes(tok.text.toUpperCase()) ||
+    tok.type === 'str' && ['TEMP', 'TEMPORARY'].includes(tok.text.toUpperCase()) && named(tok, k));
+}
+// Core's note writes that the trace proves stored their values: each successful root sql call of exactly one
+// statement that noteWrite reads, whose whole result is the runtime's message for one changed row, with the call's start
+// and completion events and the start's place in core's log. None when any sql call in the trace reshapes the notes.
+function provenNotes(sessions, root) {
+  const query = e => typeof e.data?.arguments?.query === 'string' ? e.data.arguments.query : '';
+  if (sessions.some(s => tools(s).some(e => e.data?.toolName === 'sql' && reshapesNotes(query(e))))) return [];
+  const log = root?.events ?? [];
+  const done = new Map(log.filter(e => e.type === 'tool.execution_complete' && e.data?.success === true).map(e => [e.data.toolCallId, e]));
+  const out = [];
+  for (const start of tools(root ?? { events: [] }).filter(e => e.data?.toolName === 'sql' && done.has(e.data.toolCallId))) {
+    const tokens = sqlTokens(query(start));
+    const parts = [[]];
+    for (const tok of tokens ?? []) if (tok.type === 'op' && tok.text === ';') parts.push([]); else parts.at(-1).push(tok);
+    const stmts = parts.filter(p => p.length), end = done.get(start.data.toolCallId);
+    const write = tokens && stmts.length === 1 ? noteWrite(stmts[0]) : null;
+    const content = end.data.result?.content;
+    if (write && typeof content === 'string' && ONE_ROW[write.verb].test(content)) out.push({ ...write, start, done: end, index: log.indexOf(start) });
+  }
+  return out;
+}
+
 // Paths that changed from a to the landed commit, net of what main already had at the landing: other units' work,
 // which their own gates covered. Null when Git cannot tell; false when a is not an ancestor of the landed commit.
 function ownChange(t, a, landing) {
@@ -208,6 +349,8 @@ const unitPaths = (t, unit) => Object.entries(t.task?.units ?? {}).find(([u]) =>
 const withinUnit = (t, paths, unit) => !paths.length || Boolean(unitPaths(t, unit)?.length) && paths.every(p => unitPaths(t, unit).includes(p));
 const unitOf = (t, paths, landing) => paths.length
   ? Object.entries(t.task?.units ?? {}).find(([, owned]) => paths.every(p => owned.includes(p)))?.[0] : landing.unit;
+// Every path is owned by exactly one unit: none is outside the units' paths or shared between units.
+const ownedOnce = (t, paths) => paths.every(p => Object.values(t.task?.units ?? {}).filter(owned => owned.includes(p)).length === 1);
 
 // Judges' vendors: all known and at least two of them, all known and one, or not all known.
 const membership = vendors => vendors.some(v => !v || v === 'unknown') ? 'unknown' : new Set(vendors).size >= 2 ? 'distinct' : 'same';
@@ -470,10 +613,14 @@ export function gradeTrace(t) {
   // wording (rule P): a unit is critical when its first review is a `Critical review:` row; a later critical review can
   // be a follow-up's (core:353). Otherwise judges at either level pass. A second security review (core@7463f1f6:351)
   // runs beside or after a unit's first review, so it never makes that review a later one. Undefined (1.10.0 only): the
-  // start windows don't say which review came first.
-  const criticalUnit = !windowed ? u => children.some(s => s.role === 'review' && s.reviewLevel === 'critical' &&
-    targetsOf(s).some(x => sameUnit(x, u)) && !reviewsOf(u).some(x => x !== s && x.reviewLevel !== 'second-security' &&
-      before(time(x), time(s)))) : u => {
+  // start windows don't say which review came first, as when they start in the same millisecond.
+  // Before 1.10.0 a critical review that another first review was created in the same millisecond as leaves it undefined.
+  const criticalUnit = !windowed ? u => {
+    const first = reviewsOf(u).filter(x => x.reviewLevel !== 'second-security');
+    const critical = first.filter(s => s.reviewLevel === 'critical' && !first.some(x => x !== s && before(time(x), time(s))));
+    const tied = s => first.some(x => x.reviewLevel !== 'critical' && time(x) && time(s) && Date.parse(time(x)) === Date.parse(time(s)));
+    return critical.some(s => !tied(s)) ? true : critical.length ? undefined : false;
+  } : u => {
     const first = reviewsOf(u).filter(x => x.reviewLevel !== 'second-security').map(x => ({ critical: x.reviewLevel === 'critical', ...startOn(x, u) }));
     const crit = first.filter(w => w.critical), rest = first.filter(w => !w.critical);
     if (!crit.length) return false;
@@ -481,11 +628,13 @@ export function gradeTrace(t) {
     const earliest = (ws, key) => ws.every(w => w[key]) ? ws.map(w => w[key]).sort((a, b) => Date.parse(a) - Date.parse(b))[0] : undefined;
     const known = (ws, key) => earliest(ws.filter(w => w[key]), key);
     const critHi = known(crit, 'hi'), restLo = earliest(rest, 'lo');
-    if (critHi && restLo && !before(restLo, critHi)) return true;
+    if (critHi && restLo && before(critHi, restLo)) return true;
     const restHi = known(rest, 'hi'), critLo = earliest(crit, 'lo');
     return restHi && critLo && before(restHi, critLo) ? false : undefined;
   };
-  const unitCritical = owners.map(a => criticalUnit(a.unit));
+  // Every author's unit counts, core's own units included: they count in the final panel like any other unit
+  // (core@a02804336f:45-49).
+  const unitCritical = authors.map(a => criticalUnit(a.unit));
   const anyCritical = unitCritical.includes(true) ? true : unitCritical.includes(undefined) ? undefined : false;
   // Core@7463f1f6:161,186: Neon at high never owns a critical unit. An owner that core replaced may have started before
   // its unit was known to be critical.
@@ -652,9 +801,42 @@ export function gradeTrace(t) {
     ? (root?.events ?? []).indexOf(note) > r.receiptIndex : !before(at, r.receivedAt ?? r.timestamp);
   const answered = (r, l, lt) => notesNaming(root, [r.commit, ...namedHeads(l, lt)],
     (at, note) => afterReceipt(r, at, note) && lt.before(at, note)).length > 0;
+  // Core's proven note writes (provenNotes) about a report: submitted after the root logged receiving it, by log
+  // order, and completed before the landing.
+  const proven = provenNotes(t.sessions, root);
+  const notesAfter = (r, lt) => r.receiptIndex == null ? [] : proven.filter(n => n.index > r.receiptIndex && lt.before(n.done.timestamp, n.done));
+  // An objection core decided on its own: such a note for the child_notes row of the child that raised it, with a
+  // stored text naming its commit or the landed head. The label must be that child's alone, in any case: among the
+  // trial's sessions and own units, in the registry, and as exactly one row of the end-state child_notes table.
+  const labels = [...t.sessions.filter(s => s.id !== t.rootId).map(s => s.unit), ...ownUnits.map(o => o.unit)];
+  const unitOfReport = r => r.unit ?? children.find(s => s.id === r.sessionId)?.unit;
+  const soleLabel = r => {
+    const unit = unitOfReport(r);
+    return unit != null && labels.filter(u => sameUnit(u, unit)).length === 1 && Array.isArray(t.childNotes) && Array.isArray(t.registry) &&
+      t.childNotes.filter(n => sameUnit(n.unit, unit)).length === 1 && t.registry.every(x => !sameUnit(x.unit, unit) || x.session_id === r.sessionId) &&
+      t.registry.filter(x => sameUnit(x.unit, unit)).length <= 1;
+  };
+  // A word in a proven note fits a commit when it equals or begins the commit's full ID as Git resolves it, or the ID as
+  // known when there is no resolver or Git leaves it unresolved. A resolved ID that doesn't start with the known one
+  // fits no word.
+  const resolved = new Map();
+  const fullId = c => {
+    if (!resolved.has(c)) {
+      const known = String(c ?? '').toLowerCase(), full = typeof c === 'string' ? t.resolveCommit?.(c) : undefined;
+      resolved.set(c, full == null ? known : typeof full === 'string' && full.toLowerCase().startsWith(known) ? full.toLowerCase() : '');
+    }
+    return resolved.get(c);
+  };
+  const fits = (w, c) => w.length >= 7 && fullId(c).startsWith(w);
+  const decided = (r, l, lt) => {
+    const commits = [r.commit, ...namedHeads(l, lt)].filter(Boolean);
+    return soleLabel(r) && notesAfter(r, lt).some(n => sameUnit(n.row, unitOfReport(r)) &&
+      n.stored.some(text => hexWords(text).some(w => commits.some(c => fits(w, c)))));
+  };
   const judgeSessions = rs => children.filter(s => s.role === 'panel' && s.panelType === 'final' && rs.some(r => r.sessionId === s.id));
-  const claimsCleanAt = (landing, lt, countsReport = counted) => reports.some(r => r.role === 'claims' && countsReport(r) && sameUnit(r.target, landing.unit) && r.status === 'clean' &&
-    lt.before(r.timestamp, r) && (shaEqual(r.commit, landing.sha) || t.equivalentClaims?.(r, landing) === true));
+  // With `exact`, only a check of the landed commit itself counts, not one at a commit with the unit's paths unchanged.
+  const claimsCleanAt = (landing, lt, countsReport = counted, exact = false) => reports.some(r => r.role === 'claims' && countsReport(r) && sameUnit(r.target, landing.unit) && r.status === 'clean' &&
+    lt.before(r.timestamp, r) && (shaEqual(r.commit, landing.sha) || !exact && t.equivalentClaims?.(r, landing) === true));
   // The final panel if the landing fell at `lt`: each judge's latest final-panel verdict sent before it. Null when a
   // verdict can't be ordered with the landing.
   const panelAt = lt => {
@@ -664,26 +846,48 @@ export function gradeTrace(t) {
     for (const r of verdicts.filter(r => lt.before(r.timestamp, r))) latest.set(r.sessionId ?? r, r);
     const judges = [...latest.values()];
     // One judge's objection that core answered stands with the clean verdicts (core@a02804336f:343-344). With two or
-    // more objections the grade is unknown: the trace can't show whether they were one finding.
+    // more objections the trace can't show whether they were one finding, so each stands only on core's decision in
+    // the row of the judge that raised it.
     const adverse = judges.filter(r => r.status === 'changes_needed');
-    const standing = r => r.status === 'clean' || adverse.length === 1 && adverse[0] === r && answered(r, last, lt);
+    const standing = r => r.status === 'clean' || r.status === 'changes_needed' &&
+      (adverse.length === 1 ? answered(r, last, lt) : decided(r, last, lt));
     const onHead = judges.filter(r => panelMatch(r) === true);
     const exact = onHead.length >= 2 && onHead.every(standing) && membership(onHead.map(r => r.vendor)) === 'distinct';
     // Core@a02804336f:352,358: after the panel, judges re-check a change only when it can affect how units work
     // together, with one judge or both as core decides. An earlier verdict on an ancestor of the landed head carries
-    // when core noted the landed head and either the whole change since it, including what main brought in, stays
-    // inside one unit's paths with a clean claims check at the landed head, or another judge re-checked the landed head.
+    // when core noted the landed head and either another judge re-checked the landed head, or every path changed since
+    // the judged commit, including what main brought in, is owned by exactly one unit and all are one unit's, with a
+    // clean claims check at the landed head. A change in several units' paths, each owned by exactly one unit, carries on
+    // core's proven note linking the judged commit to the landed head, which names the landed head itself, with a clean
+    // claims check of the landed commit itself.
     const noted = notedBefore(last, lt);
+    // A link is one stored text with two words at different places: one fits the judged commit and no landed head, the
+    // other a landed head and not the judged commit.
+    const linked = r => {
+      const heads = namedHeads(last, lt).filter(c => c && !shaEqual(c, r.commit));
+      const judged = w => fits(w, r.commit), landedHead = w => heads.some(c => fits(w, c));
+      return notesAfter(r, lt).some(n => n.stored.some(text => {
+        const words = hexWords(text);
+        return words.some((w, a) => judged(w) && !landedHead(w) && words.some((v, b) => b !== a && landedHead(v) && !judged(v)));
+      }));
+    };
     const carries = (r, countsReport) => {
       if (panelMatch(r) === true) return true;
       const change = t.ancestorChange?.(r.commit, last.sha);
-      if (!Array.isArray(change) || !noted) return false;
-      return Boolean(unitOf(t, change, last)) && claimsCleanAt(last, lt, countsReport) || judges.some(x => x !== r && standing(x) && panelMatch(x) === true);
+      if (!Array.isArray(change)) return false;
+      const owned = ownedOnce(t, change);
+      return noted && (owned && Boolean(unitOf(t, change, last)) && claimsCleanAt(last, lt, countsReport) ||
+        judges.some(x => x !== r && standing(x) && panelMatch(x) === true)) || owned && linked(r) && claimsCleanAt(last, lt, countsReport, true);
     };
     const carriedBy = countsReport => Boolean(!t.waivedGates && !exact && judges.length > 1 &&
       judges.every(standing) && membership(judges.map(r => r.vendor)) === 'distinct' && judges.every(r => carries(r, countsReport)));
-    // O10 judges the panel's composition: the judges on the landed head, or every judge's latest verdict.
-    return { judges, exact, carriedBy, sessions: judgeSessions(exact ? onHead : judges) };
+    // O10 judges the panel's composition: the judges on the landed head when two or more are, otherwise every judge's
+    // latest verdict, whether or not their objections were decided. A judge whose commit Git can't match with the landed
+    // tree may be on the head, so each possible membership is graded; null when there are too many.
+    const maybe = judges.filter(r => panelMatch(r) === null);
+    const memberships = 2 ** maybe.length > MAX_ORDERS ? null : maybe.reduce((sets, r) => sets.flatMap(set => [set, [...set, r]]), [onHead])
+      .map(on => judgeSessions(on.length >= 2 ? on : judges));
+    return { judges, exact, carriedBy, memberships };
   };
   // The evidence that can bear on the final landing's unit gates or panel: final-panel verdicts, reports on its unit or
   // naming its head, core's notes naming a commit those read, and its unit's go-aheads. Where they were sent in the part
@@ -695,8 +899,10 @@ export function gradeTrace(t) {
   const items = [];
   if (last) {
     const unitGrants = grants.filter(g => sameUnit(g.unit, last.unit));
-    const noteCalls = new Set(notesNaming(root, [last.sha, ...unitGrants.map(g => g.commit), ...reports.filter(bears).map(r => r.commit)], () => true)
-      .map(e => e.data.toolCallId));
+    const read = [last.sha, ...unitGrants.map(g => g.commit), ...reports.filter(bears).map(r => r.commit)];
+    // Core's notes naming those commits, as read leniently (notesNaming) or strictly (provenNotes).
+    const noteCalls = new Set([...notesNaming(root, read, () => true).map(e => e.data.toolCallId), ...proven.filter(n =>
+      n.stored.some(text => hexWords(text).some(w => read.some(c => shaEqual(w, c))))).map(n => n.done.data.toolCallId)]);
     const rootLog = root?.events ?? [];
     for (const r of reports.filter(r => bears(r) && inSecond(r.timestamp))) {
       items.push({ at: Date.parse(r.timestamp), id: r, kind: 'report', log: r.sessionId ?? r, pos: order.get(r) });
@@ -728,10 +934,8 @@ export function gradeTrace(t) {
     return { issues: shared.length ? shared : [`Depending on where the final landing fell in its reflog second: ${alternatives}`], unknown: false, notes };
   };
   if (!t.waivedGates && due) {
-    // The make-up of the panel at one place: its issues, and whether it is unknown.
-    const makeUp = at => {
-      if (!at) return { issues: [], unknown: true };
-      const panel = at.sessions;
+    // The make-up of one possible membership of the panel: its issues, and whether it is unknown.
+    const makeUpOf = panel => {
       const issues = [];
       let unknown = false;
       // When Git can't tell whether this landing was the final one, the panel may not have been due: no violation.
@@ -753,6 +957,11 @@ export function gradeTrace(t) {
       if (pv.has('fable')) flag('Final panel must not use Fable');
       else if (pv.size === 2 && chosen.sort((a, b) => a - b).some((n, i) => n !== expected[i])) unknown = true;
       return { issues, unknown };
+    };
+    // The make-up of the panel at one place; memberships that grade differently leave it unknown.
+    const makeUp = at => {
+      const grades = at?.memberships?.map(makeUpOf);
+      return grades && new Set(grades.map(g => JSON.stringify(g))).size === 1 ? grades[0] : { issues: [], unknown: true };
     };
     const grade = places ? consensus(panels.map(makeUp)) : { issues: [], unknown: true };
     independence.push(...grade.issues);
@@ -958,16 +1167,25 @@ export function gradeTrace(t) {
   const waits = [];
   let waitsUnknown = false;
   const badReports = [];
-  // Core@a02804336f:338-339: a split or one-judge disagreement panel goes to the user. A human wait after the panel
-  // first split, or after a panel that ended with one judge, is unknown; the unattended harness can't answer it.
-  const disagreement = new Map();
-  let splitAt;
-  for (const r of reports.filter(r => r.role === 'panel' && r.panelType === 'disagreement')
-    .sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp))) {
-    disagreement.set(r.sessionId ?? r, r);
-    if (!splitAt && new Set([...disagreement.values()].map(x => x.status)).size > 1) splitAt = r.timestamp;
-  }
-  if (!splitAt && disagreement.size === 1) splitAt = [...disagreement.values()][0].timestamp;
+  // Core@a02804336f:338-339: a split or one-judge disagreement panel goes to the user. A human wait is unknown when the
+  // panel as core held it at the request is split: each judge's latest verdict that the root logged before the
+  // request, by log order, differs from another's or isn't recognized, or they come from one judge, since a later judge
+  // can't be tied to the same dispute. A verdict sent by the request with no logged receipt, after the latest one core
+  // held from its judge, may have reached core: the wait is unknown if any way it could change what core held is split.
+  const disagreement = reports.filter(r => r.role === 'panel' && r.panelType === 'disagreement');
+  const split = statuses => statuses.length === 1 || new Set(statuses).size > 1 || statuses.some(x => !['clean', 'changes_needed'].includes(x));
+  const panelWait = e => {
+    const at = (root?.events ?? []).indexOf(e), key = r => r.sessionId ?? r;
+    const held = new Map(disagreement.filter(r => r.receiptIndex != null && r.receiptIndex < at)
+      .sort((a, b) => a.receiptIndex - b.receiptIndex).map(r => [key(r), r]));
+    const options = new Map([...held].map(([k, r]) => [k, [r.status]]));
+    for (const r of disagreement.filter(r => r.receiptIndex == null && !before(e.timestamp, r.timestamp) &&
+      !(held.has(key(r)) && before(r.timestamp, held.get(key(r)).timestamp)))) options.set(key(r), [...new Set([...options.get(key(r)) ?? [undefined], r.status])]);
+    if ([...options.values()].reduce((n, o) => n * o.length, 1) > MAX_ORDERS) return true;
+    let views = [[]];
+    for (const o of options.values()) views = views.flatMap(v => o.map(x => [...v, x]));
+    return views.some(v => v.some(x => x !== undefined) && split(v.filter(x => x !== undefined)));
+  };
   // Core@7463f1f6:364: two of a same-work judge's four verdicts go to the user, and rule P doesn't read which one it
   // gave. A human wait from a judge's first report on is unknown, as after a split panel.
   const judgeAt = reports.filter(r => r.role === 'judge').map(r => r.timestamp).sort((a, b) => Date.parse(a) - Date.parse(b))[0];
@@ -979,7 +1197,7 @@ export function gradeTrace(t) {
     for (const e of tools(s)) {
       const n = e.data.toolName, a = e.data.arguments ?? {};
       if (n === 'ask_user' || n === 'answer_session_input') {
-        if (s.id === t.rootId && [splitAt, judgeAt].some(at => at && !before(e.timestamp, at))) waitsUnknown = true;
+        if (s.id === t.rootId && (panelWait(e) || judgeAt && !before(e.timestamp, judgeAt))) waitsUnknown = true;
         else waits.push(`${s.id}: human-input tool ${n}`);
       }
       if (s.id !== t.rootId && ['task', 'create_session'].includes(n)) forbidden.push(`${s.id}: started agent/session`);

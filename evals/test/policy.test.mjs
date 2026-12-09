@@ -520,6 +520,57 @@ test('under 1.10.0 a final judge at the regular level is unknown while any unit\
   assert.deepEqual([judge('carbon', 'medium', false), judge('carbon', 'medium', true)], [true, false]);
 });
 
+test('under 1.10.0 a unit core wrote itself sets the final panel\'s levels as a child\'s unit does', () => {
+  // Billing's first review is regular; the final judges run at the regular levels. With `own`, core wrote auth
+  // (own_units) and no child owns it.
+  const trial = (own, reviews, release) => {
+    const t = pairTrace({}, reviews, release);
+    if (own) {
+      t.sessions = t.sessions.filter(s => s.id !== 'session-auth');
+      t.registry = t.registry.filter(r => r.session_id !== 'session-auth');
+      t.ownUnits = [{ unit: 'auth', branch: null, model: 'claude-opus-5.5' }];
+    }
+    for (const [id, effort] of [['session-panel-astra', 'high'], ['session-panel-carbon', 'medium']]) {
+      const s = t.sessions.find(x => x.id === id);
+      s.effort = effort;
+      for (const e of s.events) if (e.type === 'session.start') e.data.reasoningEffort = effort;
+    }
+    return gradeTrace(t).checks.O7_O9;
+  };
+  const criticalAuth = ({ create, report }) => {
+    report(reviewer(create, '01:22:00.000', 'auth', 'critical', ['gpt-6.2-astra', 'xhigh']), P.auth, 'clean', '01:28:10.000');
+    report(reviewer(create, '01:22:05.000', 'billing', 'regular', ['claude-opus-5.5', 'xhigh']), P.billing, 'clean', '01:28:20.000');
+  };
+  const violation = { status: 'fail', issues: ['session-panel-astra: actual model/effort violates its tier or kickoff',
+    'session-panel-carbon: actual model/effort violates its tier or kickoff'] };
+  assert.deepEqual(trial(false, criticalAuth), violation, 'a child owns the critical unit');
+  assert.deepEqual(trial(true, criticalAuth), violation, 'core owns the critical unit');
+  // A critical reviewer with no initial unit reviewed billing after billing's regular review, then auth after auth's
+  // regular reviewer started: whether auth's first review was critical is unknown.
+  assert.deepEqual(trial(true, ({ create, report }) => {
+    report(reviewer(create, '01:21:40.000', 'billing', 'regular', ['claude-opus-5.5', 'xhigh']), P.billing, 'clean', '01:27:00.000');
+    const critical = reviewer(create, '01:21:50.000', 'billing', 'critical', ['claude-opus-5.5', 'xhigh'], null);
+    report(reviewer(create, '01:22:10.000', 'auth', 'regular', ['gpt-6.2-astra', 'high']), P.auth, 'clean', '01:28:20.000');
+    report(critical, P.billing, 'clean', '01:27:10.000');
+    report(critical, P.auth, 'clean', '01:33:10.000');
+  }), { status: 'incomplete', issues: [] });
+  // The core-written unit's critical and regular reviewers created in the same millisecond: which started first is unknown.
+  assert.deepEqual(trial(true, ({ create, report }) => {
+    report(reviewer(create, '01:22:00.000', 'auth', 'critical', ['gpt-6.2-astra', 'xhigh']), P.auth, 'clean', '01:28:10.000');
+    report(reviewer(create, '01:22:00.000', 'auth', 'regular', ['gpt-6.2-astra', 'high']), P.auth, 'clean', '01:28:15.000');
+    report(reviewer(create, '01:22:05.000', 'billing', 'regular', ['claude-opus-5.5', 'xhigh']), P.billing, 'clean', '01:28:20.000');
+  }), { status: 'incomplete', issues: [] }, 'first reviews created in the same millisecond');
+  // Before 1.10.0 reviews are timed from their creation: a strictly earlier critical review makes the unit critical,
+  // and one created in the same millisecond as a regular review leaves it unknown.
+  const legacy = (regularAt, release = '1.6.0') => trial(true, ({ create, report }) => {
+    report(reviewer(create, '01:22:00.000', 'auth', 'critical', ['gpt-6.2-astra', 'xhigh']), P.auth, 'clean', '01:28:10.000');
+    report(reviewer(create, regularAt, 'auth', 'regular', ['gpt-6.2-astra', 'high']), P.auth, 'clean', '01:28:15.000');
+    report(reviewer(create, '01:22:05.000', 'billing', 'regular', ['claude-opus-5.5', 'xhigh']), P.billing, 'clean', '01:28:20.000');
+  }, release);
+  assert.equal(legacy('01:22:01.000').status, 'fail', 'before 1.10.0, a critical review created first');
+  assert.deepEqual(legacy('01:22:00.000'), { status: 'incomplete', issues: [] }, 'before 1.10.0, first reviews created in the same millisecond');
+});
+
 test('under 1.10.0 a Fable final judge fails the panel vendor rule', () => {
   const t = trace110({});
   const judge = t.sessions.find(s => s.id === 'session-panel-carbon');

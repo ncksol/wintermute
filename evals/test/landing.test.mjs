@@ -443,6 +443,25 @@ test('D28: a session database without a children table is graded, not a crash', 
   assert.equal(checks.O16.status, 'incomplete');
 });
 
+test('the end-state child_notes rows reach the grader; without the table there are none to read', t => {
+  const f = fixture(t);
+  const units = f.load().childNotes?.map(n => n.unit);
+  assert.ok(units?.length > 0 && units.every(u => typeof u === 'string'), 'the rows the database holds');
+  const db = new DatabaseSync(path.join(f.dir, 'session-state', f.load().rootId, 'session.db'));
+  db.exec('DROP TABLE child_notes');
+  db.close();
+  assert.equal(f.load().childNotes, null);
+});
+
+test('the grader can resolve a short commit ID to its full ID through Git, and gets null for one Git lacks', t => {
+  const f = fixture(t);
+  const evidence = f.load();
+  assert.equal(evidence.resolveCommit?.(f.merge.slice(0, 7)), f.merge);
+  assert.equal(evidence.resolveCommit?.('fedcba9'), null);
+  fs.rmSync(path.join(f.dir, 'origin-check.git'), { recursive: true, force: true });
+  assert.equal(evidence.resolveCommit(f.merge.slice(0, 7)), null, 'a failing Git call is unresolved, not an error');
+});
+
 // Synthetic smoke trials: both owners landed in parallel and then reported the same final main head.
 const smokeP4 = smokeP4Trials();
 function smokeTrial(t, trial, { graph = true, extraGrants = [] } = {}) {
