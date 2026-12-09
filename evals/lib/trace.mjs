@@ -246,19 +246,20 @@ function simpleCommandLists(source, powershell) {
 function unresolvedPorcelain(source) {
   if (typeof source !== 'string') return null;
   const text = source.replace(/[\\`]\r?\n|['"\\`]/g, '');
+  const git = /\bgit\b/i.test(text);
   const dynamic = /(?:^|[;&|\n])[ \t]*(?:(?:do|then|else)[ \t]+)?\$/.test(text) ||
-    text.includes('$') && /\bgit(?:\.exe)?\b/i.test(text);
-  return /status|porcelain/i.test(text) || dynamic ? null : false;
+    text.includes('$') && git;
+  return /\bporcelain\b/i.test(text) || git && /\bstatus\b/i.test(text) || dynamic ? null : false;
 }
 
-function porcelainArgv(argv, powershell) {
+function porcelainArgv(argv, powershell, possiblePipeInput) {
   const program = argv[0], git = /(?:^|[\\/])git(?:\.exe)?$/i;
   if (program === null) return null;
   const unknown = () => argv.includes(null) ? null : unresolvedPorcelain(argv.join(' '));
   if (!(powershell ? git : /(?:^|\/)git$/).test(program)) {
     if (/(?:^|[\\/])(?:echo|printf|grep|rg|write-output)(?:\.exe)?$/i.test(program)) return false;
     if (/(?:^|[\\/])(?:sh|bash|dash|zsh|ksh|pwsh|powershell|env|sudo|xargs)(?:\.exe)?$/i.test(program) ||
-      argv.some(arg => git.test(arg))) return unknown();
+      argv.some(arg => git.test(arg))) return possiblePipeInput ? null : unknown();
     return false;
   }
   let i = 1;
@@ -278,17 +279,19 @@ function porcelainArgv(argv, powershell) {
 function porcelainCall(command, shell) {
   const powershell = shell === 'powershell';
   const lists = simpleCommandLists(command, powershell);
-  if (!lists) return unresolvedPorcelain(command);
+  const unresolved = unresolvedPorcelain(command);
+  if (!lists) return unresolved;
   let possible = false;
   for (const [i, list] of lists.entries()) {
     // Exit 0 proves that all commands in a final && chain ran. It says nothing about a skipped || branch.
     const allRan = i === lists.length - 1 && !list.some(({ op }) => op === '||');
     let guarded = false;
-    for (const { argv, op } of list) {
+    for (const [j, { argv, op }] of list.entries()) {
       const name = powershell ? argv[0]?.toLowerCase() : argv[0];
       if (/^(?:if|then|else|elif|for|while|until|case|select|function|eval|exec|exit|return|source|\.|!|time|command|builtin|alias|set-alias|throw)$/.test(name) ||
-        /^[A-Za-z_]\w*=/.test(name)) return unresolvedPorcelain(command);
-      const match = porcelainArgv(argv, powershell);
+        /^[A-Za-z_]\w*=/.test(name)) return unresolved;
+      // A launcher can read the command or its arguments from a pipe instead of its own argv.
+      const match = porcelainArgv(argv, powershell, list[j - 1]?.op === '|' && unresolved === null);
       if (match && (!guarded || allRan)) return true;
       possible ||= match !== false;
       guarded ||= op === '||' || op === '&&';
