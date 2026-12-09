@@ -256,33 +256,67 @@ export function gradeTrace(t) {
   // From 1.10.0 a reviewer reused on other units (core@7463f1f6:350) counts from a start window on each. Core assigns
   // its initial unit, the one its base branch identifies, at creation; when it gave it a later unit is unrecorded (rule
   // P: core's messages are free text), so that start lies between the reviewer's creation and its first report on the
-  // unit. A reviewer with no initial unit and one target is taken to have started on it at creation. Earlier releases
-  // time every review from its creation, as they always have.
+  // unit. A reviewer with no initial unit and one target is taken to have started on it at creation. For unit
+  // criticality and second security reviews, start windows apply from 1.10.0 (earlier releases time unit criticality
+  // from reviewer creation); light/fuller review ordering uses report times and known assignments across all releases.
   const windowed = rules === PINNED_1_10;
   const firstOn = (s, u) => (t.reports ?? []).filter(r => r.sessionId === s.id && r.timestamp && sameUnit(r.target, u))
     .map(r => r.timestamp).sort((a, b) => Date.parse(a) - Date.parse(b))[0];
   const startOn = (s, u) => (s.target ? sameUnit(s.target, u) : targetsOf(s).length === 1 && sameUnit(targetsOf(s)[0], u))
     ? { lo: time(s), hi: time(s) } : { lo: time(s), hi: firstOn(s, u) };
   // Core@a02804336f:152: a light review follows an earlier regular, critical or security review of the same unit and is
-  // never its first review. Order by attributable report times and known assignment windows (startOn): true when a
-  // fuller review clearly precedes the light review, false when every fuller review is clearly later (or none applies),
-  // and undefined when intervals overlap or timing/attribution is incomplete.
+  // never its first review. Order by attributable report times and known assignment windows: true when a fuller review
+  // clearly precedes the light review, false when every fuller review is clearly later (or none applies), and undefined
+  // when intervals overlap or timing/attribution is incomplete. When a session has no known initial unit (s.target),
+  // its start window spans creation to its first attributable report on the unit so unitless reports cannot hide an
+  // earlier assignment to another unit.
   const isFuller = x => x.role === 'review' && ['regular', 'critical', 'security'].includes(x.reviewLevel);
+  const reviewWindow = (s, u) => s.target && sameUnit(s.target, u)
+    ? { lo: time(s), hi: time(s) } : { lo: time(s), hi: firstOn(s, u) };
+  const coreSent = new Set((root?.events ?? []).filter(e => e.type === 'tool.execution_complete' && e.data?.success === true).map(e => e.data.toolCallId));
+  const assignmentsTo = s => {
+    const sent = tools(root ?? { events: [] }).filter(e => e.data.toolName === 'send_session_message' &&
+      e.data.arguments?.session_id === s.id && coreSent.has(e.data.toolCallId) && e.timestamp).map(e => e.timestamp);
+    const received = (s.events ?? []).filter(e => e.type === 'user.message' && e.timestamp &&
+      (!time(s) || before(time(s), e.timestamp))).map(e => e.timestamp);
+    return [...sent, ...received].sort((a, b) => Date.parse(a) - Date.parse(b));
+  };
+  const lightReview = (u, light, report) => {
+    if (!light) return { key: report, lo: undefined, hi: undefined, rep: report?.timestamp };
+    const onUnit = (t.reports ?? []).filter(r => r.sessionId === light.id && r.timestamp && sameUnit(r.target, u))
+      .sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
+    if (!report) return { key: `${light.id}:${onUnit[0]?.timestamp ?? ''}`, ...reviewWindow(light, u), rep: onUnit[0]?.timestamp };
+    const sameCommit = report.commit ? onUnit.find(x => x.commit && shaEqual(x.commit, report.commit)) : undefined;
+    const base = sameCommit && before(sameCommit.timestamp, report.timestamp) ? sameCommit : report;
+    const msgs = assignmentsTo(light);
+    let idx = onUnit.findIndex(x => x === base);
+    if (idx < 0) idx = onUnit.findIndex(x => x.timestamp === base.timestamp);
+    if (idx <= 0) return { key: `${light.id}:${(onUnit[0] ?? base).timestamp}`, ...reviewWindow(light, u), rep: (onUnit[0] ?? base).timestamp };
+    let msgsBefore = [];
+    while (idx > 0) {
+      const between = msgs.filter(ts => before(onUnit[idx - 1].timestamp, ts) && before(ts, onUnit[idx].timestamp));
+      if (between.length) { msgsBefore = between; break; }
+      idx--;
+    }
+    const runFirst = onUnit[idx];
+    const win = idx === 0 ? reviewWindow(light, u) : { lo: msgsBefore[0], hi: msgsBefore.at(-1) };
+    return { key: `${light.id}:${runFirst.timestamp}`, ...win, rep: runFirst.timestamp };
+  };
   const compareFuller = (f, l) => {
     if (f.rep && l.lo && before(f.rep, l.lo)) return 'before';
-    if (f.rep && l.rep && before(f.rep, l.rep) && (!l.lo && !l.hi || f.hi && l.lo && !before(l.lo, f.hi))) return 'before';
+    if (f.rep && l.rep && before(f.rep, l.rep) && (!l.lo && !l.hi && !f.lo && !f.hi || f.hi && l.lo && !before(l.lo, f.hi))) return 'before';
     if (l.rep && f.lo && before(l.rep, f.lo)) return 'after';
-    if (l.hi && f.lo && before(l.hi, f.lo) && (!l.rep || !f.rep || before(l.rep, f.rep))) return 'after';
+    if (l.hi && f.lo && before(l.hi, f.lo) && l.rep && f.rep && before(l.rep, f.rep)) return 'after';
     if (!l.lo && !l.hi && !f.lo && !f.hi && l.rep && f.rep && before(l.rep, f.rep)) return 'after';
     return 'unknown';
   };
-  const priorFuller = (u, light, lightAt = light && firstOn(light, u)) => {
+  const priorFuller = (u, light, report) => {
     if (u === undefined) return undefined;
-    const l = light ? { ...startOn(light, u), rep: lightAt } : { lo: undefined, hi: undefined, rep: lightAt };
+    const l = lightReview(u, light, report);
     if (!l.rep && !l.lo) return undefined;
     const fullerSessions = reviewsOf(u).filter(x => x !== light && isFuller(x));
     const sessionIds = new Set(fullerSessions.map(x => x.id));
-    const candidates = fullerSessions.map(x => ({ ...startOn(x, u), rep: firstOn(x, u) }));
+    const candidates = fullerSessions.map(x => ({ ...reviewWindow(x, u), rep: firstOn(x, u) }));
     for (const r of (t.reports ?? []).filter(r => isFuller(r) && sameUnit(r.target, u) && !sessionIds.has(r.sessionId))) {
       candidates.push({ lo: undefined, hi: undefined, rep: r.timestamp });
     }
@@ -291,7 +325,7 @@ export function gradeTrace(t) {
     if (outcomes.includes('unknown')) return undefined;
     const unattributed = children.some(x => x !== light && isFuller(x) && !targetsOf(x).length &&
       (!l.rep || !time(x) || !before(l.rep, time(x)))) ||
-      (t.reports ?? []).some(r => isFuller(r) && r.target == null && !sessionIds.has(r.sessionId) &&
+      (t.reports ?? []).some(r => r.sessionId !== light?.id && isFuller(r) && r.target == null &&
         (!l.rep || !r.timestamp || !before(l.rep, r.timestamp)));
     return unattributed ? undefined : false;
   };
@@ -635,12 +669,28 @@ export function gradeTrace(t) {
     return unsettledUnit.some(r => r.status !== 'changes_needed') ? 'unknown' : `${landing.sha}: missing clean ${role} before landing`;
   };
   const unitGate = (landing, lt, noted, notedNear, role, countsReport, judges) => {
-    const lightPrior = new Map(role === 'review' ? reports.filter(r => r.role === 'review' && r.reviewLevel === 'light' && sameUnit(r.target, landing.unit))
-      .map(r => [r, priorFuller(landing.unit, children.find(s => s.id === r.sessionId), r.timestamp)]) : []);
-    const strict = unitGateWith(landing, lt, noted, notedNear, role, countsReport, judges, r => r.reviewLevel !== 'light' || lightPrior.get(r) === true);
-    if (![...lightPrior.entries()].some(([r, p]) => p === undefined && !lt.after(r.timestamp, r))) return strict;
-    const lenient = unitGateWith(landing, lt, noted, notedNear, role, countsReport, judges, r => r.reviewLevel !== 'light' || lightPrior.get(r) !== false);
-    return strict === lenient ? strict : 'unknown';
+    const lightReports = role === 'review' ? reports.filter(r => r.role === 'review' && r.reviewLevel === 'light' && sameUnit(r.target, landing.unit)) : [];
+    const lightPrior = new Map(), lightGroup = new Map();
+    for (const r of lightReports) {
+      const s = children.find(c => c.id === r.sessionId);
+      lightPrior.set(r, priorFuller(landing.unit, s, r));
+      lightGroup.set(r, lightReview(landing.unit, s, r).key);
+    }
+    const uncertain = [...new Set(lightReports.filter(r => lightPrior.get(r) === undefined && !lt.after(r.timestamp, r)).map(r => lightGroup.get(r)))];
+    if (!uncertain.length) return unitGateWith(landing, lt, noted, notedNear, role, countsReport, judges,
+      r => r.reviewLevel !== 'light' || lightPrior.get(r) === true);
+    if (uncertain.length > 10) return 'unknown';
+    let firstResult, firstGrade;
+    for (let mask = 0; mask < (1 << uncertain.length); mask++) {
+      const allowed = new Set(uncertain.filter((_, i) => mask & (1 << i)));
+      const res = unitGateWith(landing, lt, noted, notedNear, role, countsReport, judges,
+        r => r.reviewLevel !== 'light' || lightPrior.get(r) === true || allowed.has(lightGroup.get(r)));
+      const grade = res === 'pass' || res === 'unknown' ? res : 'fail';
+      if (grade === 'unknown') return 'unknown';
+      if (firstGrade === undefined) { firstGrade = grade; firstResult = res; }
+      else if (grade !== firstGrade) return 'unknown';
+    }
+    return firstResult;
   };
   // One landing's unit gates had it fallen at `lt`, judged with the final panel's `judges` there: their issues, whether
   // they are unknown, and notes on why.
@@ -699,7 +749,6 @@ export function gradeTrace(t) {
   // check main (a new session or a message to an existing one), and before its completion report core received that
   // checker's clean verdict naming the landed commit. Core skipping it is a violation; anything in between is unknown.
   const boundary = coreCompletionReport(root?.events);
-  const coreSent = new Set((root?.events ?? []).filter(e => e.type === 'tool.execution_complete' && e.data?.success === true).map(e => e.data.toolCallId));
   const askedAt = s => [s.requestedAt, ...tools(root ?? { events: [] }).filter(e => e.data?.toolName === 'send_session_message' &&
     e.data.arguments?.session_id === s.id && coreSent.has(e.data.toolCallId)).map(e => e.timestamp)].filter(Boolean)
     .sort((a, b) => Date.parse(a) - Date.parse(b));

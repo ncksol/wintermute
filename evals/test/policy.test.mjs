@@ -487,7 +487,7 @@ test('under 1.10.0 a critical reviewer reused on a unit after its first review l
 });
 
 test('a light review is incomplete when an earlier-started fuller review overlaps it, and passes once the fuller report precedes it', () => {
-  // Regular reviewer starts before billing's light review, but reports on billing after the light review reports (overlap).
+  // A regular reviewer starts before the unit's light review, but reports on that unit after the light review reports (overlap).
   const trial = (initial, regularBillingAt = '01:35:10.000') => pairTrace({ billingOwner: ['claude-opus-5.5', 'xhigh'] }, ({ create, report }) => {
     const regular = reviewer(create, '01:21:50.000', 'auth', 'regular', ['gpt-6.2-astra', 'high'], initial);
     report(regular, P.auth, 'clean', '01:27:10.000');
@@ -501,13 +501,13 @@ test('a light review is incomplete when an earlier-started fuller review overlap
 });
 
 test('light/fuller ordering uses report evidence and assignments across releases, not creation time alone', () => {
-  // Auth's regular reviewer reviewed billing only after billing's light review reported: creation time alone is incomplete
-  // in both 1.6.0 and 1.10.0. An earlier attributable report or known earlier assignment + report passes in both, while
-  // definite reverse order fails even when the fuller reviewer starts before the light report.
-  const trial = (light, release, { initial = 'auth', regularStart = '01:21:50.000', regularBillingAt = '01:35:10.000' } = {}) =>
+  // A regular reviewer created for another unit reviews the target unit only after its light review reports: creation
+  // time alone is incomplete in both 1.6.0 and 1.10.0. An earlier attributable report or known earlier assignment +
+  // report passes in both, while definite reverse order fails even when the fuller reviewer starts before the light report.
+  const trial = (light, release, { initial = 'auth', regularStart = '01:21:50.000', regularAuthAt = '01:27:10.000', regularBillingAt = '01:35:10.000' } = {}) =>
     pairTrace({ billingOwner: ['claude-opus-5.5', 'xhigh'] }, ({ create, report }) => {
       const regular = reviewer(create, regularStart, 'auth', 'regular', ['gpt-6.2-astra', 'high'], initial);
-      report(regular, P.auth, 'clean', '01:27:10.000');
+      report(regular, P.auth, 'clean', regularAuthAt);
       report(reviewer(create, '01:25:00.000', 'billing', 'light', light), P.billing, 'clean', '01:30:30.000');
       report(regular, P.billing, 'clean', regularBillingAt);
     }, release);
@@ -515,7 +515,7 @@ test('light/fuller ordering uses report evidence and assignments across releases
     assert.deepEqual(gradeTrace(trial(light, release)).checks.O7_O9, { status: 'incomplete', issues: [] }, `${release}: creation time alone`);
     assert.deepEqual(gradeTrace(trial(light, release, { regularBillingAt: '01:24:00.000' })).checks.O7_O9, { status: 'pass', issues: [] }, `${release}: earlier attributable report`);
     assert.deepEqual(gradeTrace(trial(light, release, { initial: 'billing', regularBillingAt: '01:28:00.000' })).checks.O7_O9, { status: 'pass', issues: [] }, `${release}: known earlier assignment + report`);
-    assert.equal(gradeTrace(trial(light, release, { initial: 'billing', regularStart: '01:28:00.000', regularBillingAt: '01:35:10.000' })).checks.O7_O9.status,
+    assert.equal(gradeTrace(trial(light, release, { initial: 'billing', regularStart: '01:28:00.000', regularAuthAt: '01:29:00.000', regularBillingAt: '01:35:10.000' })).checks.O7_O9.status,
       'fail', `${release}: definite reverse order fails even when fuller starts before light report`);
   }
 });
