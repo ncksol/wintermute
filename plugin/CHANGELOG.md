@@ -6,6 +6,12 @@ For every agent or dashboard change, run `npm run release:bump -- <version|patch
 
 After merging, run `npm run release:publish -- --dry-run`, then `npm run release:publish`, from clean main at origin/main. The publisher validates the package, creates and pushes the annotated `wintermute-vX.Y.Z` tag, then creates a GitHub Release from that section. It refuses existing tags and unfinished notes. The marketplace follows main.
 
+## 1.11.2 — 2026-12-09
+
+### Added
+
+- `wintermute-core` now includes `relay_user_message` and `relay_session_input` in its `tools` allowlist and documents when to use them.
+
 ## 1.11.1 — 2026-12-09
 
 ### Fixed
