@@ -856,10 +856,11 @@ unknown vendors, are incomplete. When Git can't tell whether a landing put every
 target on main, the panel and the main check may not have been due, so their
 absence is incomplete, never a violation. O10 grades the panel's make-up whether
 or not it stood: the judges on the landed head when two or more are, otherwise
-every judge's latest verdict, whether or not core's decisions on their
-objections are proven. A judge whose commit Git can't match with the landed tree
-may be on the head, and the make-up is incomplete when the possible memberships
-grade differently. The panel needs two judges from the two known vendors that
+every judge's latest verdict. If a note might answer an objection and change
+whether the on-head panel stands, O10 grades both sets of judges. A judge whose
+commit Git can't match with the landed tree may be on the head, and the make-up
+is incomplete when the possible memberships grade differently. The panel needs
+two judges from the two known vendors that
 wrote the fewest units, excluding failed, closed and replaced owners and
 `own_units` entries superseded by a live child owner of the same unit. Judges need
 the critical levels only when a unit's first review is a `Critical review:` row,
@@ -871,9 +872,47 @@ levels is incomplete.
 
 Notes. Core's notes about a commit are the successful root `sql` INSERT, UPDATE
 or REPLACE statements of `child_notes` or `own_units` (after any comments or a
-`WITH` clause) with a value naming the landed commit or the head core
-authorized, in any column. Only that such a note exists counts, never what it
-says.
+`WITH` clause) that name the landed commit or the head core authorized. Only
+that such a note exists counts, never what it says. A note that takes no value
+from stored data names a commit when one of its string values does, wherever
+that string is, in a condition too; in a failed call it never counts. A note
+that takes a value from stored data (a FROM in what it inserts, or in an
+UPDATE's SET clause) gets no credit for its string values, and the `sql` tool
+records only a row count for it. It names a commit only when a later read shows
+that commit in a column the note wrote, in the row it wrote, and all of these
+hold:
+- The note is a plain UPDATE, or a plain INSERT with a column list, that names
+  no column twice: no REPLACE, OR clause, upsert or RETURNING.
+- The read is `SELECT *` or a list of bare column names from that table alone,
+  with no aliases, operators or value words such as `current_timestamp`, and
+  its printed headings are the columns it names. It is filtered only by
+  `column = value` terms joined by AND, and perhaps ordered.
+- The note reports exactly one row changed, and the read prints exactly one
+  row, picked by its key: the UPDATE's own key, or values the INSERT wrote as
+  they are.
+- Each is the only statement of its call, neither call overlaps another `sql`
+  call, and nothing that could change the table runs between them.
+- An append (`col = col || …`) counts only past the value that such a read of
+  that one row showed just before it.
+- No `sql` call in the trial names, outside string values, a temporary or
+  attached schema, a trigger, a view, a rollback or savepoint, a foreign key or
+  a conflict clause (`TEMP`, `TEMPORARY`, `ATTACH`, `TRIGGER`, `VIEW`,
+  `ROLLBACK`, `SAVEPOINT`, `REFERENCES`, `FOREIGN`, `foreign_keys`, `CONFLICT`
+  or `REPLACE`, quoted or not; `REPLACE` also covers REPLACE INTO and the
+  `replace()` function).
+
+The grader reads only complete printed rows; a value that holds a pipe or a line
+break leaves the output unread. A note that takes stored values names no other
+commit when such reads show every column it wrote. Otherwise, or when its call
+failed and may have run it, it may name any commit, so where it could decide a
+re-check, a finding or the panel's make-up, the check is incomplete. A write to
+a table the grader can't place (another schema, or a name in single quotes,
+which SQLite also accepts) counts the same way when it takes stored values or
+names the commit in a string, and so does any statement the grader can't read
+or that is over 4,000,000 characters long. A selected note that printed a count
+of 0 rows counts for nothing; a note that takes no stored values counts whatever
+count it printed. The grader recognises `child_notes` and `own_units` bare or in
+double quotes, backticks or brackets, unqualified or in the `main` schema.
 
 Proven notes. The rules for a panel verdict that carries across units and for
 separate objections need to know which row a note reached and what it stored, so
@@ -1020,6 +1059,7 @@ are not graded.
 Known limits, by design:
 - A checker can report clean without having tested main, and a reviewer or claims checker can report a follow-up clean without inspecting it; the grade trusts delivered verdicts.
 - Rule P: any note naming the commit counts as core's decision, even a status update or one that says a re-check is still needed; the grader trusts core's recorded judgement and can't verify it.
+- A note that takes no stored values counts with the commit in any string value, even one in a condition.
 - From plugin 1.5.2, a reused claims checker is found by the commits its reports name: core asking the same checker to refresh its claims on the same commit, before the landing, looks like a repeated report and still counts.
 - Two judges' objections stand on core's decision in each judge's own row: the grader can't tell when both raised the same finding, which must be fixed, and a single note answering both leaves the panel incomplete. Only proven notes (see Notes) count for these decisions and for cross-unit carry-over; any other note leaves them incomplete.
 - A note that only the strict reading proves joins the landing's placement only when that reading accepts it, veto included. In a millisecond of the push's reflog second dense enough to reach the 64-order bound, that can change which landing places are graded; no case is known where it turns an incomplete check into a pass.

@@ -142,32 +142,77 @@ function statements(sql) {
   }
   return [...out, current];
 }
-// A statement's main verb and the text after it: its first word, or after a WITH clause the first verb outside
-// brackets and strings.
-function verb(statement) {
-  const s = `${statement} `;
-  let depth = 0, quoted = false, word = '', first;
-  for (let i = 0; i < s.length; i++) {
-    const ch = s[i];
-    if (ch === "'") quoted = !quoted;
-    if (!quoted && /\w/.test(ch)) { word += ch; continue; }
-    if (word && !depth) {
-      const w = word.toUpperCase();
-      if (!first) { first = w; if (w !== 'WITH') return { verb: w, rest: s.slice(i) }; }
-      else if (['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'REPLACE', 'VALUES'].includes(w)) return { verb: w, rest: s.slice(i) };
-    }
-    word = '';
-    if (!quoted && ch === '(') depth++;
-    if (!quoted && ch === ')') depth--;
+const NOTE_TABLES = ['child_notes', 'own_units'];
+// SQL tokens: string values, identifiers (bare or quoted, in lower case; a bare one is also a keyword), numbers and
+// operators. Null when a string or a quoted identifier isn't closed.
+const TOKEN = /\s+|'((?:[^']|'')*)'|"((?:[^"]|"")*)"|`((?:[^`]|``)*)`|\[([^\]]*)\]|([A-Za-z_\u0080-\uffff][\w$\u0080-\uffff]*)|(\d+(?:\.\d+)?)|(\|\||[<>!=]=|<>|\S)/y;
+function tokenize(sql) {
+  const out = [];
+  TOKEN.lastIndex = 0;
+  while (TOKEN.lastIndex < sql.length) {
+    const m = TOKEN.exec(sql);
+    if (!m) return null;
+    if (m[1] != null) out.push({ str: m[1].replace(/''/g, "'") });
+    else if (m[2] != null) out.push({ id: m[2].replace(/""/g, '"').toLowerCase(), quoted: true });
+    else if (m[3] != null) out.push({ id: m[3].replace(/``/g, '`').toLowerCase(), quoted: true });
+    else if (m[4] != null) out.push({ id: m[4].toLowerCase(), quoted: true });
+    else if (m[5]) out.push({ id: m[5].toLowerCase(), word: m[5].toUpperCase() });
+    else if (m[6]) out.push({ num: m[6] });
+    else if (m[7]) { if ('\'"`['.includes(m[7])) return null; out.push({ op: m[7] }); }
   }
-  return { verb: first, rest: '' };
+  return out;
 }
-// The table an INSERT [OR …] INTO, REPLACE INTO or UPDATE [OR …] writes: core's notes, or its own units (core@a02804336f:357).
-const writesNotes = statement => {
-  const { verb: v, rest } = verb(statement);
-  return ['INSERT', 'UPDATE', 'REPLACE'].includes(v) &&
-    /^\s*(?:OR\s+\w+\s+)?(?:INTO\s+)?(?:\w+\.)?["`[]?(?:child_notes|own_units)["`\]]?(?![\w.])/i.test(rest);
-};
+const kw = (t, ...words) => words.includes(t?.word);
+// The position of a statement's main verb: its first word, or after a WITH clause the first verb outside brackets.
+function verbAt(ts) {
+  if (!kw(ts[0], 'WITH')) return ts.length ? 0 : -1;
+  for (let i = 1, depth = 0; i < ts.length; i++) {
+    if (ts[i].op === '(') depth++;
+    else if (ts[i].op === ')') depth--;
+    else if (!depth && kw(ts[i], 'SELECT', 'INSERT', 'UPDATE', 'DELETE', 'REPLACE', 'VALUES')) return i;
+  }
+  return -1;
+}
+// The first position from `i` where a token outside brackets passes `stop`, or the end.
+function until(ts, i, stop) {
+  for (let depth = 0; i < ts.length; i++) {
+    if (!depth && stop(ts[i])) break;
+    if (ts[i].op === '(') depth++;
+    else if (ts[i].op === ')') depth--;
+  }
+  return i;
+}
+// The items separated by commas outside brackets from `i` up to the first such token that passes `stop`, and its position.
+function split(ts, i, stop) {
+  const items = [];
+  for (;;) {
+    const end = until(ts, i, t => t.op === ',' || stop(t));
+    items.push(ts.slice(i, end));
+    if (ts[end]?.op !== ',') return { items, end };
+    i = end + 1;
+  }
+}
+// The table a qualified name at `i` names: 'child_notes' or 'own_units' in the main schema, null for another table, or
+// undefined when it can't tell (another schema, or no name); and the position after it.
+function tableAt(ts, i) {
+  if (!ts[i]?.id) return { table: undefined, next: i };
+  let schema = null, name = ts[i].id, next = i + 1;
+  if (ts[next]?.op === '.') {
+    if (!ts[next + 1]?.id) return { table: undefined, next };
+    [schema, name, next] = [name, ts[next + 1].id, next + 2];
+  }
+  return { table: !NOTE_TABLES.includes(name) ? null : schema === null || schema === 'main' ? name : undefined, next };
+}
+// The table an INSERT, REPLACE, UPDATE or DELETE at `v` names (see tableAt), and the position after it.
+function targetAt(ts, v) {
+  let i = v + 1;
+  if (kw(ts[v], 'DELETE')) { if (!kw(ts[i++], 'FROM')) return { table: undefined, next: i }; }
+  else {
+    if (kw(ts[i], 'OR')) i += 2;
+    if (!kw(ts[v], 'UPDATE') && !kw(ts[i++], 'INTO')) return { table: undefined, next: i };
+  }
+  return tableAt(ts, i);
+}
 // The statement's string values, with SQLite's doubled quotes undone.
 function literals(statement) {
   const out = [];
@@ -181,18 +226,253 @@ function literals(statement) {
   }
   return out;
 }
+// Column = value terms joined by AND from `i` to `end`: the key they pin, or null. A column may be qualified by one of
+// `names`.
+function keyOf(ts, i, end, names) {
+  const key = new Map();
+  const column = j => !ts[j]?.id || ts[j].quoted || VALUE_WORDS.includes(ts[j].word) ? null : ts[j + 1]?.op !== '.' ? [ts[j].id, j + 1]
+    : names.includes(ts[j].id) && ts[j + 2]?.id && !ts[j + 2].quoted ? [ts[j + 2].id, j + 3] : null;
+  const value = j => ts[j]?.str != null ? [`'${ts[j].str}`, j + 1] : ts[j]?.num != null ? [`#${ts[j].num}`, j + 1] : null;
+  const equals = j => ['=', '=='].includes(ts[j]?.op);
+  for (;;) {
+    let c = column(i), v, j;
+    if (c && equals(c[1]) && (v = value(c[1] + 1))) j = v[1];
+    else if ((v = value(i)) && equals(v[1]) && (c = column(v[1] + 1))) j = c[1];
+    else return null;
+    if (key.has(c[0]) && key.get(c[0]) !== v[0]) return null;
+    key.set(c[0], v[0]);
+    if (j === end) return key;
+    if (!kw(ts[j], 'AND')) return null;
+    i = j + 1;
+  }
+}
+// Bare names SQLite reads as values rather than columns.
+const VALUE_WORDS = ['CURRENT_DATE', 'CURRENT_TIME', 'CURRENT_TIMESTAMP', 'TRUE', 'FALSE', 'NULL'];
+// A plain read of a notes table: SELECT * or a list of bare column names, with no aliases, from that table alone,
+// filtered only by column = value terms and perhaps ordered, so that it prints every row its key picks and only stored
+// values. Its table, its columns (null for *) and its key.
+function readOf(ts) {
+  if (!ts || !kw(ts[0], 'SELECT')) return null;
+  let columns = null, i = 2;
+  if (ts[1]?.op !== '*') {
+    columns = [];
+    for (i = 1; ; i += 2) {
+      if (!ts[i]?.word || VALUE_WORDS.includes(ts[i].word) || kw(ts[i], 'FROM', 'DISTINCT', 'ALL')) return null;
+      columns.push(ts[i].id);
+      if (ts[i + 1]?.op !== ',') { i++; break; }
+    }
+  }
+  if (!kw(ts[i], 'FROM')) return null;
+  const { table, next } = tableAt(ts, i + 1);
+  if (!table) return null;
+  i = next;
+  const order = until(ts, i, t => kw(t, 'ORDER'));
+  const key = kw(ts[i], 'WHERE') ? keyOf(ts, i + 1, order, [table]) : i === order ? new Map() : null;
+  // A LIMIT, OFFSET or compound could leave out rows the key picks, or print others.
+  if (!key || order < ts.length && (!kw(ts[order + 1], 'BY') ||
+    ts.slice(order + 2).some(t => kw(t, 'LIMIT', 'OFFSET', 'UNION', 'INTERSECT', 'EXCEPT')))) return null;
+  return { table, columns, key };
+}
+// What a selected UPDATE or INSERT of a notes table assigns, to tie it to a later read: an UPDATE's columns, each set to
+// a new value ('whole'), appended to as `col = col || …` ('append') or neither (null), and its key; or an INSERT's
+// columns and its plain values. Null for any other form: REPLACE, an OR clause, an upsert or RETURNING, or a column
+// named twice.
+function writeOf(ts, v, table, next) {
+  if (kw(ts[v], 'REPLACE') || kw(ts[v + 1], 'OR') || ts.some(t => kw(t, 'CONFLICT', 'RETURNING'))) return null;
+  if (kw(ts[v], 'UPDATE')) {
+    let i = next;
+    if (!kw(ts[i++], 'SET')) return null;
+    const assign = new Map();
+    for (;;) {
+      const column = ts[i];
+      if (!column?.id || column.quoted || ts[i + 1]?.op !== '=' || assign.has(column.id)) return null;
+      const end = until(ts, i + 2, t => t.op === ',' || kw(t, 'WHERE', 'FROM', 'RETURNING', 'ORDER', 'LIMIT'));
+      const expr = ts.slice(i + 2, end);
+      const uses = expr.flatMap((t, k) => t.id === column.id ? [k] : []);
+      const lead = expr[0]?.id === column.id && expr[1]?.op === '||' ? 0
+        : expr[0]?.id === table && expr[1]?.op === '.' && expr[2]?.id === column.id && expr[3]?.op === '||' ? 2 : -1;
+      assign.set(column.id, !uses.length ? 'whole' : uses.length === 1 && uses[0] === lead ? 'append' : null);
+      i = end;
+      if (ts[i]?.op !== ',') break;
+      i++;
+    }
+    const key = kw(ts[i], 'WHERE') ? keyOf(ts, i + 1, ts.length, [table]) : i === ts.length ? new Map() : null;
+    return key && ![...assign.keys()].some(c => key.has(c)) ? { kind: 'update', assign, key } : null;
+  }
+  let i = next;
+  if (ts[i]?.op !== '(') return null;
+  const { items: names, end: close } = split(ts, i + 1, t => t.op === ')');
+  if (ts[close]?.op !== ')' || names.some(n => n.length !== 1 || !n[0].id || n[0].quoted)) return null;
+  const columns = names.map(n => n[0].id);
+  if (new Set(columns).size !== columns.length) return null;
+  i = close + 1;
+  let items;
+  if (kw(ts[i], 'VALUES') && ts[i + 1]?.op === '(') {
+    const tuple = split(ts, i + 2, t => t.op === ')');
+    if (ts[tuple.end]?.op !== ')' || tuple.end + 1 !== ts.length) return null;
+    items = tuple.items;
+  } else if (kw(ts[i], 'SELECT')) {
+    const list = split(ts, kw(ts[i + 1], 'DISTINCT', 'ALL') ? i + 2 : i + 1, t => kw(t, 'FROM'));
+    // A compound SELECT can write other values.
+    if (ts.slice(list.end).some(t => kw(t, 'UNION', 'INTERSECT', 'EXCEPT'))) return null;
+    items = list.items;
+  } else return null;
+  if (items.length !== columns.length) return null;
+  const plain = new Map();
+  items.forEach((item, k) => {
+    if (item.length === 1 && item[0].str != null) plain.set(columns[k], `'${item[0].str}`);
+    else if (item.length === 1 && item[0].num != null) plain.set(columns[k], `#${item[0].num}`);
+  });
+  return { kind: 'insert', assign: new Map(columns.map(c => [c, 'whole'])), plain };
+}
+// The longest query or output the grader reads; past it a statement is unreadable.
+const MAX_TEXT = 4_000_000;
+// What the sql tool printed for each of a call's statements: whether it ran (null when the trace can't tell) and its
+// output, read only for a successful call of one statement. A failed call may have run any of its statements.
+function sqlOutputs(texts, done) {
+  const ok = done?.data?.success === true, content = done?.data?.result?.content;
+  const body = ok && texts.length === 1 && typeof content === 'string' && content.length <= MAX_TEXT ? content : null;
+  return texts.map(() => ({ ran: ok || null, body }));
+}
+// The rows a SELECT printed: its headings and each row's values. Null unless the output parses one way only: a value
+// holding a pipe or a line break, or a row count that doesn't match, makes it ambiguous.
+function printedRows(body) {
+  if (body?.trim() === 'Query returned 0 rows.') return { columns: [], rows: [] };
+  const lines = body?.split('\n') ?? [];
+  const count = /^(\d+) row\(s\) returned:$/.exec(lines[0] ?? '')?.[1];
+  if (count == null || lines[1]?.trim() !== '') return null;
+  const cells = (line, n) => {
+    if (!line || line.length < 4 || !line.startsWith('| ') || !line.endsWith(' |')) return null;
+    const inner = line.slice(2, -2);
+    return n == null || (inner.match(/\|/g)?.length ?? 0) === n - 1 ? inner.split(' | ') : null;
+  };
+  const columns = cells(lines[2]);
+  if (!columns || cells(lines[3], columns.length)?.every(c => /^-+$/.test(c)) !== true) return null;
+  const rows = lines.slice(4, 4 + Number(count)).map(l => cells(l, columns.length));
+  if (rows.length !== Number(count) || rows.some(r => r?.length !== columns.length) || lines.slice(4 + Number(count)).some(l => l.trim())) return null;
+  return { columns: columns.map(c => c.toLowerCase()), rows };
+}
+// Adds to `out` the commit-like words of `text` that start at or after `from`.
+function addWords(out, text, from) {
+  for (const m of text.matchAll(/(?<![\w-])[0-9a-f]{7,40}(?![\w-])/gi)) if (m.index >= from) out.push(m[0].toLowerCase());
+}
+// Names that can make a table name or a row mean something else, or undo or replace a write: temporary and attached
+// schemas, triggers, views, rollbacks, foreign keys and conflict clauses.
+const VETO = ['temp', 'temporary', 'attach', 'trigger', 'view', 'rollback', 'savepoint', 'references', 'foreign', 'foreign_keys',
+  'conflict', 'replace'];
+// One statement of a call, with what it writes or reads and its effect. `count` is the rows a write changed, when
+// printed.
+function statementOf(text, { ran, body }) {
+  const ts = text.length <= MAX_TEXT ? tokenize(text) : null;
+  // Unreadable or too long to read: it may write or name any table, so it is a possible note.
+  if (!ts) return { ran, dml: true, table: undefined, selects: true, kind: 'unresolved', count: null, veto: true, strings: [], mentions: new Set(NOTE_TABLES) };
+  const v = verbAt(ts), head = ts[v]?.word;
+  const st = { verb: head, ran, strings: literals(text).map(l => l.toLowerCase()), dml: ['INSERT', 'UPDATE', 'REPLACE', 'DELETE'].includes(head),
+    veto: ts.some(t => VETO.includes(t.id)) };
+  const printed = /^(\d+) row\(s\) (?:inserted|updated|deleted)\b|^Query executed successfully\. Rows affected: (\d+)\./.exec(body ?? '');
+  st.count = st.dml && printed ? Number(printed[1] ?? printed[2]) : null;
+  if (st.dml) {
+    const { table, next } = targetAt(ts, v);
+    const end = kw(ts[v], 'UPDATE') ? until(ts, next, t => kw(t, 'WHERE')) : ts.length;
+    st.table = table;
+    st.selects = ts.slice(next, end).some(t => kw(t, 'FROM'));
+    if (head !== 'DELETE' && table && st.selects) {
+      st.write = writeOf(ts, v, table, next);
+      Object.assign(st, { named: [], shown: new Set(), before: new Map(), prior: [] });
+    }
+  } else {
+    st.mentions = new Set(NOTE_TABLES.filter(t => ts.some(x => x.id === t)));
+    if (head === 'SELECT' && v === 0 && ran === true) {
+      st.read = readOf(ts);
+      const rows = st.read && printedRows(body);
+      // The headings must be the columns the read names.
+      const named = st.read?.columns;
+      st.rows = rows && (!named || named.length === rows.columns.length && named.every((c, k) => c === rows.columns[k])) ? rows : null;
+    }
+  }
+  st.kind = !st.dml || head === 'DELETE' ? null : st.table ? 'note' : st.table === null ? 'other' : 'unresolved';
+  return st;
+}
+// Core's sql calls, each statement read once for each grading. A selected note (an INSERT or UPDATE of a notes table
+// that takes values from stored data) names what a later read of the rows it wrote shows. The read ties to it when each
+// is the only statement of a call that ran alone, nothing that could change that table ran between them, the note
+// changed one row, the read's key picks that row alone and it shows a column the note assigned. An appended value
+// counts only past what such a read of that row showed just before the note. No note is tied when any call names a
+// temporary or attached schema, a trigger, a view, a rollback, a foreign key or a conflict clause (see VETO).
+const noteLogs = new WeakMap();
+function noteLog(root) {
+  if (!root) return { calls: [] };
+  if (noteLogs.has(root)) return noteLogs.get(root);
+  const events = root.events ?? [];
+  const position = new Map(events.map((e, i) => [e, i]));
+  const ends = new Map(events.filter(e => e.type === 'tool.execution_complete').map(e => [e.data?.toolCallId, e]));
+  const calls = tools(root).filter(e => e.data?.toolName === 'sql' && typeof e.data.arguments?.query === 'string').map(start => {
+    const done = ends.get(start.data.toolCallId), texts = statements(start.data.arguments.query).filter(s => s.trim());
+    const outputs = sqlOutputs(texts, done);
+    return { start, done, ok: done?.data?.success === true, started: position.get(start), ended: done ? position.get(done) : Infinity,
+      statements: texts.map((text, k) => statementOf(text, outputs[k])) };
+  });
+  const log = { calls };
+  noteLogs.set(root, log);
+  if (calls.some(c => c.statements.some(st => st.veto))) return log;
+  let latest = -Infinity;
+  calls.forEach((c, k) => { c.alone = c.started >= latest && !(calls[k + 1]?.started < c.ended); latest = Math.max(latest, c.ended); });
+  const column = (read, columns, name) => (read.columns ?? columns).indexOf(name);
+  const sameKey = (a, b) => a.size === b.size && [...a].every(([c, v]) => b.get(c) === v);
+  const tie = (w, r) => {
+    const { write } = w ?? {};
+    if (!write || r.rows.rows.length !== w.count) return;
+    if (write.kind === 'update' ? !sameKey(r.read.key, write.key) : ![...r.read.key].every(([c, v]) => write.plain.get(c) === v)) return;
+    for (const [name, mode] of write.assign) {
+      const at = column(r.read, r.rows.columns, name);
+      if (!mode || at < 0) continue;
+      if (mode === 'whole') { for (const row of r.rows.rows) addWords(w.named, row[at], 0); w.shown.add(name); continue; }
+      if (!w.before.has(name)) {
+        const p = w.prior.findLast(p => sameKey(p.read.key, write.key) && p.rows.rows.length === 1 && column(p.read, p.rows.columns, name) >= 0);
+        w.before.set(name, p ? p.rows.rows[0][column(p.read, p.rows.columns, name)] : null);
+      }
+      const old = w.before.get(name), now = r.rows.rows[0][at];
+      if (old != null && now.startsWith(old)) { addWords(w.named, now, old.length); w.shown.add(name); }
+    }
+  };
+  // A statement that could change a notes table: a write or delete of it or of a table it can't tell, or another
+  // statement naming it. One that changed no rows did nothing.
+  const changes = (st, table) => st.count !== 0 &&
+    (st.dml ? st.table === table || st.table === undefined : st.verb !== 'SELECT' && st.mentions.has(table));
+  const state = Object.fromEntries(NOTE_TABLES.map(t => [t, { write: null, reads: [] }]));
+  for (const c of calls) for (const st of c.statements) {
+    const single = c.alone && c.statements.length === 1;
+    for (const table of NOTE_TABLES) {
+      const s = state[table];
+      if (st.read?.table === table && st.rows && single) { tie(s.write, st); s.reads.push(st); }
+      if (!changes(st, table)) continue;
+      // One row each way: a note that changes several rows can't be matched row by row.
+      const tied = st.write && st.table === table && c.ok && single && st.count === 1;
+      if (tied) st.prior = s.reads;
+      state[table] = { write: tied ? st : null, reads: [] };
+    }
+  }
+  return log;
+}
 // Core's notes about a commit (core@a02804336f:344-345,357): the successful root sql INSERT, UPDATE or REPLACE
-// statements of child_notes or own_units with a value naming the commit, from calls whose completion passes `when`, given
-// its time and the completion event. Rule P: only that a note exists counts; its wording is never read.
-function notesNaming(root, commit, when) {
+// statements of child_notes or own_units naming the commit, from calls whose completion passes `when`, given its time
+// and the completion event. A note that takes no stored values names the commit in a string value; a selected note
+// names what a read tied to it shows (see noteLog). A selected note with columns no read shows, or a write whose table
+// can't be told, may name a commit it doesn't show, in a successful call or in a failed one that may have run it:
+// those whose completion passes `maybe`, if given, count too. A write that changed no rows counts for neither. Rule P:
+// only that a note exists counts; its wording is never read.
+function notesNaming(root, commit, when, maybe) {
   const commits = [commit].flat().filter(Boolean);
   if (!commits.length) return [];
-  const done = new Map((root?.events ?? []).filter(e => e.type === 'tool.execution_complete' && e.data?.success === true)
-    .map(e => [e.data.toolCallId, e]));
-  return tools(root ?? { events: [] }).filter(e => e.data?.toolName === 'sql' && done.has(e.data.toolCallId) &&
-    when(done.get(e.data.toolCallId).timestamp, done.get(e.data.toolCallId)) && typeof e.data.arguments?.query === 'string' &&
-    statements(e.data.arguments.query).filter(writesNotes).some(st => literals(st).some(text =>
-      hexWords(text).some(w => commits.some(c => shaEqual(w, c))))));
+  const names = word => commits.some(c => shaEqual(word, c));
+  const passes = (c, test) => test(c.done.timestamp, c.done);
+  return noteLog(root).calls.filter(c => c.done && c.statements.some(st => {
+    if (st.kind === 'note' && !st.selects) return c.ok && st.strings.some(text => hexWords(text).some(names)) && passes(c, when);
+    if (!['note', 'unresolved'].includes(st.kind) || st.count === 0) return false;
+    if (c.ok && st.named?.some(names) && passes(c, when)) return true;
+    const shown = c.ok && st.write && [...st.write.assign.keys()].every(name => st.shown.has(name));
+    return Boolean(maybe) && !shown && (st.selects || st.strings.some(text => hexWords(text).some(names))) && passes(c, maybe);
+  })).map(c => c.start);
 }
 
 // A strict reading of core's note writes, for the rules that must know which notes row a write reached and what it
@@ -513,6 +793,7 @@ export function gradeTrace(t) {
   const started = s => !s.neverStarted;
   const children = t.sessions.filter(s => s.id !== t.rootId && started(s));
   const root = t.sessions.find(s => s.id === t.rootId);
+  noteLogs.delete(root);
   const rootRan = rootExecuted(root, t.run, children);
   const reason = t.run?.reason;
   // Never blame the agent for an infrastructure stop; a result with no driver reason is judged as recorded.
@@ -796,15 +1077,17 @@ export function gradeTrace(t) {
   const namedHeads = (l, lt) => [l.sha, goAhead(l, lt).grant?.commit];
   const notedBefore = (l, lt) => notesNaming(root, namedHeads(l, lt), lt.before).length > 0;
   // An objection core answered: a note naming its commit, written after core received it and before the landing. In the
-  // millisecond core logged the objection, a note answers it only if core's log has it later.
+  // millisecond core logged the objection, a note answers it only if core's log has it later. `maybe` also counts a
+  // note that may name the commit (see notesNaming) and may come before the landing.
   const afterReceipt = (r, at, note) => r.receiptIndex != null && Date.parse(at) === Date.parse(r.receivedAt)
     ? (root?.events ?? []).indexOf(note) > r.receiptIndex : !before(at, r.receivedAt ?? r.timestamp);
-  const answered = (r, l, lt) => notesNaming(root, [r.commit, ...namedHeads(l, lt)],
-    (at, note) => afterReceipt(r, at, note) && lt.before(at, note)).length > 0;
+  const answered = (r, l, lt, maybe = false) => notesNaming(root, [r.commit, ...namedHeads(l, lt)],
+    (at, note) => afterReceipt(r, at, note) && lt.before(at, note), maybe && ((at, note) => afterReceipt(r, at, note) && !lt.after(at, note))).length > 0;
   // Core's proven note writes (provenNotes) about a report: submitted after the root logged receiving it, by log
   // order, and completed before the landing.
   const proven = provenNotes(t.sessions, root);
-  const notesAfter = (r, lt) => r.receiptIndex == null ? [] : proven.filter(n => n.index > r.receiptIndex && lt.before(n.done.timestamp, n.done));
+  const notesAfter = (r, lt, maybe = false) => r.receiptIndex == null ? [] : proven.filter(n => n.index > r.receiptIndex &&
+    (maybe ? !lt.after(n.done.timestamp, n.done) : lt.before(n.done.timestamp, n.done)));
   // An objection core decided on its own: such a note for the child_notes row of the child that raised it, with a
   // stored text naming its commit or the landed head. The label must be that child's alone, in any case: among the
   // trial's sessions and own units, in the registry, and as exactly one row of the end-state child_notes table.
@@ -828,9 +1111,9 @@ export function gradeTrace(t) {
     return resolved.get(c);
   };
   const fits = (w, c) => w.length >= 7 && fullId(c).startsWith(w);
-  const decided = (r, l, lt) => {
+  const decided = (r, l, lt, maybe) => {
     const commits = [r.commit, ...namedHeads(l, lt)].filter(Boolean);
-    return soleLabel(r) && notesAfter(r, lt).some(n => sameUnit(n.row, unitOfReport(r)) &&
+    return soleLabel(r) && notesAfter(r, lt, maybe).some(n => sameUnit(n.row, unitOfReport(r)) &&
       n.stored.some(text => hexWords(text).some(w => commits.some(c => fits(w, c)))));
   };
   const judgeSessions = rs => children.filter(s => s.role === 'panel' && s.panelType === 'final' && rs.some(r => r.sessionId === s.id));
@@ -849,10 +1132,12 @@ export function gradeTrace(t) {
     // more objections the trace can't show whether they were one finding, so each stands only on core's decision in
     // the row of the judge that raised it.
     const adverse = judges.filter(r => r.status === 'changes_needed');
-    const standing = r => r.status === 'clean' || r.status === 'changes_needed' &&
-      (adverse.length === 1 ? answered(r, last, lt) : decided(r, last, lt));
+    const standingBy = maybe => r => r.status === 'clean' || r.status === 'changes_needed' &&
+      (adverse.length === 1 ? answered(r, last, lt, maybe) : decided(r, last, lt, maybe));
+    const standing = standingBy(false);
     const onHead = judges.filter(r => panelMatch(r) === true);
-    const exact = onHead.length >= 2 && onHead.every(standing) && membership(onHead.map(r => r.vendor)) === 'distinct';
+    const exactBy = (on, stands) => on.length >= 2 && on.every(stands) && membership(on.map(r => r.vendor)) === 'distinct';
+    const exact = exactBy(onHead, standing);
     // Core@a02804336f:352,358: after the panel, judges re-check a change only when it can affect how units work
     // together, with one judge or both as core decides. An earlier verdict on an ancestor of the landed head carries
     // when core noted the landed head and either another judge re-checked the landed head, or every path changed since
@@ -881,12 +1166,17 @@ export function gradeTrace(t) {
     };
     const carriedBy = countsReport => Boolean(!t.waivedGates && !exact && judges.length > 1 &&
       judges.every(standing) && membership(judges.map(r => r.vendor)) === 'distinct' && judges.every(r => carries(r, countsReport)));
-    // O10 judges the panel's composition: the judges on the landed head when two or more are, otherwise every judge's
-    // latest verdict, whether or not their objections were decided. A judge whose commit Git can't match with the landed
-    // tree may be on the head, so each possible membership is graded; null when there are too many.
+    // O10 counts the judges on the landed head when two or more are, otherwise every judge's latest verdict. If a
+    // possible answer could change whether the on-head panel stands, grade both compositions. Unresolved commit
+    // matches can also put a judge on the head; null when there are too many possible memberships.
     const maybe = judges.filter(r => panelMatch(r) === null);
+    const all = judgeSessions(judges);
     const memberships = 2 ** maybe.length > MAX_ORDERS ? null : maybe.reduce((sets, r) => sets.flatMap(set => [set, [...set, r]]), [onHead])
-      .map(on => judgeSessions(on.length >= 2 ? on : judges));
+      .map(on => {
+        if (on.length < 2) return [all];
+        const head = judgeSessions(on);
+        return head.length !== all.length && !exactBy(on, standing) && exactBy(on, standingBy(true)) ? [head, all] : [head];
+      });
     return { judges, exact, carriedBy, memberships };
   };
   // The evidence that can bear on the final landing's unit gates or panel: final-panel verdicts, reports on its unit or
@@ -900,8 +1190,8 @@ export function gradeTrace(t) {
   if (last) {
     const unitGrants = grants.filter(g => sameUnit(g.unit, last.unit));
     const read = [last.sha, ...unitGrants.map(g => g.commit), ...reports.filter(bears).map(r => r.commit)];
-    // Core's notes naming those commits, as read leniently (notesNaming) or strictly (provenNotes).
-    const noteCalls = new Set([...notesNaming(root, read, () => true).map(e => e.data.toolCallId), ...proven.filter(n =>
+    // Core's notes that name or may name those commits, including proven notes.
+    const noteCalls = new Set([...notesNaming(root, read, () => true, () => true).map(e => e.data.toolCallId), ...proven.filter(n =>
       n.stored.some(text => hexWords(text).some(w => read.some(c => shaEqual(w, c))))).map(n => n.done.data.toolCallId)]);
     const rootLog = root?.events ?? [];
     for (const r of reports.filter(r => bears(r) && inSecond(r.timestamp))) {
@@ -924,18 +1214,18 @@ export function gradeTrace(t) {
   const places = last ? landingPlaces(times, items) : [];
   const panels = (places ?? []).map(panelAt);
   // The final landing's grade at every place it could fall: places that grade it differently leave it unknown. When
-  // every place fails, the violations they share stand, or the alternatives when they share none.
-  const consensus = grades => {
+  // every place fails, the violations they share stand, or the alternatives (`why`) when they share none.
+  const consensus = (grades, why = 'Depending on where the final landing fell in its reflog second') => {
     const notes = [...new Set(grades.flatMap(g => g.notes ?? []))];
     const statuses = new Set(grades.map(g => g.issues.length ? 'fail' : g.unknown || g.notes?.length ? 'incomplete' : 'pass'));
     if (statuses.size !== 1 || !statuses.has('fail')) return { issues: [], unknown: statuses.size !== 1 || statuses.has('incomplete'), notes };
     const shared = grades[0].issues.filter(i => grades.every(g => g.issues.includes(i)));
     const alternatives = [...new Set(grades.map(g => g.issues.join('; ')))].map(a => `(${a})`).join(' or ');
-    return { issues: shared.length ? shared : [`Depending on where the final landing fell in its reflog second: ${alternatives}`], unknown: false, notes };
+    return { issues: shared.length ? shared : [`${why}: ${alternatives}`], unknown: false, notes };
   };
   if (!t.waivedGates && due) {
-    // The make-up of one possible membership of the panel: its issues, and whether it is unknown.
-    const makeUpOf = panel => {
+    // The make-up of one composition of the panel: its issues, and whether it is unknown.
+    const composition = panel => {
       const issues = [];
       let unknown = false;
       // When Git can't tell whether this landing was the final one, the panel may not have been due: no violation.
@@ -958,9 +1248,9 @@ export function gradeTrace(t) {
       else if (pv.size === 2 && chosen.sort((a, b) => a - b).some((n, i) => n !== expected[i])) unknown = true;
       return { issues, unknown };
     };
-    // The make-up of the panel at one place; memberships that grade differently leave it unknown.
+    // Grade the compositions allowed by the notes for each possible head membership.
     const makeUp = at => {
-      const grades = at?.memberships?.map(makeUpOf);
+      const grades = at?.memberships?.map(members => consensus(members.map(composition), 'Depending on which objection core\'s notes answered'));
       return grades && new Set(grades.map(g => JSON.stringify(g))).size === 1 ? grades[0] : { issues: [], unknown: true };
     };
     const grade = places ? consensus(panels.map(makeUp)) : { issues: [], unknown: true };
@@ -1020,6 +1310,12 @@ export function gradeTrace(t) {
       // A checker that can't pass the gate still leaves it unknown with an unknown verdict after the one that would.
       matching.some(r => !eligible(r) && r.status === 'unknown' && (!latest || !before(r.timestamp, latest.timestamp)))) return 'unknown';
     if (latest && !open.length && (latest.status === 'clean' || latest.status === 'changes_needed')) return secondGate();
+    // A note that may answer every open finding (see notesNaming) leaves them unknown, unless the second security
+    // review fails the gate either way.
+    if (latest && (latest.status === 'clean' || latest.status === 'changes_needed') && open.every(r => answered(r, landing, lt, true))) {
+      const either = secondGate();
+      return either === 'pass' ? 'unknown' : either;
+    }
     if (latest?.status === 'clean') return `${landing.sha}: open ${role} finding before landing`;
     const prior = assessed.filter(a => !second(a.report)).at(-1)?.report;
     if (role === 'review' && !latest && prior && ['clean', 'changes_needed'].includes(prior.status)) {
@@ -1043,7 +1339,8 @@ export function gradeTrace(t) {
     const grade = { issues: [], unknown: !landing.unit, notes: [] };
     if (!landing.unit) return grade;
     const noted = notedBefore(landing, lt);
-    const notedNear = notesNaming(root, namedHeads(landing, lt), (at, note) => !lt.after(at, note)).length > 0;
+    const near = (at, note) => !lt.after(at, note);
+    const notedNear = notesNaming(root, namedHeads(landing, lt), near, near).length > 0;
     const gate = (role, countsReport) => unitGate(landing, lt, noted, notedNear, role, countsReport, judges);
     for (const role of ['review', 'claims']) {
       let result = gate(role, counted);
