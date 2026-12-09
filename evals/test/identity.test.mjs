@@ -134,7 +134,7 @@ test('a legacy result whose eval commit is not in this clone, or that names none
 });
 
 const row = (task, trial, identity, extra = {}) => ({ task, trial, identity, status: 'complete', split: 'regression', passed: true, violations: 0,
-  trace: { complete: true, checks: {} }, wallSeconds: 100, costUsd: 1, scorer: `code:${task}`, ...extra });
+  trace: { complete: true, checks: {} }, wallSeconds: 100, costUsd: 1, scorer: `0123456789abcdef:${task.padStart(16, '0')}`, ...extra });
 const v3 = { identityVersion: 3, app: 'a', inputs: 'i', container: 'sha256:c', runner: 'r', caps: '15/2700', task: 't', driver: 'd', launch: 'l' };
 const tasks = ['a', 'b', 'c', 'd', 'e', 'f'];
 
