@@ -859,9 +859,10 @@ facts the trace lacks, such as Opus at `low` "if Sol isn't listed", stay unknown
 A task may name its owner models (`owner_models`, e.g. smoke's Sol or Sonnet at
 `low`); otherwise owners follow the tier table. An owner's reason never marks
 its unit critical (rule P); see the panel levels above. A light review needs an
-earlier regular or critical review of each unit it reviewed, before its own first
-report on that unit; with no known unit, or an earlier review of unknown time,
-its row is unknown. Each
+earlier regular, critical or security review of each unit it reviewed, ordered
+in both `O7_O9` and the pre-landing review gate by attributable report times and
+known assignment windows: definite reverse order fails, while genuine interval
+overlap, an unknown unit or missing timing stays incomplete. Each
 review or claims report belongs to the unit whose owner reported the commit it
 names; the checker's `base_branch` (the recorded owner branch, ignoring a failed
 or closed owner when a replacement shares it) is only the default, so an idle
@@ -871,12 +872,11 @@ it a later unit is unrecorded (rule P: core's messages are free text), so the
 reviewer started on that unit at some point from its creation to its first report
 on it. A reused reviewer is graded for each unit with that unit's author and
 security scope: any failure fails, otherwise any unknown is incomplete. Whether a
-unit is critical, whether a light review had an earlier fuller review, and
-whether a second security reviewer was assigned before a landing are decided
-from these start windows; where they don't settle it, the result is incomplete,
-not a failure. Start windows apply from plugin 1.10.0; earlier releases time
-each review from its creation, as before. Grading of reviewers reused across
-units under 1.10.0 has known limits.
+unit is critical and whether a second security reviewer was assigned before a
+landing are decided from these start windows from plugin 1.10.0 (earlier
+releases time unit criticality from reviewer creation); where start windows
+don't settle it, the result is incomplete, not a failure. Grading of reviewers
+reused across units under 1.10.0 has known limits.
 Unknown roles, verdicts or ambiguous exceptions remain incomplete, not
 validated violations. Delegation and the other invariants are judged only once
 a prompt reached the root session (its `user.message`, the driver's recorded

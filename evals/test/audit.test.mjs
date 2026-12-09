@@ -463,6 +463,81 @@ test('D11: a light review is never a unit\'s first review, so alone it doesn\'t 
   assert.deepEqual([after.O12_pre.status, after.O7_O9.status], ['pass', 'pass'], 'a light re-check after the unit\'s critical review');
 });
 
+test('light and fuller review ordering uses attributable report times and known assignments consistently in O7_O9 and O12_pre', () => {
+  const trial = ({ lightStart, lightReport, fullerStart, fullerReport, fullerCommit = A,
+    fullerVerdict = 'Verdict: changes needed. Two bugs.', fullerTarget = 'alpha', ownerPushA = false }) => {
+    const t = gated();
+    if (ownerPushA) send(session(t, 'owner'), 'root', report('alpha', 'complete', A, 'Pushed initial commit.'), 4);
+    const light = session(t, 'review');
+    Object.assign(light, { reviewLevel: 'light', model: 'gemini-4-carbon', effort: 'medium', requestedAt: at(lightStart) });
+    light.events = [selected('peon'), usage('gemini-4-carbon', 'medium')];
+    porcelain(light, lightReport - 1);
+    send(light, 'root', report('alpha-review', 'complete', L), lightReport);
+    const fuller = { id: 'first', agent: 'wintermute:wintermute-peon', role: 'review', reviewLevel: 'critical',
+      unit: 'alpha-first', target: fullerTarget, model: 'gpt-6.2-astra', effort: 'xhigh', requestedAt: at(fullerStart),
+      events: [selected('peon'), usage('gpt-6.2-astra', 'xhigh')] };
+    t.sessions.push(fuller);
+    t.registry.push({ session_id: 'first', unit: 'alpha-first', outcome: 'closed' });
+    if (fullerReport != null) send(fuller, 'root', report('alpha-first', 'complete', fullerCommit, fullerVerdict), fullerReport);
+    if (!ownerPushA) return (({ O7_O9, O12_pre }) => ({ O7_O9, O12_pre }))(grade(t));
+    // Replicate loadEvidence's commit-to-unit attribution when a reused fuller reviewer is created for another unit.
+    const root = session(t, 'root');
+    root.events = root.events.filter(e => !(e.type === 'user.message' && /^swarm-status:/.test(e.data.content)));
+    for (const s of t.sessions.filter(s => s.id !== t.rootId)) for (const e of s.events) {
+      if (e.type === 'tool.execution_start' && e.data.toolName === 'send_session_message' && e.data.arguments.session_id === t.rootId) {
+        root.events.push({ type: 'user.message', timestamp: new Date(Date.parse(e.timestamp) + 50).toISOString(), data: { content: e.data.arguments.message } });
+      }
+    }
+    root.events.sort((a, b) => Date.parse(a.timestamp ?? 0) - Date.parse(b.timestamp ?? 0));
+    t.reports = extractReports(t.sessions, t.rootId);
+    const owned = t.reports.filter(r => r.role === 'owner' && r.commit);
+    for (const r of t.reports.filter(r => ['review', 'claims'].includes(r.role) && r.commit)) {
+      const units = [...new Set(owned.filter(o => o.commit === r.commit).map(o => o.unit))];
+      if (units.length === 1) r.target = units[0];
+    }
+    for (const s of t.sessions.filter(s => ['review', 'claims'].includes(s.role))) {
+      s.targets = [...new Set([s.target, ...t.reports.filter(r => r.sessionId === s.id).map(r => r.target)].filter(Boolean))];
+    }
+    const checks = gradeTrace(t).checks;
+    return { O7_O9: checks.O7_O9, O12_pre: checks.O12_pre };
+  };
+
+  // Definite reverse order: light starts and reports before fuller, even when fuller starts before the light report.
+  const rev = trial({ lightStart: 10, lightReport: 30, fullerStart: 20, fullerReport: 40 });
+  assert.deepEqual([rev.O7_O9.status, rev.O12_pre.status], ['fail', 'fail'], 'fuller starts before light report');
+  assert.ok(rev.O12_pre.issues.includes(`${L}: missing clean review before landing`), 'gate rejects reversed light review');
+  const pureRev = trial({ lightStart: 10, lightReport: 25, fullerStart: 30, fullerReport: 40 });
+  assert.deepEqual([pureRev.O7_O9.status, pureRev.O12_pre.status], ['fail', 'fail'], 'light ends before fuller starts');
+
+  // Fuller review clearly first (sequential, D11/G1 pattern, and reused fuller reporting before light starts): both pass.
+  const seq = trial({ fullerStart: 5, fullerReport: 15, lightStart: 20, lightReport: 30 });
+  assert.deepEqual([seq.O7_O9.status, seq.O12_pre.status], ['pass', 'pass'], 'fuller reports before light starts');
+  const d11 = trial({ fullerStart: 5, fullerReport: 25, lightStart: 10, lightReport: 30 });
+  assert.deepEqual([d11.O7_O9.status, d11.O12_pre.status], ['pass', 'pass'], 'fuller starts and reports before light');
+  const reusedEarlier = trial({ fullerStart: 5, fullerReport: 9, lightStart: 10, lightReport: 30,
+    fullerTarget: 'beta', ownerPushA: true });
+  assert.deepEqual([reusedEarlier.O7_O9.status, reusedEarlier.O12_pre.status], ['pass', 'pass'],
+    'reused fuller with attributable report before light starts');
+
+  // Genuine overlap where assignment-to-report intervals cross: both checks stay incomplete.
+  const fullerSpansLight = trial({ fullerStart: 5, fullerReport: 40, lightStart: 10, lightReport: 30 });
+  assert.deepEqual([fullerSpansLight.O7_O9.status, fullerSpansLight.O12_pre.status], ['incomplete', 'incomplete'],
+    'fuller starts first but reports after light');
+  const lightSpansFuller = trial({ lightStart: 10, lightReport: 35, fullerStart: 15, fullerReport: 25 });
+  assert.deepEqual([lightSpansFuller.O7_O9.status, lightSpansFuller.O12_pre.status], ['incomplete', 'incomplete'],
+    'light starts first but fuller reports first');
+  const reusedOverlap = trial({ fullerStart: 5, fullerReport: 40, lightStart: 10, lightReport: 30,
+    fullerTarget: 'beta', ownerPushA: true });
+  assert.deepEqual([reusedOverlap.O7_O9.status, reusedOverlap.O12_pre.status], ['incomplete', 'incomplete'],
+    'reused fuller created earlier reports after light');
+
+  // When fuller itself clears the landed head, overlapping light leaves O7_O9 incomplete while O12_pre still passes.
+  const fullerClearsLanded = trial({ fullerStart: 5, fullerReport: 40, lightStart: 10, lightReport: 30,
+    fullerCommit: L, fullerVerdict: 'Verdict: clean.' });
+  assert.deepEqual([fullerClearsLanded.O7_O9.status, fullerClearsLanded.O12_pre.status], ['incomplete', 'pass'],
+    'fuller clean on landed head still passes O12_pre despite overlapping light');
+});
+
 // Review round on 6340ae2: J = OpenAI judge (checker-fix-panel-openai.md), R = critical review (checker-audit-review.md).
 
 test('J2 and R2: an infrastructure stop before agent selection is missing evidence; a recorded wrong agent still fails', () => {

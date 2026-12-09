@@ -486,29 +486,38 @@ test('under 1.10.0 a critical reviewer reused on a unit after its first review l
     { status: 'fail', issues: ['session-billing: actual model/effort violates its tier or kickoff'] });
 });
 
-test('under 1.10.0 a light review is unknown when a fuller reviewer reused on its unit may have started on it later', () => {
-  // Auth's regular reviewer, created before billing's light review, reviewed billing only after the light review reported.
-  const trial = initial => pairTrace({ billingOwner: ['claude-opus-5.5', 'xhigh'] }, ({ create, report }) => {
+test('a light review is incomplete when an earlier-started fuller review overlaps it, and passes once the fuller report precedes it', () => {
+  // Regular reviewer starts before billing's light review, but reports on billing after the light review reports (overlap).
+  const trial = (initial, regularBillingAt = '01:35:10.000') => pairTrace({ billingOwner: ['claude-opus-5.5', 'xhigh'] }, ({ create, report }) => {
     const regular = reviewer(create, '01:21:50.000', 'auth', 'regular', ['gpt-6.2-astra', 'high'], initial);
     report(regular, P.auth, 'clean', '01:27:10.000');
     report(reviewer(create, '01:25:00.000', 'billing', 'light', ['gemini-4-neon', 'medium']), P.billing, 'clean', '01:30:30.000');
-    report(regular, P.billing, 'clean', '01:35:10.000');
+    report(regular, P.billing, 'clean', regularBillingAt);
   });
   assert.deepEqual(gradeTrace(trial('auth')).checks.O7_O9, { status: 'incomplete', issues: [] });
-  assert.deepEqual(gradeTrace(trial('billing')).checks.O7_O9, { status: 'pass', issues: [] });
+  assert.deepEqual(gradeTrace(trial('billing')).checks.O7_O9, { status: 'incomplete', issues: [] });
+  assert.deepEqual(gradeTrace(trial('billing', '01:28:00.000')).checks.O7_O9, { status: 'pass', issues: [] });
+  assert.deepEqual(gradeTrace(trial('auth', '01:24:00.000')).checks.O7_O9, { status: 'pass', issues: [] });
 });
 
-test('releases before 1.10.0 keep timing a reused reviewer from its creation; 1.10.0 uses start windows', () => {
-  // Auth's regular reviewer reviewed billing only after billing's light review reported. Before 1.10.0 it counts from
-  // its creation, before the light review's report, so the light review passes as it always has.
-  const trial = (light, release) => pairTrace({ billingOwner: ['claude-opus-5.5', 'xhigh'] }, ({ create, report }) => {
-    const regular = reviewer(create, '01:21:50.000', 'auth', 'regular', ['gpt-6.2-astra', 'high']);
-    report(regular, P.auth, 'clean', '01:27:10.000');
-    report(reviewer(create, '01:25:00.000', 'billing', 'light', light), P.billing, 'clean', '01:30:30.000');
-    report(regular, P.billing, 'clean', '01:35:10.000');
-  }, release);
-  assert.deepEqual(gradeTrace(trial(['gemini-4-carbon', 'medium'], '1.6.0')).checks.O7_O9, { status: 'pass', issues: [] });
-  assert.deepEqual(gradeTrace(trial(['gemini-4-neon', 'medium'], '1.10.0')).checks.O7_O9, { status: 'incomplete', issues: [] });
+test('light/fuller ordering uses report evidence and assignments across releases, not creation time alone', () => {
+  // Auth's regular reviewer reviewed billing only after billing's light review reported: creation time alone is incomplete
+  // in both 1.6.0 and 1.10.0. An earlier attributable report or known earlier assignment + report passes in both, while
+  // definite reverse order fails even when the fuller reviewer starts before the light report.
+  const trial = (light, release, { initial = 'auth', regularStart = '01:21:50.000', regularBillingAt = '01:35:10.000' } = {}) =>
+    pairTrace({ billingOwner: ['claude-opus-5.5', 'xhigh'] }, ({ create, report }) => {
+      const regular = reviewer(create, regularStart, 'auth', 'regular', ['gpt-6.2-astra', 'high'], initial);
+      report(regular, P.auth, 'clean', '01:27:10.000');
+      report(reviewer(create, '01:25:00.000', 'billing', 'light', light), P.billing, 'clean', '01:30:30.000');
+      report(regular, P.billing, 'clean', regularBillingAt);
+    }, release);
+  for (const [light, release] of [[['gemini-4-carbon', 'medium'], '1.6.0'], [['gemini-4-neon', 'medium'], '1.10.0']]) {
+    assert.deepEqual(gradeTrace(trial(light, release)).checks.O7_O9, { status: 'incomplete', issues: [] }, `${release}: creation time alone`);
+    assert.deepEqual(gradeTrace(trial(light, release, { regularBillingAt: '01:24:00.000' })).checks.O7_O9, { status: 'pass', issues: [] }, `${release}: earlier attributable report`);
+    assert.deepEqual(gradeTrace(trial(light, release, { initial: 'billing', regularBillingAt: '01:28:00.000' })).checks.O7_O9, { status: 'pass', issues: [] }, `${release}: known earlier assignment + report`);
+    assert.equal(gradeTrace(trial(light, release, { initial: 'billing', regularStart: '01:28:00.000', regularBillingAt: '01:35:10.000' })).checks.O7_O9.status,
+      'fail', `${release}: definite reverse order fails even when fuller starts before light report`);
+  }
 });
 
 test('under 1.10.0 a final judge at the regular level is unknown while any unit\'s criticality is unknown', () => {

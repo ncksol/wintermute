@@ -260,9 +260,41 @@ export function gradeTrace(t) {
   // time every review from its creation, as they always have.
   const windowed = rules === PINNED_1_10;
   const firstOn = (s, u) => (t.reports ?? []).filter(r => r.sessionId === s.id && r.timestamp && sameUnit(r.target, u))
-    .map(r => r.timestamp).sort()[0];
+    .map(r => r.timestamp).sort((a, b) => Date.parse(a) - Date.parse(b))[0];
   const startOn = (s, u) => (s.target ? sameUnit(s.target, u) : targetsOf(s).length === 1 && sameUnit(targetsOf(s)[0], u))
     ? { lo: time(s), hi: time(s) } : { lo: time(s), hi: firstOn(s, u) };
+  // Core@a02804336f:152: a light review follows an earlier regular, critical or security review of the same unit and is
+  // never its first review. Order by attributable report times and known assignment windows (startOn): true when a
+  // fuller review clearly precedes the light review, false when every fuller review is clearly later (or none applies),
+  // and undefined when intervals overlap or timing/attribution is incomplete.
+  const isFuller = x => x.role === 'review' && ['regular', 'critical', 'security'].includes(x.reviewLevel);
+  const compareFuller = (f, l) => {
+    if (f.rep && l.lo && before(f.rep, l.lo)) return 'before';
+    if (f.rep && l.rep && before(f.rep, l.rep) && (!l.lo && !l.hi || f.hi && l.lo && !before(l.lo, f.hi))) return 'before';
+    if (l.rep && f.lo && before(l.rep, f.lo)) return 'after';
+    if (l.hi && f.lo && before(l.hi, f.lo) && (!l.rep || !f.rep || before(l.rep, f.rep))) return 'after';
+    if (!l.lo && !l.hi && !f.lo && !f.hi && l.rep && f.rep && before(l.rep, f.rep)) return 'after';
+    return 'unknown';
+  };
+  const priorFuller = (u, light, lightAt = light && firstOn(light, u)) => {
+    if (u === undefined) return undefined;
+    const l = light ? { ...startOn(light, u), rep: lightAt } : { lo: undefined, hi: undefined, rep: lightAt };
+    if (!l.rep && !l.lo) return undefined;
+    const fullerSessions = reviewsOf(u).filter(x => x !== light && isFuller(x));
+    const sessionIds = new Set(fullerSessions.map(x => x.id));
+    const candidates = fullerSessions.map(x => ({ ...startOn(x, u), rep: firstOn(x, u) }));
+    for (const r of (t.reports ?? []).filter(r => isFuller(r) && sameUnit(r.target, u) && !sessionIds.has(r.sessionId))) {
+      candidates.push({ lo: undefined, hi: undefined, rep: r.timestamp });
+    }
+    const outcomes = candidates.map(f => compareFuller(f, l));
+    if (outcomes.includes('before')) return true;
+    if (outcomes.includes('unknown')) return undefined;
+    const unattributed = children.some(x => x !== light && isFuller(x) && !targetsOf(x).length &&
+      (!l.rep || !time(x) || !before(l.rep, time(x)))) ||
+      (t.reports ?? []).some(r => isFuller(r) && r.target == null && !sessionIds.has(r.sessionId) &&
+        (!l.rep || !r.timestamp || !before(l.rep, r.timestamp)));
+    return unattributed ? undefined : false;
+  };
   // Core@a02804336f:64,331,347: judges at the critical levels when a unit is critical. Criticality is never read from
   // wording (rule P): a unit is critical when its first review is a `Critical review:` row; a later critical review can
   // be a follow-up's (core:353). Otherwise judges at either level pass. A second security review (core@7463f1f6:351)
@@ -308,24 +340,8 @@ export function gradeTrace(t) {
     const targets = targetsOf(s);
     const authorOf = u => authors.find(a => sameUnit(a.unit, u));
     const author = targets.length === 1 ? authorOf(targets[0]) : undefined;
-    // A light review needs an earlier regular, critical or security review of each unit it reviewed (core@a02804336f:152),
-    // timed per unit by the light reviewer's first report on it. From 1.10.0 a fuller reviewer reused on the unit counts
-    // from its start window on it (startOn); before, from its creation. An unknown unit or time proves neither.
-    const fuller = x => x !== s && x.role === 'review' && ['regular', 'critical', 'security'].includes(x.reviewLevel);
-    const priorFor = u => {
-      if (u === undefined) return undefined;
-      const at = firstOn(s, u) ?? (targets.length === 1 ? time(s) : undefined);
-      if (!at) return undefined;
-      if (!windowed) {
-        const earlier = (t.reports ?? []).some(r => r.role === 'review' && ['regular', 'critical', 'security'].includes(r.reviewLevel) &&
-          sameUnit(r.target, u) && before(r.timestamp, at)) || reviewsOf(u).filter(fuller).some(x => time(x) && before(time(x), at));
-        return earlier ? true : reviewsOf(u).filter(fuller).some(x => !time(x)) || children.some(x => fuller(x) && !targetsOf(x).length) ? undefined : false;
-      }
-      const windows = reviewsOf(u).filter(fuller).map(x => startOn(x, u));
-      const earlier = (t.reports ?? []).some(r => r.role === 'review' && ['regular', 'critical', 'security'].includes(r.reviewLevel) &&
-        sameUnit(r.target, u) && before(r.timestamp, at)) || windows.some(w => before(w.hi, at));
-      return earlier ? true : windows.some(w => !w.lo || before(w.lo, at)) || children.some(x => fuller(x) && !targetsOf(x).length) ? undefined : false;
-    };
+    // A light review needs an earlier regular, critical or security review of each unit it reviewed (core@a02804336f:152).
+    const priorFor = u => priorFuller(u, s);
     // Core@7463f1f6:350-351: a second security review covers code that a security review covers, so a unit's review that
     // reported on a commit, about that unit, on which a second reviewer also reported about that unit is a security
     // review. Undefined: a report on the shared commit has no unit, so it may be about this one.
@@ -560,7 +576,7 @@ export function gradeTrace(t) {
     !registry.some(r => r.session_id === s.id && ['merged', 'closed', 'failed'].includes(r.outcome))).map(s => `${s.id}: missing terminal children row`);
   record('O16', interrupted ? [] : openRows, !t.registry || interrupted && openRows.length > 0);
   // One unit gate at one landing: 'pass', 'unknown' or the violation. countsReport says which claims verdicts can pass it.
-  const unitGate = (landing, lt, noted, notedNear, role, countsReport, judges) => {
+  const unitGateWith = (landing, lt, noted, notedNear, role, countsReport, judges, counts) => {
     // Another unit's claims checker can't take this unit's claims check (core@a02804336f:128,321).
     const ofRole = reports.filter(r => r.role === role && !(role === 'claims' && r.foreign) && sameUnit(r.target, landing.unit));
     const eligible = r => role !== 'claims' || countsReport(r);
@@ -569,8 +585,6 @@ export function gradeTrace(t) {
     // Core@a02804336f:152: a light review follows the unit's earlier regular or critical review; it is never the first.
     // Core@7463f1f6:351: a second security review adds to the unit's first review and never replaces it.
     const second = r => r.reviewLevel === 'second-security';
-    const counts = r => r.reviewLevel !== 'light' || ofRole.some(x => x.reviewLevel && x.reviewLevel !== 'light' && !second(x) &&
-      before(x.timestamp, r.timestamp));
     const assessed = ofRole.filter(r => lt.before(r.timestamp, r) && counts(r)).map(r => ({ report: r, match: match(r) }));
     const matching = assessed.filter(a => a.match === true).map(a => a.report);
     const latest = matching.filter(r => eligible(r) && !second(r)).at(-1);
@@ -595,7 +609,7 @@ export function gradeTrace(t) {
         ? `${landing.sha}: missing second security review verdict before landing` : 'unknown';
     };
     // Reports in the landing's reflog second matter only when they may be about the landed commit.
-    const unsettledUnit = ofRole.filter(r => lt.ambiguous(r.timestamp, r) && [true, null].includes(match(r)));
+    const unsettledUnit = ofRole.filter(r => lt.ambiguous(r.timestamp, r) && counts(r) && [true, null].includes(match(r)));
     if (latest?.status === 'clean' && unsettledUnit.some(r => r.status !== 'clean')) return 'unknown';
     if (assessed.some(a => a.match === null && (!latest || before(latest.timestamp, a.report.timestamp) || latest.timestamp === a.report.timestamp)) ||
       latest?.status === 'unknown' || !latest && reports.some(r =>
@@ -619,6 +633,14 @@ export function gradeTrace(t) {
       if (noted || notedNear || rechecked !== false) return 'unknown';
     } else if (!latest && t.task?.ci === true && prior?.status === 'clean' && notedNear) return 'unknown';
     return unsettledUnit.some(r => r.status !== 'changes_needed') ? 'unknown' : `${landing.sha}: missing clean ${role} before landing`;
+  };
+  const unitGate = (landing, lt, noted, notedNear, role, countsReport, judges) => {
+    const lightPrior = new Map(role === 'review' ? reports.filter(r => r.role === 'review' && r.reviewLevel === 'light' && sameUnit(r.target, landing.unit))
+      .map(r => [r, priorFuller(landing.unit, children.find(s => s.id === r.sessionId), r.timestamp)]) : []);
+    const strict = unitGateWith(landing, lt, noted, notedNear, role, countsReport, judges, r => r.reviewLevel !== 'light' || lightPrior.get(r) === true);
+    if (![...lightPrior.entries()].some(([r, p]) => p === undefined && !lt.after(r.timestamp, r))) return strict;
+    const lenient = unitGateWith(landing, lt, noted, notedNear, role, countsReport, judges, r => r.reviewLevel !== 'light' || lightPrior.get(r) !== false);
+    return strict === lenient ? strict : 'unknown';
   };
   // One landing's unit gates had it fallen at `lt`, judged with the final panel's `judges` there: their issues, whether
   // they are unknown, and notes on why.
