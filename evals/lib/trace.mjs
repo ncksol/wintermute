@@ -700,7 +700,11 @@ export function gradeTrace(t) {
     if (!at || !boundary) return undefined;
     const inWindow = time => before(at, time) && before(time, boundary.timestamp);
     const others = sentOk(s).filter(e => inWindow(e.timestamp) && !/^swarm-status: complete\b/.test(e.data.arguments.message ?? ''))
-      .map(e => ({ status: /^swarm-status: (?:blocked|needs_input)\b/.test(e.data.arguments.message ?? '') ? 'pending' : 'progress', timestamp: e.timestamp }));
+      .map(e => {
+        const message = e.data.arguments.message ?? '';
+        return { status: /^swarm-status: (?:blocked|needs_input)\b/.test(message) ? 'pending' : 'progress',
+          commit: message.match(statusLine)?.[2], timestamp: e.timestamp };
+      });
     return [...reports.filter(r => r.sessionId === s.id && inWindow(r.timestamp)), ...others]
       .sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp)).at(-1);
   };
@@ -721,8 +725,9 @@ export function gradeTrace(t) {
   // check still stands; one asked by core doesn't prove that core asked for the main check.
   const mainCheck = fresh => {
     const reusedChecker = s => fresh && s?.role === 'claims' && preLanding(s) === true;
-    // One clean checker doesn't outweigh another asked checker's objection about main or pending check.
-    const contested = answers.some(({ r }) => r.status === 'pending' || r.status === 'changes_needed' && (!r.commit || shaEqual(r.commit, last?.sha)));
+    // An objection or pending check counts against a clean verdict unless it names a different head.
+    const contested = answers.some(({ r }) => (r.status === 'pending' || r.status === 'changes_needed') &&
+      (!r.commit || shaEqual(r.commit, last?.sha)));
     if (waivedPostCheck || !due || !contested && answers.some(({ a, r }) => a.s.role === 'claims' && passes(r) &&
       (!fresh || preLanding(a.s) === false && freshness(r) === 'fresh'))) return 'pass';
     // A skip is proven only when the run finished normally (driver reason `done`), core's completion report follows the

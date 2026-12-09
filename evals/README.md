@@ -908,8 +908,10 @@ by an earlier request sent with or after the final go-ahead or naming main,
 with the checker working after the push), and that checker's latest report of
 any status sent before core's completion report is `Verdict: clean.` with
 `commit=` the landed commit and reached core before the completion report, and
-no other asked checker's latest report asks for changes to main or is `blocked`
-or `needs_input`. A progress reply is neither. "Reached" means
+no other asked checker's latest report asks for changes, is `blocked`, or is
+`needs_input` on the landed commit or without a named commit. A reply naming a
+different commit does not contest the clean verdict. A progress reply does not
+contest it either. "Reached" means
 the root logged the report as a user message; the completion report is core's
 last substantive message that answers more than "Session ... was archived."
 notices. From plugin 1.5.2 the main check is also a new checker's: a claims
