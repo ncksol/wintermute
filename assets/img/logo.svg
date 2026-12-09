@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="44 40 160 160" width="160" height="160" role="img" aria-label="Wintermute">
-  <!-- Mark and blueprint grid copied from ghcp/plugins/wintermute/docs/images/banner-dark.svg (same coordinates and colours). -->
+  <!-- Mark and blueprint grid copied from plugin/docs/images/banner-dark.svg (same coordinates and colours). -->
   <g fill="none">
     <g stroke="#6cb2ec" stroke-width="1" stroke-opacity="0.18">
       <path d="M58 42v156M102 42v156M146 42v156M190 42v156M46 54h156M46 98h156M46 142h156M46 186h156"/>
