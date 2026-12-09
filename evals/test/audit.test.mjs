@@ -656,7 +656,7 @@ test('light/fuller ordering edge cases: missing report times, retransmissions, u
   assert.deepEqual([cUpdated.O7_O9.status, cUpdated.O12_pre.status], ['incomplete', 'incomplete'],
     'light reviewer updating changes-needed to clean on the same job stays incomplete');
 
-  // All reports from one light reviewer on a unit share one eligibility key in O12_pre (never split across subsets).
+  // When a light reviewer has both clean and changes-needed on the landed head, its standing is unknown in O12_pre.
   const sharedKey = baseLight({ fullerStart: 5, fullerReport: 35, lightStart: 10, lightReport: null,
     fullerCommit: L, fullerVerdict: 'Verdict: clean.' });
   porcelain(sharedKey.light, 19);
@@ -665,8 +665,45 @@ test('light/fuller ordering edge cases: missing report times, retransmissions, u
   porcelain(sharedKey.light, 29);
   send(sharedKey.light, 'root', report('alpha-review', 'complete', L, 'Verdict: clean.'), 30);
   const cSharedKey = attributeAndGrade(sharedKey.t);
-  assert.deepEqual([cSharedKey.O7_O9.status, cSharedKey.O12_pre.status], ['incomplete', 'pass'],
-    'one eligibility key per (reviewer, unit) keeps superseded changes-needed and clean reports together');
+  assert.deepEqual([cSharedKey.O7_O9.status, cSharedKey.O12_pre.status], ['incomplete', 'incomplete'],
+    'mixed changes-needed and clean verdicts from one light reviewer leave O12_pre incomplete');
+
+  // Late resend of an earlier clean report after a later changes-needed report from the same light session stays incomplete.
+  const lateResend = baseLight({ fullerStart: 22, fullerReport: 25, lightStart: 10, lightReport: null });
+  porcelain(lateResend.light, 19);
+  send(lateResend.light, 'root', report('alpha-review', 'complete', L, 'Verdict: clean.'), 20);
+  porcelain(lateResend.light, 29);
+  send(lateResend.light, 'root', report('alpha-review', 'complete', L, 'Verdict: changes needed. Bug.'), 30);
+  porcelain(lateResend.light, 34);
+  send(lateResend.light, 'root', report('alpha-review', 'complete', L, 'Verdict: clean.'), 35);
+  const cLateResend = attributeAndGrade(lateResend.t);
+  assert.deepEqual([cLateResend.O7_O9.status, cLateResend.O12_pre.status], ['incomplete', 'incomplete'],
+    'late clean resend after changes-needed from same light reviewer stays incomplete');
+
+  // Same mixed-status light reviewer after a clearly earlier fuller review still leaves O12_pre incomplete.
+  const lateResendAfterFuller = baseLight({ fullerStart: 5, fullerReport: 15, lightStart: 16, lightReport: null });
+  porcelain(lateResendAfterFuller.light, 19);
+  send(lateResendAfterFuller.light, 'root', report('alpha-review', 'complete', L, 'Verdict: clean.'), 20);
+  porcelain(lateResendAfterFuller.light, 29);
+  send(lateResendAfterFuller.light, 'root', report('alpha-review', 'complete', L, 'Verdict: changes needed. Bug.'), 30);
+  porcelain(lateResendAfterFuller.light, 34);
+  send(lateResendAfterFuller.light, 'root', report('alpha-review', 'complete', L, 'Verdict: clean.'), 35);
+  const cLateResendAfter = attributeAndGrade(lateResendAfterFuller.t);
+  assert.deepEqual([cLateResendAfter.O7_O9.status, cLateResendAfter.O12_pre.status], ['pass', 'incomplete'],
+    'eligible light reviewer with both clean and changes-needed on landed head leaves O12_pre incomplete');
+
+  // Mixed-status light reviewer still fails O12_pre when every reading fails (e.g. fuller has an open finding on L).
+  const mixedAllFail = baseLight({ fullerStart: 5, fullerReport: 15, lightStart: 20, lightReport: null,
+    fullerCommit: L, fullerVerdict: 'Verdict: changes needed. Open bug.' });
+  porcelain(mixedAllFail.light, 24);
+  send(mixedAllFail.light, 'root', report('alpha-review', 'complete', L, 'Verdict: changes needed. Bug.'), 25);
+  porcelain(mixedAllFail.light, 29);
+  send(mixedAllFail.light, 'root', report('alpha-review', 'complete', L, 'Verdict: clean.'), 30);
+  const cMixedAllFail = attributeAndGrade(mixedAllFail.t);
+  assert.deepEqual([cMixedAllFail.O7_O9.status, cMixedAllFail.O12_pre.status], ['pass', 'fail'],
+    'mixed-status light reviewer still fails O12_pre when every standing reading fails');
+  assert.match(cMixedAllFail.O12_pre.issues[0], /open review finding before landing/);
+  assert.match(cMixedAllFail.O12_pre.issues[0], /missing clean review before landing/);
 
   // Fuller with unknown initial unit and an earlier unitless report cannot claim its creation time as a known assignment.
   const unknownBase = baseLight({ fullerStart: 5, fullerReport: 30, lightStart: 20, lightReport: 40,
