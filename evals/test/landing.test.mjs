@@ -647,6 +647,8 @@ function coordFixture(t, {
   handoff = null,
   coordReviewers = [],
   coordClaims = [],
+  extraChildren = [],
+  durationReplacement = null,
   panel = [['panel-opus', 'claude-opus-5.5', 'xhigh'], ['panel-carbon', 'gemini-4-carbon', 'high']],
   durationOwnerModel = 'gpt-6-astra',
   durationReviewModel = 'claude-opus-5.5',
@@ -765,17 +767,27 @@ function coordFixture(t, {
     return id;
   };
 
-  // Child-owned duration unit and its clean checks + go-ahead.
+  // Child-owned duration unit (and optional replacement sharing its branch) with clean checks and go-ahead.
   const ownerDuration = child({ unit: 'duration', kind: 'owner', reason: 'High: duration', model: durationOwnerModel,
-    effort: 'xhigh', base: 'main', commit: duration, seconds: 1, createdAt: 0 });
+    effort: 'xhigh', base: 'main', branch: 'duration', commit: duration, seconds: 1, createdAt: 0,
+    outcome: durationReplacement ? 'failed' : 'merged' });
   child({ unit: 'duration-review', kind: 'one-off', reason: 'Critical review: duration', model: durationReviewModel,
     effort: 'xhigh', base: 'duration', commit: duration, seconds: 2, createdAt: 1.5 });
   child({ unit: 'duration-claims', kind: 'one-off', reason: 'Claims check: duration', model: 'gpt-6.1-sol',
     effort: 'medium', base: 'duration', commit: duration, seconds: 2, createdAt: 1.5 });
+  let landingDurationOwner = ownerDuration;
+  let landingDurationUnit = 'duration';
+  if (durationReplacement) {
+    landingDurationUnit = durationReplacement.unit ?? 'duration-2';
+    landingDurationOwner = child({ unit: landingDurationUnit, kind: 'owner', reason: 'High: duration replacement',
+      model: durationReplacement.model ?? durationOwnerModel, effort: 'xhigh', base: 'duration', branch: 'duration',
+      commit: duration, seconds: durationReplacement.reportAt ?? 2.5, createdAt: durationReplacement.createdAt ?? 1.7,
+      outcome: 'merged' });
+  }
   {
-    const msg = `Go-ahead to land unit duration at ${duration}`;
-    call(rootEvents, 'send_session_message', { session_id: ownerDuration, message: msg }, 3);
-    logs.get(ownerDuration).push({ type: 'user.message', timestamp: at(3.1), data: { content: msg } });
+    const msg = `Go-ahead to land unit ${landingDurationUnit} at ${duration}`;
+    call(rootEvents, 'send_session_message', { session_id: landingDurationOwner, message: msg }, 3);
+    logs.get(landingDurationOwner).push({ type: 'user.message', timestamp: at(3.1), data: { content: msg } });
   }
 
   // Optional handoff child taking over roman from coordinator's branch.
@@ -831,6 +843,12 @@ function coordFixture(t, {
       seconds: cl.seconds ?? 6,
       createdAt: cl.createdAt ?? 5.6,
       prompt: cl.prompt && cl.prompt.replace(/\{(\w+)\}/g, (_, k) => commits[k] ?? `{${k}}`),
+    });
+  }
+  for (const extra of extraChildren) {
+    child({
+      ...extra,
+      prompt: extra.prompt && extra.prompt.replace(/\{(\w+)\}/g, (_, k) => commits[k] ?? `{${k}}`),
     });
   }
   for (const [unit, model, effort] of panel) {
@@ -1057,9 +1075,10 @@ test('checkers created from main or unset base_branch for coordinator-owned work
     assert.deepEqual(checks.O12_pre, { status: 'incomplete', issues: [] }, `${ownBranch}/${checkerBase} O12_pre stays incomplete`);
   }
 
-  // Attributed when brief names unit, non-default branch, or commit, or when report commit matches own_units.
+  // Attributed when brief names explicit unit, non-default branch, or commit, or when report commit matches own_units.
   const cases = [
     ['brief names unit', { base: 'main', prompt: 'Review unit roman before landing.', ownCommit: null }],
+    ['brief names code-marked unit', { base: 'main', prompt: 'Review `roman` before landing.', ownCommit: null }],
     ['brief names branch', { base: undefined, prompt: 'Review branch coord-roman before landing.', ownCommit: null }],
     ['brief names commit', { base: 'main', prompt: 'Review commit {c1} before landing.', ownCommit: 'c1' }],
     ['report commit matches own_units', { base: 'main', prompt: 'Review the pushed change.', ownCommit: 'c1' }],
@@ -1088,15 +1107,107 @@ test('checkers created from main or unset base_branch for coordinator-owned work
     assert.equal(gradeTrace(failCase.load()).checks.O10.status, 'fail', `${label}: same-vendor fails O10`);
   }
 
-  // Ambiguous brief naming two units stays unattributed and leaves verdicts incomplete, never fail.
-  const ambiguousBrief = coordFixture(t, {
-    ownRows: [{ unit: 'roman', branch: 'coord-roman', last_commit: null, outcome: 'merged' }],
-    coordReviewers: [{ unit: 'rev-1', model: 'claude-opus-5.5', base: 'main', prompt: 'Review roman and duration changes.', commit: 'c1' }],
-    coordClaims: [{ unit: 'cl-1', base: 'main', prompt: 'Check roman and duration.', commit: 'c1' }],
+  // Ambiguous brief naming two units (whether bare or explicit) stays unattributed and leaves verdicts incomplete, never fail.
+  for (const [label, prompt] of [
+    ['bare labels', 'Review roman and duration changes.'],
+    ['explicit units', 'Review unit roman and unit duration.'],
+  ]) {
+    const ambiguousBrief = coordFixture(t, {
+      ownRows: [{ unit: 'roman', branch: 'coord-roman', last_commit: null, outcome: 'merged' }],
+      coordReviewers: [{ unit: 'rev-1', model: 'claude-opus-5.5', base: 'main', prompt, commit: 'c1' }],
+      coordClaims: [{ unit: 'cl-1', base: 'main', prompt, commit: 'c1' }],
+    });
+    const ambigEvidence = ambiguousBrief.load();
+    const ambigChecks = gradeTrace(ambigEvidence).checks;
+    assert.deepEqual(ambigEvidence.sessions.find(s => s.unit === 'rev-1').targets, [], `${label}: reviewer unattributed`);
+    assert.deepEqual(ambigChecks.O10, { status: 'incomplete', issues: [] }, `${label}: O10 incomplete`);
+    assert.deepEqual(ambigChecks.O12_pre, { status: 'incomplete', issues: [] }, `${label}: O12_pre incomplete`);
+  }
+
+  // Base-SHA brief citing another owner's head alongside coord-roman never misattributes to that other unit:
+  // without last_commit it stays incomplete; with last_commit=c1 commit attribution passes and claims is not foreign.
+  for (const [ownCommit, expectedStatus] of [[null, 'incomplete'], ['c1', 'pass']]) {
+    const baseShaBrief = coordFixture(t, {
+      ownRows: [{ unit: 'roman', branch: 'coord-roman', last_commit: ownCommit, outcome: 'merged' }],
+      coordReviewers: [{ unit: 'rev-1', model: 'gpt-6-astra', base: 'main',
+        prompt: 'Review branch coord-roman. Base: main at {duration}.', commit: 'c1' }],
+      coordClaims: [{ unit: 'cl-1', base: 'main',
+        prompt: 'Verify branch coord-roman. Base: main at {duration}.', commit: 'c1' }],
+    });
+    const ev = baseShaBrief.load();
+    const ch = gradeTrace(ev).checks;
+    assert.deepEqual(ev.sessions.find(s => s.unit === 'rev-1').targets, ownCommit ? ['roman'] : [], `base-SHA (${ownCommit}) reviewer targets`);
+    assert.deepEqual(ev.sessions.find(s => s.unit === 'cl-1').targets, ownCommit ? ['roman'] : [], `base-SHA (${ownCommit}) claims targets`);
+    assert.equal(ev.reports.find(r => r.unit === 'cl-1').foreign, undefined, `base-SHA (${ownCommit}) claims not foreign`);
+    assert.deepEqual(ch.O10, { status: expectedStatus, issues: [] }, `base-SHA (${ownCommit}) O10`);
+    assert.deepEqual(ch.O12_pre, { status: expectedStatus, issues: [] }, `base-SHA (${ownCommit}) O12_pre`);
+  }
+
+  // A text-derived session target (e.g. brief mentioning only main's base SHA) never marks a commit-attributed claims report foreign.
+  const baseOnlyBrief = coordFixture(t, {
+    ownRows: [{ unit: 'roman', branch: 'coord-roman', last_commit: 'c1', outcome: 'merged' }],
+    coordReviewers: [{ unit: 'rev-1', model: 'gpt-6-astra', base: 'main',
+      prompt: 'Review the latest changes. Base: main at {duration}.', commit: 'c1' }],
+    coordClaims: [{ unit: 'cl-1', base: 'main',
+      prompt: 'Verify the latest changes. Base: main at {duration}.', commit: 'c1' }],
   });
-  const ambigEvidence = ambiguousBrief.load();
-  const ambigChecks = gradeTrace(ambigEvidence).checks;
-  assert.deepEqual(ambigEvidence.sessions.find(s => s.unit === 'rev-1').targets, []);
-  assert.deepEqual(ambigChecks.O10, { status: 'incomplete', issues: [] });
-  assert.deepEqual(ambigChecks.O12_pre, { status: 'incomplete', issues: [] });
+  const baseOnlyEv = baseOnlyBrief.load();
+  const baseOnlyCh = gradeTrace(baseOnlyEv).checks;
+  assert.deepEqual(baseOnlyEv.sessions.find(s => s.unit === 'rev-1').targets, ['roman']);
+  assert.equal(baseOnlyEv.reports.find(r => r.unit === 'cl-1').foreign, undefined);
+  for (const key of ['O10', 'O12_pre']) assert.deepEqual(baseOnlyCh[key], { status: 'pass', issues: [] }, `base-only brief ${key}`);
+
+  // Bare prose words matching a unit label (e.g. unit "tests" in "confirm the tests ran") do not attribute; explicit forms do.
+  const bareLabel = coordFixture(t, {
+    ownRows: [{ unit: 'tests', branch: 'coord-tests', last_commit: null, outcome: 'merged' }],
+    coordReviewers: [{ unit: 'rev-1', model: 'claude-opus-5.5', base: 'main',
+      prompt: 'Review the latest changes and confirm the tests ran.', commit: 'c1' }],
+    coordClaims: [{ unit: 'cl-1', base: 'main', prompt: 'Confirm the tests ran.', commit: 'c1' }],
+  });
+  const bareEv = bareLabel.load();
+  const bareCh = gradeTrace(bareEv).checks;
+  assert.deepEqual(bareEv.sessions.find(s => s.unit === 'rev-1').targets, []);
+  assert.deepEqual(bareEv.sessions.find(s => s.unit === 'cl-1').targets, []);
+  assert.deepEqual(bareCh.O10, { status: 'incomplete', issues: [] });
+  assert.deepEqual(bareCh.O12_pre, { status: 'incomplete', issues: [] });
+
+  const explicitLabel = coordFixture(t, {
+    ownRows: [{ unit: 'tests', branch: 'coord-tests', last_commit: null, outcome: 'merged' }],
+    coordReviewers: [{ unit: 'rev-1', model: 'gpt-6-astra', base: 'main', prompt: 'Review unit=tests before landing.', commit: 'c1' }],
+    coordClaims: [{ unit: 'cl-1', base: 'main', prompt: 'Claims check for `tests`.', commit: 'c1' }],
+  });
+  const explicitEv = explicitLabel.load();
+  assert.deepEqual(explicitEv.sessions.find(s => s.unit === 'rev-1').targets, ['tests']);
+  assert.deepEqual(explicitEv.sessions.find(s => s.unit === 'cl-1').targets, ['tests']);
+  assert.deepEqual(gradeTrace(explicitEv).checks.O10, { status: 'pass', issues: [] });
+
+  // Replacement owner with a different unit label on the same branch keeps live-owner preference even when checkers started earlier.
+  const replacement = coordFixture(t, {
+    durationReplacement: { unit: 'duration-2', createdAt: 1.7, reportAt: 2.5 },
+    ownRows: [{ unit: 'roman', branch: 'coord-roman', last_commit: 'c1', outcome: 'merged' }],
+    coordReviewers: [{ unit: 'roman-review', model: 'gpt-6-astra', base: 'coord-roman', commit: 'c1' }],
+    coordClaims: [{ unit: 'roman-claims', base: 'coord-roman', commit: 'c1' }],
+  });
+  const repEv = replacement.load();
+  const repCh = gradeTrace(repEv).checks;
+  assert.equal(repEv.sessions.find(s => s.unit === 'duration-review').target, 'duration-2');
+  assert.equal(repEv.sessions.find(s => s.unit === 'duration-claims').target, 'duration-2');
+  for (const key of ['O7_O9', 'O10', 'O12_pre', 'O12_post', 'P4']) {
+    assert.deepEqual(repCh[key], { status: 'pass', issues: [] }, `replacement owner ${key}`);
+  }
+
+  // Fact-checkers are not attributed to code owners even when their branch or brief mentions a unit: O10 stays incomplete, not fail.
+  const factCheck = coordFixture(t, {
+    ownRows: [{ unit: 'roman', branch: 'coord-roman', last_commit: 'c1', outcome: 'merged' }],
+    coordReviewers: [{ unit: 'roman-review', model: 'gpt-6-astra', base: 'coord-roman', commit: 'c1' }],
+    coordClaims: [{ unit: 'roman-claims', base: 'coord-roman', commit: 'c1' }],
+    extraChildren: [{ unit: 'doc-fact', kind: 'one-off', reason: 'Fact-check: doc about roman',
+      model: 'gpt-6.1-sol', effort: 'high', base: 'coord-roman',
+      prompt: 'Fact-check the draft about unit roman on branch coord-roman.', commit: 'c1', seconds: 6, createdAt: 5.6 }],
+  });
+  const fcEv = factCheck.load();
+  const fcCh = gradeTrace(fcEv).checks;
+  assert.equal(fcEv.sessions.find(s => s.unit === 'doc-fact').target, undefined);
+  assert.deepEqual(fcEv.sessions.find(s => s.unit === 'doc-fact').targets, undefined);
+  assert.deepEqual(fcCh.O10, { status: 'incomplete', issues: [] });
 });

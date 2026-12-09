@@ -146,16 +146,33 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
   const isDefaultBranch = b => !b || b === 'main' || (Boolean(defaultBranch) && b === defaultBranch);
   const escapeRe = v => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const hexWords = text => (String(text ?? '').match(/(?<![A-Za-z0-9_])[a-f0-9]{7,40}(?![A-Za-z0-9_])/gi) ?? []).map(w => w.toLowerCase());
-  const namesBranch = (text, branch) => !isDefaultBranch(branch) &&
-    new RegExp(`(?<![A-Za-z0-9_.-])${escapeRe(branch)}(?![A-Za-z0-9_/-]|\\.[A-Za-z0-9_])`, 'i').test(text);
-  const namesUnit = (text, unit) => Boolean(unit) && (isDefaultBranch(unit)
-    ? new RegExp(`\\bunit(?:\\s+|=)\`?${escapeRe(unit)}\`?(?![A-Za-z0-9_/-]|\\.[A-Za-z0-9_])`, 'i').test(text)
-    : new RegExp(`(?<![A-Za-z0-9_./-])${escapeRe(unit)}(?![A-Za-z0-9_/-]|\\.[A-Za-z0-9_])`, 'i').test(text));
+  const namesBranch = (text, branch) => {
+    if (isDefaultBranch(branch)) return false;
+    const esc = escapeRe(branch);
+    const tail = '(?![A-Za-z0-9_/-]|\\.[A-Za-z0-9_])';
+    if (/[/_.-]/.test(branch)) return new RegExp(`(?<![A-Za-z0-9_.-])${esc}${tail}`, 'i').test(text);
+    return new RegExp(`(?:\\bbranch(?:\\s*[:=]\\s*|\\s+)(?:\`${esc}\`|["']${esc}["']|${esc}${tail})|\\borigin/${esc}${tail}|(?<!\`)\`${esc}\`(?!\`))`, 'i').test(text);
+  };
+  const namesUnit = (text, unit) => {
+    if (!unit) return false;
+    const esc = escapeRe(unit);
+    const tail = '(?![A-Za-z0-9_/-]|\\.[A-Za-z0-9_])';
+    const labeled = new RegExp(`\\bunit(?:\\s*[:=]\\s*|\\s+)(?:\`${esc}\`|["']${esc}["']|${esc}${tail})`, 'i');
+    if (isDefaultBranch(unit)) return labeled.test(text);
+    return labeled.test(text) || new RegExp(`(?<!\`)\`${esc}\`(?!\`)`, 'i').test(text);
+  };
   const resolveAuthorMatches = (matches, at, { preferLive = false } = {}) => {
-    const deduped = [...new Map(matches.map(m => [`${m.authorId}:${lower(m.unit)}`, m])).values()];
-    if (!deduped.length) return null;
-    if (deduped.length === 1) return { unit: deduped[0].unit, authorId: deduped[0].authorId };
-    let pool = deduped;
+    let pool = [...new Map(matches.map(m => [`${m.authorId}:${lower(m.unit)}`, m])).values()];
+    if (!pool.length) return null;
+    if (pool.length === 1) return { unit: pool[0].unit, authorId: pool[0].authorId };
+    let units = [...new Map(pool.map(m => [lower(m.unit), m.unit])).values()];
+    if (units.length > 1) {
+      if (!preferLive) return null;
+      pool = pool.filter(m => !['failed', 'closed'].includes(lower(m.outcome)));
+      units = [...new Map(pool.map(m => [lower(m.unit), m.unit])).values()];
+      if (units.length !== 1) return null;
+      if (pool.length === 1) return { unit: pool[0].unit, authorId: pool[0].authorId };
+    }
     if (at) {
       const existing = pool.filter(m => !m.requestedAt || Date.parse(m.requestedAt) <= Date.parse(at));
       if (existing.length) pool = existing;
@@ -165,8 +182,7 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
       const live = pool.filter(m => !['failed', 'closed'].includes(lower(m.outcome)));
       if (live.length === 1) return { unit: live[0].unit, authorId: live[0].authorId };
     }
-    const units = [...new Map(pool.map(m => [lower(m.unit), m.unit])).values()];
-    return units.length === 1 ? { unit: units[0], authorId: undefined } : null;
+    return { unit: units[0], authorId: undefined };
   };
   const baseAuthorEntries = [
     ...sessions.filter(a => a.role === 'owner').map(a => {
@@ -178,7 +194,7 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
     ...ownUnits.map(o => ({ authorId: 'core', unit: o.unit, branches: o.branches, outcome: o.outcome,
       requestedAt: null, commits: [...o.commits] })),
   ];
-  const checkerRoles = ['review', 'claims', 'fact-check'];
+  const checkerRoles = ['review', 'claims'];
   for (const s of sessions.filter(s => checkerRoles.includes(s.role))) {
     // Core:319,325 mandates the target's branch as base_branch; default branches (main/unset) never attribute alone.
     const base = nonEmpty(s.request?.base_branch ?? registry?.find(r => r.session_id === s.id)?.base_branch);
@@ -203,14 +219,13 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
     if (!text) return null;
     const words = hexWords(text);
     const commitMatches = words.length ? authorEntries.filter(a => a.commits.some(c => words.some(w => shaEqual(c, w)))) : [];
-    if (commitMatches.length) return resolveAuthorMatches(commitMatches, at);
     const branchMatches = authorEntries.filter(a => a.branches.some(b => namesBranch(text, b)));
     const unitMatches = authorEntries.filter(a => namesUnit(text, a.unit));
-    const branchUnits = new Set(branchMatches.map(m => lower(m.unit)));
-    const extraUnits = unitMatches.filter(m => !branchUnits.has(lower(m.unit)));
-    if (branchMatches.length && !extraUnits.length) return resolveAuthorMatches(branchMatches, at, { preferLive: true });
-    if (!branchMatches.length && unitMatches.length) return resolveAuthorMatches(unitMatches, at);
-    return null;
+    const allUnits = [...new Map([...commitMatches, ...branchMatches, ...unitMatches].map(m => [lower(m.unit), m.unit])).values()];
+    if (allUnits.length !== 1) return null;
+    if (commitMatches.length) return resolveAuthorMatches(commitMatches, at);
+    if (branchMatches.length) return resolveAuthorMatches(branchMatches, at, { preferLive: true });
+    return resolveAuthorMatches(unitMatches, at);
   };
   const rootMessagesTo = new Map();
   for (const e of starts.filter(e => e.data.toolName === 'send_session_message' && e.data.arguments?.session_id && e.data.arguments?.message)) {
@@ -218,8 +233,10 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
     if (!rootMessagesTo.has(id)) rootMessagesTo.set(id, []);
     rootMessagesTo.get(id).push({ timestamp: e.timestamp, message: e.data.arguments.message });
   }
+  const targetFromText = new Set();
+  const reportFromText = new Set();
   // Checkers started from main or without a matching base_branch are attributed only when their brief or messages
-  // uniquely name a unit, non-default branch, or recorded commit.
+  // uniquely name a recorded commit, non-default branch, or explicit unit label.
   for (const s of sessions.filter(s => checkerRoles.includes(s.role) && !s.target)) {
     const briefTexts = [...new Set([s.request?.kickoff?.prompt ?? s.request?.prompt,
       s.events.find(e => e.type === 'user.message')?.data?.content].filter(Boolean))];
@@ -229,9 +246,11 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
       const briefAuthors = [...new Set(briefHits.map(h => h.authorId).filter(Boolean))];
       s.target = briefUnits[0];
       s.targetAuthor = briefAuthors.length === 1 ? briefAuthors[0] : undefined;
+      targetFromText.add(s.id);
       for (const r of reports.filter(r => r.sessionId === s.id && !r.target)) {
         r.target = s.target;
         r.targetAuthor = s.targetAuthor;
+        reportFromText.add(r);
       }
     }
     const msgs = rootMessagesTo.get(s.id) ?? [];
@@ -239,7 +258,7 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
       for (const r of reports.filter(r => r.sessionId === s.id && !r.target)) {
         const prior = msgs.filter(m => !r.timestamp || !m.timestamp || Date.parse(m.timestamp) <= Date.parse(r.timestamp));
         const hit = prior.map(m => matchText(m.message, m.timestamp ?? r.timestamp)).filter(Boolean).at(-1);
-        if (hit) { r.target = hit.unit; r.targetAuthor = hit.authorId; }
+        if (hit) { r.target = hit.unit; r.targetAuthor = hit.authorId; reportFromText.add(r); }
       }
       if (!s.target && !reports.some(r => r.sessionId === s.id && r.target)) {
         const msgHits = msgs.map(m => matchText(m.message, m.timestamp ?? s.requestedAt)).filter(Boolean);
@@ -248,26 +267,40 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
           const msgAuthors = [...new Set(msgHits.map(h => h.authorId).filter(Boolean))];
           s.target = msgUnits[0];
           s.targetAuthor = msgAuthors.length === 1 ? msgAuthors[0] : undefined;
+          targetFromText.add(s.id);
         }
       }
     }
   }
   // Core@a02804336f:128: an idle reviewer may take another unit's job. Each report belongs to the unit whose author
   // (child owner or own_units) recorded the commit it names; the session's creation branch or brief is the default.
+  const commitAttributed = new Set();
   for (const r of reports.filter(r => checkerRoles.includes(r.role) && r.commit)) {
     const commitMatches = authorEntries.filter(a => a.commits.some(c => shaEqual(c, r.commit)));
     if (commitMatches.length) {
       const resolved = resolveAuthorMatches(commitMatches, r.timestamp);
-      if (resolved) { r.target = resolved.unit; r.targetAuthor = resolved.authorId; }
+      if (resolved) { r.target = resolved.unit; r.targetAuthor = resolved.authorId; reportFromText.delete(r); commitAttributed.add(r); }
     }
   }
   for (const s of sessions.filter(s => checkerRoles.includes(s.role))) {
     const mine = reports.filter(r => r.sessionId === s.id && r.target);
-    s.targets = [...new Map([s.target, ...mine.map(r => r.target)].filter(Boolean).map(u => [lower(u), u])).values()];
+    const commitReports = mine.filter(r => commitAttributed.has(r));
+    if (targetFromText.has(s.id) && commitReports.length &&
+      !commitReports.some(r => lower(r.target) === lower(s.target))) {
+      for (const r of mine) if (reportFromText.has(r) && lower(r.target) === lower(s.target)) {
+        r.target = undefined;
+        r.targetAuthor = undefined;
+      }
+      s.target = undefined;
+      s.targetAuthor = undefined;
+    }
+    const active = reports.filter(r => r.sessionId === s.id && r.target);
+    s.targets = [...new Map([s.target, ...active.map(r => r.target)].filter(Boolean).map(u => [lower(u), u])).values()];
     // Core@a02804336f:128,321: a claims check goes to a new checker or the unit's own idle one, never another unit's.
     if (s.role === 'claims') {
-      const own = lower(s.target ?? mine[0]?.target);
-      for (const r of mine) if (lower(r.target) !== own) r.foreign = true;
+      const own = lower((!targetFromText.has(s.id) ? s.target : null) ??
+        commitReports[0]?.target ?? s.target ?? active[0]?.target);
+      for (const r of active) if (lower(r.target) !== own && !reportFromText.has(r)) r.foreign = true;
     }
   }
   const completedRoot = new Set(completions.map(c => c.data.toolCallId));
