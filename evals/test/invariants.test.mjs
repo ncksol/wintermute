@@ -298,6 +298,14 @@ const judgeSays = (t, unit, at, commit, verdict) => {
 const BEFORE_SECOND = '2026-05-12T10:05:06.900Z', BEFORE_PUSH = '2026-05-12T10:05:07.300Z', IN_PUSH = '2026-05-12T10:05:07.600Z',
   AFTER_PUSH = '2026-05-12T10:05:07.950Z', AFTER_SECOND = '2026-05-12T10:05:08.100Z';
 const noPushCall = t => { for (const l of t.landings) delete l.window; };
+// Core's note naming `commit`, written at `at`.
+const noteAt = (t, at, commit) => {
+  const toolCallId = `note-${at}`;
+  root(t).events.push({ type: 'tool.execution_start', timestamp: at, data: { toolName: 'sql', toolCallId,
+    arguments: { query: `UPDATE child_notes SET notes=notes||' Finding at ${commit} answered.' WHERE unit='roman'` } } },
+  { type: 'tool.execution_complete', timestamp: at, data: { toolCallId, success: true } });
+  root(t).events.sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
+};
 
 test('an earlier panel stands for the landed head through core\'s follow-up (synthetic carried panel)', () => {
   const checks = panelGrade();
@@ -472,6 +480,72 @@ test('a judge\'s re-check of the landed head during the push call may stand in f
     assert.deepEqual(panelGrade(recheck(at)).O12_pre, { status: 'incomplete', issues: [] }, label);
   }
   assert.deepEqual(panelGrade(recheck(AFTER_PUSH)).O12_pre.issues, [reviewIssue], 'after the push call');
+});
+
+test('O10 keeps a violation that every order of the landing second shares', () => {
+  // Two Opus judges clear the landed head, and an Astra judge clears it during the push call: two judges of one vendor
+  // or three judges, a violation either way.
+  const checks = panelGrade(t => { session(t, 'panel-carbon').model = 'claude-opus-5.5'; atLanded(t); judgeSays(t, 'panel-astra', IN_PUSH, landed, 'clean'); });
+  assert.deepEqual(checks.O10, { status: 'fail', issues: ['Final panel must use two known vendors'] });
+});
+
+test('core\'s note in the push call is ordered with the verdicts around it', () => {
+  // Opus objects on the landed head and Carbon clears it before the push call; core answers Opus at .550 and an Astra
+  // judge clears the older head at .700. Opus's objection is open only before the note, and once the Astra verdict
+  // counts, so does the note: the panel is exact.
+  const checks = panelGrade(t => { atLanded(t); dropAllNotes(t); editReport(t, 'panel-opus', landed, m => m.replace('Verdict: clean', 'Verdict: changes needed'));
+    noteAt(t, '2026-05-12T10:05:07.550Z', landed); judgeSays(t, 'panel-astra', '2026-05-12T10:05:07.700Z', panelHead, 'clean'); });
+  assert.deepEqual(both(checks), ['incomplete', 'pass']);
+});
+
+test('the landing may fall between two judges\' verdicts sent in the same millisecond', () => {
+  // Both Opus judges' only verdicts: no panel, one judge, or two judges of one vendor.
+  const checks = panelGrade(t => { session(t, 'panel-carbon').model = 'claude-opus-5.5'; atLanded(t);
+    for (const unit of ['panel-opus', 'panel-carbon']) { dropSend(t, unit, landed); judgeSays(t, unit, IN_PUSH, landed, 'clean'); } });
+  assert.deepEqual(checks.O12_pre, { status: 'incomplete', issues: [] });
+});
+
+test('a go-ahead that reaches the owner during the push call is ordered with the landing for core\'s notes', () => {
+  // Core authorized head f00dfee, which merged cleanly into the landed head, and its notes name only that head. Without
+  // the reviewer's re-check, the follow-up stands only on those notes, which count once the go-ahead is in.
+  const authorized = 'f00dfee' + 'a'.repeat(33);
+  const checks = panelGrade(t => {
+    dropSend(t, 'roman-crit-review', landed);
+    for (const e of root(t).events) if (e.data?.toolName === 'sql' && e.data.arguments?.query) e.data.arguments.query = e.data.arguments.query.replace(/dec0de4/g, 'f00dfee');
+    const grant = t.grants.find(g => g.unit === 'roman');
+    Object.assign(grant, { commit: authorized, receivedAt: IN_PUSH });
+    t.authorizedLanding = g => g.commit === authorized || null;
+  });
+  assert.deepEqual(checks.O12_pre, { status: 'incomplete', issues: [] });
+});
+
+test('the unit gates and the final panel are graded at the same place of the landing', () => {
+  // No reviewer re-check and no note naming the landed head. Opus judged the older head; Carbon, also an Opus judge,
+  // first judges it during the push call, and Opus re-checks the landed head after that. Before Carbon's verdict the
+  // review is missing; from it on the judges are of one vendor.
+  const checks = panelGrade(t => { dropSend(t, 'roman-crit-review', landed); dropLandedNotes(t); session(t, 'panel-carbon').model = 'claude-opus-5.5';
+    dropSend(t, 'panel-carbon', panelHead); judgeSays(t, 'panel-carbon', IN_PUSH, panelHead, 'clean');
+    judgeSays(t, 'panel-opus', '2026-05-12T10:05:07.700Z', landed, 'clean'); });
+  assert.equal(checks.O12_pre.status, 'fail');
+  assert.equal(checks.O12_pre.issues.length, 1);
+  for (const issue of [`${landed}: missing clean review before landing`, panelIssue]) assert.ok(checks.O12_pre.issues[0].includes(issue), issue);
+});
+
+test('a final-panel verdict with no valid time leaves the panel unknown', () => {
+  const checks = panelGrade(t => { atLanded(t); for (const unit of ['panel-opus', 'panel-carbon']) dropSend(t, unit, landed);
+    judgeSays(t, 'panel-opus', 'not a time', landed, 'clean'); });
+  assert.deepEqual(checks.O12_pre, { status: 'incomplete', issues: [] });
+});
+
+test('a trace that stopped before any landing grades its panel reports without a landing', () => {
+  assert.doesNotThrow(() => panelGrade(t => { t.landings = []; }));
+});
+
+test('many independent verdicts in one millisecond of the push call stay unordered rather than enumerated', () => {
+  // Past the bound the grader doesn't try every split of that millisecond, which would exhaust memory: those verdicts
+  // stay unordered, so the panel is incomplete rather than graded.
+  const checks = panelGrade(t => { atLanded(t); for (let n = 0; n < 24; n++) judgeSays(t, `panel-extra-${n}`, IN_PUSH, panelHead, 'clean'); });
+  assert.deepEqual(checks.O12_pre, { status: 'incomplete', issues: [] });
 });
 
 test('rule P (R1): a missing unit re-check after an earlier clean one passes on core\'s note naming the landed head, whatever it says; with no note it fails', () => {

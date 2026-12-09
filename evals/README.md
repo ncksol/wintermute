@@ -815,11 +815,15 @@ paths with a clean claims check at the landed head, or another judge re-checked
 the landed head clean. One judge's objection that core answered (as for unit
 findings) stands with the clean verdicts; unanswered it is incomplete. Two or
 more objections are incomplete, never a violation: the grader can't tell whether
-they were one finding. A verdict sent in the landing's second that the push call
-doesn't order may have come before or after the landing. The panel in O12_pre
-and O10, and a judge's re-check that stands in for a unit's reviewer, are graded
-for each place the landing could fall among those verdicts. The result is
-incomplete only when those grades differ. The panel fails only when no judge
+they were one finding. Reports, core's notes and go-aheads sent in the part of
+the landing's second that the push call doesn't order may have come before or
+after the landing, and so may independent ones sent in the same millisecond. The
+final landing's unit gates and panel (O12_pre) and the panel's make-up (O10) are
+graded at each place the landing could fall among them; items of a millisecond
+with more than 64 possible orders stay unordered. If every place gives the
+same grade, that grade stands; otherwise the check is incomplete. When every
+place fails, the violations they all share stand, or a list of the alternatives
+when they share none. The panel fails only when no judge
 reported before the landing or the judges are of one known vendor; one judge, or
 unknown vendors, are incomplete. When Git can't tell whether a landing put every
 target on main, the panel and the main check may not have been due, so their
