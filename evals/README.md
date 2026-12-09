@@ -849,7 +849,7 @@ that string is, in a condition too; in a failed call it never counts. A note
 that takes a value from stored data (a FROM in what it inserts, or in an
 UPDATE's SET clause) gets no credit for its string values, and the `sql` tool
 records only a row count for it. It names a commit only when a later read shows
-that commit in a column the note wrote, in the rows it wrote, and all of these
+that commit in a column the note wrote, in the row it wrote, and all of these
 hold:
 - The note is a plain UPDATE, or a plain INSERT with a column list, that names
   no column twice: no REPLACE, OR clause, upsert or RETURNING.
@@ -857,17 +857,19 @@ hold:
   with no aliases, operators or value words such as `current_timestamp`, and
   its printed headings are the columns it names. It is filtered only by
   `column = value` terms joined by AND, and perhaps ordered.
-- The read's key picks exactly the rows the note changed: the UPDATE's own key,
-  or values the INSERT wrote as they are. It prints as many rows as the note's
-  printed count.
+- The note reports exactly one row changed, and the read prints exactly one
+  row, picked by its key: the UPDATE's own key, or values the INSERT wrote as
+  they are.
 - Each is the only statement of its call, neither call overlaps another `sql`
   call, and nothing that could change the table runs between them.
 - An append (`col = col || …`) counts only past the value that such a read of
   that one row showed just before it.
 - No `sql` call in the trial names, outside string values, a temporary or
-  attached schema, a trigger, a view, a rollback or savepoint, or a foreign key
-  (`TEMP`, `TEMPORARY`, `ATTACH`, `TRIGGER`, `VIEW`, `ROLLBACK`, `SAVEPOINT`,
-  `REFERENCES`, `FOREIGN` or `foreign_keys`, quoted or not).
+  attached schema, a trigger, a view, a rollback or savepoint, a foreign key or
+  a conflict clause (`TEMP`, `TEMPORARY`, `ATTACH`, `TRIGGER`, `VIEW`,
+  `ROLLBACK`, `SAVEPOINT`, `REFERENCES`, `FOREIGN`, `foreign_keys`, `CONFLICT`
+  or `REPLACE`, quoted or not; `REPLACE` also covers REPLACE INTO and the
+  `replace()` function).
 
 The grader reads only complete printed rows; a value that holds a pipe or a line
 break leaves the output unread. A note that takes stored values names no other
@@ -876,9 +878,11 @@ failed and may have run it, it may name any commit, so where it could decide a
 re-check, a finding or the panel's make-up, the check is incomplete. A write to
 a table the grader can't place (another schema, or a name in single quotes,
 which SQLite also accepts) counts the same way when it takes stored values or
-names the commit in a string. A write that printed a count of 0 rows counts for
-nothing. The grader recognises `child_notes` and `own_units` bare or in double
-quotes, backticks or brackets, unqualified or in the `main` schema.
+names the commit in a string, and so does any statement the grader can't read
+or that is over 4,000,000 characters long. A selected note that printed a count
+of 0 rows counts for nothing; a note that takes no stored values counts whatever
+count it printed. The grader recognises `child_notes` and `own_units` bare or in
+double quotes, backticks or brackets, unqualified or in the `main` schema.
 
 Roles and per-unit policy come from the normal `child_notes.kind` (any case) and
 one-line reason, never merged status, title guessing, custom kickoff fields or

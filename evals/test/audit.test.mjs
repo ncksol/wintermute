@@ -585,6 +585,10 @@ test('A35: a selected commit that no read ties to the note leaves the missing re
       selectedNote5(SELECTED_INSERT, INSERTED)(t); readDecision(t, '08:05:30.000'); }],
     ['a literal note in another schema', selectedNote5(`INSERT INTO aux.child_notes (unit, notes) VALUES ('roman', '${ROW5}')`)],
     ['a literal note to a single-quoted table name', selectedNote5(`INSERT INTO 'child_notes' (unit, notes) VALUES ('roman', '${ROW5}')`)],
+    ['an UPDATE that changed two rows, read back as both', t => { selectedNote5(SELECTED_SET, '2 row(s) updated.')(t);
+      coreSql(t, '08:05:30.000', "SELECT decision FROM child_notes WHERE unit = 'roman'", rowsOf(['decision'], [ROW5], [ROW5])); }],
+    ['an INSERT that added two rows, read back as both', t => { selectedNote5(SELECTED_INSERT, '2 row(s) inserted. Last inserted row ID: 4.')(t);
+      coreSql(t, '08:05:30.000', "SELECT notes FROM child_notes WHERE unit = 'roman' AND kind = 'decision'", rowsOf(['notes'], [ROW5], [ROW5])); }],
     ['a batch with the note and its read', selectedNote5(`${SELECTED_INSERT}; SELECT notes FROM child_notes WHERE unit = 'roman' AND kind = 'decision'`,
       sqlResult(['INSERT', INSERTED], ['SELECT', rowsOf(['notes'], [ROW5])]))],
     ['a selected write whose batch failed after it', t => {
@@ -616,11 +620,12 @@ test('A35: a selected commit that no read ties to the note leaves the missing re
   ]) assert.deepEqual(real(reused, mutate).O12_pre, { status: 'incomplete', issues: [] }, label);
 });
 
-test('A35: no selected note is tied when any sql call names a temporary or attached schema, a trigger, a view, a rollback or a foreign key', () => {
+test('A35: no selected note is tied when any sql call names a temporary or attached schema, a trigger, a view, a rollback, a foreign key or a conflict clause', () => {
   for (const statement of ['CREATE TEMP TABLE scratch (x)', 'CREATE TEMPORARY TABLE scratch (x)', "ATTACH DATABASE 'aux.db' AS aux",
     'DROP TRIGGER IF EXISTS stamp', 'CREATE VIEW latest AS SELECT 1', 'ROLLBACK', 'SAVEPOINT before_notes',
     'CREATE TABLE links (unit TEXT REFERENCES children (unit))', 'CREATE TABLE links (unit TEXT, FOREIGN KEY (unit) REFERENCES children (unit))',
-    'PRAGMA foreign_keys = ON', 'SELECT * FROM "temp"."scratch"', 'SELECT * FROM [view]']) {
+    'PRAGMA foreign_keys = ON', 'SELECT * FROM "temp"."scratch"', 'SELECT * FROM [view]',
+    'CREATE TABLE child_notes (unit TEXT, kind TEXT, notes TEXT, UNIQUE (unit, kind) ON CONFLICT REPLACE)', "SELECT replace(title, 'a', 'b') FROM todos"]) {
     for (const time of ['07:30:00.000', '08:20:00.000']) {
       assert.deepEqual(real(reused, t => { coreSql(t, time, statement, 'Schema operation completed successfully.');
         selectedNote5(SELECTED_INSERT, INSERTED)(t); readDecision(t, '08:05:30.000'); }).O12_pre, { status: 'incomplete', issues: [] }, `${statement} at ${time}`);
@@ -635,6 +640,9 @@ test('A35: very long notes and reads are graded without running out of stack', (
     readDecision(t, '08:05:30.000'); }).O12_pre, { status: 'incomplete', issues: [] }, 'a note naming 100,000 columns');
   assert.deepEqual(real(reused, t => { selectedNote5(SELECTED_INSERT, INSERTED)(t); readDecision(t, '08:05:30.000', `${'abcdef1 '.repeat(400000)}${ROW5}`); }).O12_pre,
     { status: 'pass', issues: [] }, 'a value holding 400,000 commit-like words');
+  assert.deepEqual(real(reused, t => { dropNotes5(t);
+    coreSql(t, '08:04:00.000', `SELECT notes FROM child_notes WHERE notes = '${'x'.repeat(4000001)}'`, 'Query returned 0 rows.'); }).O12_pre,
+  { status: 'incomplete', issues: [] }, 'a statement too long to read may be a note');
 });
 
 test('A35: a note write that changed nothing or named another commit, or a literal note that failed, leaves the missing re-check failed', () => {

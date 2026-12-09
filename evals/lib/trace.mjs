@@ -98,26 +98,6 @@ function statements(sql) {
   }
   return [...out, current];
 }
-// A statement's main verb and the text after it: its first word, or after a WITH clause the first verb outside
-// brackets and strings.
-function verb(statement) {
-  const s = `${statement} `;
-  let depth = 0, quoted = false, word = '', first;
-  for (let i = 0; i < s.length; i++) {
-    const ch = s[i];
-    if (ch === "'") quoted = !quoted;
-    if (!quoted && /\w/.test(ch)) { word += ch; continue; }
-    if (word && !depth) {
-      const w = word.toUpperCase();
-      if (!first) { first = w; if (w !== 'WITH') return { verb: w, rest: s.slice(i) }; }
-      else if (['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'REPLACE', 'VALUES'].includes(w)) return { verb: w, rest: s.slice(i) };
-    }
-    word = '';
-    if (!quoted && ch === '(') depth++;
-    if (!quoted && ch === ')') depth--;
-  }
-  return { verb: first, rest: '' };
-}
 const NOTE_TABLES = ['child_notes', 'own_units'];
 // SQL tokens: string values, identifiers (bare or quoted, in lower case; a bare one is also a keyword), numbers and
 // operators. Null when a string or a quoted identifier isn't closed.
@@ -332,22 +312,22 @@ function printedRows(body) {
 function addWords(out, text, from) {
   for (const m of text.matchAll(/(?<![\w-])[0-9a-f]{7,40}(?![\w-])/gi)) if (m.index >= from) out.push(m[0].toLowerCase());
 }
-// Names that can make a table name or a row mean something else, or undo a write: temporary and attached schemas,
-// triggers, views, rollbacks and foreign keys.
-const VETO = ['temp', 'temporary', 'attach', 'trigger', 'view', 'rollback', 'savepoint', 'references', 'foreign', 'foreign_keys'];
+// Names that can make a table name or a row mean something else, or undo or replace a write: temporary and attached
+// schemas, triggers, views, rollbacks, foreign keys and conflict clauses.
+const VETO = ['temp', 'temporary', 'attach', 'trigger', 'view', 'rollback', 'savepoint', 'references', 'foreign', 'foreign_keys',
+  'conflict', 'replace'];
 // One statement of a call, with what it writes or reads and its effect. `count` is the rows a write changed, when
 // printed.
 function statementOf(text, { ran, body }) {
-  const ts = text.length <= MAX_TEXT ? tokenize(text) : null, v = ts ? verbAt(ts) : -1;
-  const head = ts ? ts[v]?.word : verb(text).verb;
+  const ts = text.length <= MAX_TEXT ? tokenize(text) : null;
+  // Unreadable or too long to read: it may write or name any table, so it is a possible note.
+  if (!ts) return { ran, dml: true, table: undefined, selects: true, kind: 'unresolved', count: null, veto: true, strings: [], mentions: new Set(NOTE_TABLES) };
+  const v = verbAt(ts), head = ts[v]?.word;
   const st = { verb: head, ran, strings: literals(text).map(l => l.toLowerCase()), dml: ['INSERT', 'UPDATE', 'REPLACE', 'DELETE'].includes(head),
-    veto: !ts || ts.some(t => VETO.includes(t.id)) };
+    veto: ts.some(t => VETO.includes(t.id)) };
   const printed = /^(\d+) row\(s\) (?:inserted|updated|deleted)\b|^Query executed successfully\. Rows affected: (\d+)\./.exec(body ?? '');
   st.count = st.dml && printed ? Number(printed[1] ?? printed[2]) : null;
-  if (!ts) {
-    // Unreadable: it may write or name any table.
-    Object.assign(st, { table: undefined, selects: true, mentions: new Set(NOTE_TABLES) });
-  } else if (st.dml) {
+  if (st.dml) {
     const { table, next } = targetAt(ts, v);
     const end = kw(ts[v], 'UPDATE') ? until(ts, next, t => kw(t, 'WHERE')) : ts.length;
     st.table = table;
@@ -371,10 +351,10 @@ function statementOf(text, { ran, body }) {
 }
 // Core's sql calls, each statement read once for each grading. A selected note (an INSERT or UPDATE of a notes table
 // that takes values from stored data) names what a later read of the rows it wrote shows. The read ties to it when each
-// is the only statement of a call that ran alone, nothing that could change that table ran between them, its key picks
-// exactly the rows the note wrote and it shows a column the note assigned. An appended value counts only past what
-// such a read of that row showed just before the note. No note is tied when any call names a temporary or attached
-// schema, a trigger, a view, a rollback or a foreign key.
+// is the only statement of a call that ran alone, nothing that could change that table ran between them, the note
+// changed one row, the read's key picks that row alone and it shows a column the note assigned. An appended value
+// counts only past what such a read of that row showed just before the note. No note is tied when any call names a
+// temporary or attached schema, a trigger, a view, a rollback, a foreign key or a conflict clause (see VETO).
 const noteLogs = new WeakMap();
 function noteLog(root) {
   if (!root) return { calls: [] };
@@ -404,7 +384,7 @@ function noteLog(root) {
       if (!mode || at < 0) continue;
       if (mode === 'whole') { for (const row of r.rows.rows) addWords(w.named, row[at], 0); w.shown.add(name); continue; }
       if (!w.before.has(name)) {
-        const p = w.count === 1 ? w.prior.findLast(p => sameKey(p.read.key, write.key) && p.rows.rows.length === 1 && column(p.read, p.rows.columns, name) >= 0) : null;
+        const p = w.prior.findLast(p => sameKey(p.read.key, write.key) && p.rows.rows.length === 1 && column(p.read, p.rows.columns, name) >= 0);
         w.before.set(name, p ? p.rows.rows[0][column(p.read, p.rows.columns, name)] : null);
       }
       const old = w.before.get(name), now = r.rows.rows[0][at];
@@ -422,7 +402,8 @@ function noteLog(root) {
       const s = state[table];
       if (st.read?.table === table && st.rows && single) { tie(s.write, st); s.reads.push(st); }
       if (!changes(st, table)) continue;
-      const tied = st.write && st.table === table && c.ok && single && st.count >= 1;
+      // One row each way: a note that changes several rows can't be matched row by row.
+      const tied = st.write && st.table === table && c.ok && single && st.count === 1;
       if (tied) st.prior = s.reads;
       state[table] = { write: tied ? st : null, reads: [] };
     }
