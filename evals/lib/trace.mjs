@@ -182,6 +182,7 @@ const PURPOSE = { complete: 'handoff', progress: 'progress', needs_input: 'needs
 function simpleCommandLists(source, powershell) {
   if (typeof source !== 'string' || powershell && /[\u2018-\u201e]/.test(source)) return null;
   const lists = [];
+  const redirect = /\d*>(?:&\d+|\/dev\/null)(?=[ \t\n;&|]|$)/y;
   let list = [], argv = [], word = null, dynamic = false, quote = '';
   const endWord = () => {
     if (word !== null) argv.push(dynamic ? null : word);
@@ -219,6 +220,10 @@ function simpleCommandLists(source, powershell) {
         i = end < 0 ? source.length : end - 1; continue;
       }
       if (ch === '\n') { endCommand(''); continue; }
+      if (!powershell && (ch === '>' || word === null && /\d/.test(ch))) {
+        redirect.lastIndex = i;
+        if (redirect.test(source)) { endWord(); i = redirect.lastIndex - 1; continue; }
+      }
       if (ch === ';' || ch === '|' || ch === '&') {
         if (!argv.length && word === null || ch === '&' && next !== '&') return null;
         const doubled = ch !== ';' && next === ch;
@@ -227,7 +232,7 @@ function simpleCommandLists(source, powershell) {
         continue;
       }
       if (/[<>(){}]/.test(ch) || powershell && /[@,%]/.test(ch)) return null;
-      if ('*?['.includes(ch) || ch === '~' && word === null) dynamic = true;
+      if ('*?['.includes(ch)) dynamic = true;
     }
     word = (word ?? '') + ch;
   }
@@ -236,16 +241,33 @@ function simpleCommandLists(source, powershell) {
   return list.length ? null : lists;
 }
 
-function porcelainArgv(argv) {
-  if (argv[0] === null || /(?:^|\/)(?:sh|bash|dash|zsh|ksh|pwsh|powershell|env|sudo|xargs)$/.test(argv[0])) return null;
-  if (!/(?:^|\/)git$/.test(argv[0])) return false;
+// An unsupported script isn't evidence of a check. Keep it unknown only when it could name
+// the check or build the command dynamically. These textual hints can never grant a pass.
+function unresolvedPorcelain(source) {
+  if (typeof source !== 'string') return null;
+  const text = source.replace(/[\\`]\r?\n|['"\\`]/g, '');
+  const dynamic = /(?:^|[;&|\n])[ \t]*(?:(?:do|then|else)[ \t]+)?\$/.test(text) ||
+    text.includes('$') && /\bgit(?:\.exe)?\b/i.test(text);
+  return /status|porcelain/i.test(text) || dynamic ? null : false;
+}
+
+function porcelainArgv(argv, powershell) {
+  const program = argv[0], git = /(?:^|[\\/])git(?:\.exe)?$/i;
+  if (program === null) return null;
+  const unknown = () => argv.includes(null) ? null : unresolvedPorcelain(argv.join(' '));
+  if (!(powershell ? git : /(?:^|\/)git$/).test(program)) {
+    if (/(?:^|[\\/])(?:echo|printf|grep|rg|write-output)(?:\.exe)?$/i.test(program)) return false;
+    if (/(?:^|[\\/])(?:sh|bash|dash|zsh|ksh|pwsh|powershell|env|sudo|xargs)(?:\.exe)?$/i.test(program) ||
+      argv.some(arg => git.test(arg))) return unknown();
+    return false;
+  }
   let i = 1;
   while (i < argv.length) {
     if (argv[i] === '-C' || argv[i] === '-c') i += 2;
     else if (['--no-pager', '--no-optional-locks'].includes(argv[i])) i++;
     else break;
   }
-  if (argv.slice(0, i + 1).includes(null) || argv[i]?.startsWith('-')) return null;
+  if (argv.slice(0, i + 1).includes(null) || argv[i]?.startsWith('-')) return unknown();
   if (argv[i++] !== 'status') return false;
   if (argv.includes(null)) return null;
   const end = argv.indexOf('--', i);
@@ -254,18 +276,19 @@ function porcelainArgv(argv) {
 
 // True if a successful call ran the check, false if it did not, null if the trace cannot tell.
 function porcelainCall(command, shell) {
-  const lists = simpleCommandLists(command, shell === 'powershell');
-  if (!lists) return null;
+  const powershell = shell === 'powershell';
+  const lists = simpleCommandLists(command, powershell);
+  if (!lists) return unresolvedPorcelain(command);
   let possible = false;
   for (const [i, list] of lists.entries()) {
     // Exit 0 proves that all commands in a final && chain ran. It says nothing about a skipped || branch.
     const allRan = i === lists.length - 1 && !list.some(({ op }) => op === '||');
     let guarded = false;
     for (const { argv, op } of list) {
-      const name = shell === 'powershell' ? argv[0]?.toLowerCase() : argv[0];
+      const name = powershell ? argv[0]?.toLowerCase() : argv[0];
       if (/^(?:if|then|else|elif|for|while|until|case|select|function|eval|exec|exit|return|source|\.|!|time|command|builtin|alias|set-alias|throw)$/.test(name) ||
-        /^[A-Za-z_]\w*=/.test(name)) return null;
-      const match = porcelainArgv(argv);
+        /^[A-Za-z_]\w*=/.test(name)) return unresolvedPorcelain(command);
+      const match = porcelainArgv(argv, powershell);
       if (match && (!guarded || allRan)) return true;
       possible ||= match !== false;
       guarded ||= op === '||' || op === '&&';
