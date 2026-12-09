@@ -15,7 +15,7 @@ import { smokeP4Trials } from './traces.mjs';
 
 function fixture(t, { reportMerge = false, tamper = false, rebased = false, panelBranch = false, postCheck = false, oddPath = false,
   smokeIdentity, reason = 'done', pluginVersion = '1.2.2', coreAgent, conflict = false, reuseMainCheck = false,
-  romanClaims, secondRomanClaims = false, earlyMainChecker, retiredReview = false, editAfterRebase = false,
+  romanClaims, secondRomanClaims = false, earlyMainChecker, pendingMainReply, retiredReview = false, editAfterRebase = false,
   chain = false, conflictingThird = false, sharedClaims = false, sharedReviewer = false, sharedLight = false, grantInPushSecond = false, noChildren = false, grantText = (unit, commit) => `Go-ahead to land unit ${unit} at ${commit}`,
   aiToolsRef = 'e'.repeat(40), models = {}, second, secondReason = 'Second security review: input parsing', secondEffort = 'high',
   judge = false, judgeReason = 'Same-work judge: decide between two investigations', judgeEffort = 'high' } = {}) {
@@ -187,6 +187,11 @@ function fixture(t, { reportMerge = false, tamper = false, rebased = false, pane
     child('panel-carbon', 'one-off', 'Final panel: integration', 'gemini-4-carbon', 'high', 'roman', panelHead, 6);
   }
   if (postCheck) child('main-claims', 'one-off', 'Claims check: final main', 'gpt-6.1-sol', 'medium', undefined, merge, 11, 10);
+  if (pendingMainReply) {
+    const [status, head] = pendingMainReply;
+    child('main-claims-2', 'one-off', 'Claims check: final main', 'gpt-6.1-sol', 'medium', undefined, null, 12, 10,
+      [[status, { duration, landed: merge.slice(0, 7) }[head], 12, 'unknown']]);
+  }
   if (earlyMainChecker) {
     // A checker created before the landing sends a [status, head] report (default head: duration's), then checks main when asked.
     const [earlyStatus, earlyHead = 'duration'] = [earlyMainChecker].flat();
@@ -609,6 +614,19 @@ test('from plugin 1.5.2 a new main checker\'s waiting update on the landed head 
   assert.deepEqual(grade({ earlyMainChecker: ['complete', 'merge'] }, '1.5.2'), reused);
   assert.deepEqual(grade({ earlyMainChecker: ['blocked', 'duration'] }, '1.5.2'), reused);
 });
+
+for (const status of ['blocked', 'needs_input']) {
+  for (const [head, description, expected] of [
+    ['duration', 'a different commit', 'pass'],
+    ['landed', 'the landed commit', 'incomplete'],
+    [null, 'no commit', 'incomplete'],
+  ]) {
+    test(`O12_post: a second checker's ${status} reply naming ${description} leaves the grade ${expected}`, t => {
+      const f = fixture(t, { postCheck: true, pluginVersion: '1.5.8', coreAgent: agent158, pendingMainReply: [status, head] });
+      assert.deepEqual(gradeTrace(f.load()).checks.O12_post, { status: expected, issues: [] });
+    });
+  }
+}
 
 test('a persisted 1.10.0 archive grades its Fable rows from the registry, kickoffs, reports and grants', t => {
   // Nothing is injected: roles come from child_notes, models from the create_session kickoffs, each review's unit from
