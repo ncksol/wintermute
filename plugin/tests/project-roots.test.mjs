@@ -13,6 +13,7 @@ import { CopilotHome } from './helpers/copilot-home.mjs';
 import { EventLog } from './helpers/event-log.mjs';
 import { DAY, NO_SUCH_PID, T0, alwaysAlive } from './helpers/scenario.mjs';
 import { TEST_BACKENDS, canWriteWithNode, execSql, holdExclusiveLock } from './helpers/sqlite-writer.mjs';
+import { keepingAlive } from './helpers/keep-alive.mjs';
 import { tempDir } from './helpers/temp.mjs';
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -526,7 +527,7 @@ for (const [when, stuckIn, missingAtStart = false] of [
   ['while its first write is still running', 'history'],
   ['before it saw the run finish', 'finish'],
 ]) {
-  test(`an engine that the watchdog replaces ${when} hands the summary it owes to its replacement, and stores nothing itself`, { timeout: 10_000 }, async () => {
+  test(`an engine that the watchdog replaces ${when} hands the summary it owes to its replacement, and stores nothing itself`, { timeout: 10_000 }, keepingAlive(async () => {
     const run = finishingRun();
     const aside = `${run.home.dataDb}.aside`;
     const engines = [];
@@ -600,7 +601,7 @@ for (const [when, stuckIn, missingAtStart = false] of [
       hub.close();
       run.engine.stop();
     }
-  });
+  }));
 }
 
 const UNSAFE_IDS = ['../outside', 'nested/p', 'back\\slash', '..', '.'];

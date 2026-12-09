@@ -6,6 +6,17 @@ For every agent or dashboard change, run `npm run release:bump -- <version|patch
 
 After merging, run `npm run release:publish -- --dry-run`, then `npm run release:publish`, from clean main at origin/main. The publisher validates the package, creates and pushes the annotated `wintermute-vX.Y.Z` tag, then creates a GitHub Release from that section. It refuses existing tags and unfinished notes. The marketplace follows main.
 
+## 1.11.1 — 2026-12-09
+
+### Fixed
+
+- The unit tests pass on Node.js 18, 20 and 22 again. Before, the test runner on those versions cancelled up to 11 tests in `tests/hub.test.mjs` and `tests/project-roots.test.mjs`. In each case, the first cancelled test waits only on the hub's watchdog, whose timer is unref'd, so the event loop emptied and every later test in the file was cancelled too. These tests now keep one ref'd timer while they run, stopped when the test ends or times out (`tests/helpers/keep-alive.mjs`). The plugin's code and behaviour don't change.
+
+### Compatibility
+
+- Nothing changes for users: the agents, the skills and the dashboard are the same as in 1.11.0.
+- On Node.js 18 and 20, the tests that need `node:sqlite` skip.
+
 ## 1.11.0 — 2026-12-09
 
 ### Changed
