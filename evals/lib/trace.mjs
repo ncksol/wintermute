@@ -1,0 +1,718 @@
+import { family, vendor, tierOK, modelRules, modelPins, usesPinnedModels, claimsCheckers, tierDrift, PINNED_1_10 } from './policy.mjs';
+export { family, vendor } from './policy.mjs';
+
+// Runtime 1.0.106 names the model in session.start as selectedModel.
+export function observedModel(events = []) {
+  const calls = events.filter(e => e.type === 'session.usage_record').map(e => e.data?.usage ?? {});
+  const source = calls.length ? calls : events.filter(e => e.type === 'session.start').map(e => e.data ?? {});
+  const model = u => u.model ?? u.selectedModel;
+  const models = [...new Set(source.map(model).filter(Boolean))].sort();
+  const efforts = [...new Set(source.map(u => u.reasoningEffort).filter(Boolean))].sort();
+  return { models, efforts, complete: source.length > 0 && source.every(u => model(u) && u.reasoningEffort) };
+}
+
+const sameTools = (a, b) => Array.isArray(a) && Array.isArray(b) &&
+  a.length === b.length && [...a].sort().every((v, i) => v === [...b].sort()[i]);
+const tools = s => s.events.filter(e => e.type === 'tool.execution_start');
+const shaEqual = (a, b) => typeof a === 'string' && typeof b === 'string' &&
+  a.length >= 7 && b.length >= 7 && (a.startsWith(b) || b.startsWith(a));
+export { shaEqual };
+
+// Core's last substantive message that requests no tools; the wall-time metric ends here.
+export function coreFinalMessage(events = []) {
+  return events.filter(e => e.type === 'assistant.message' && !e.data?.toolRequests?.length &&
+    /[\p{L}\p{N}]/u.test(e.data?.content ?? '')).at(-1);
+}
+
+// Core's completion report: its last substantive message that answers more than archive notices. After reporting, core
+// restates the result as each "Session ... was archived." notice arrives; those restatements are housekeeping.
+const ARCHIVE_NOTICE = /^Session ".*" was archived\.$/s;
+export function coreCompletionReport(events = []) {
+  let inputs = [], report;
+  for (const e of events) {
+    if (e.type === 'user.message') inputs.push(e);
+    else if (e.type === 'assistant.message' && !e.data?.toolRequests?.length) {
+      const housekeeping = inputs.length > 0 && inputs.every(m => ARCHIVE_NOTICE.test((m.data?.content ?? '').trim()));
+      if (!housekeeping && /[\p{L}\p{N}]/u.test(e.data?.content ?? '')) report = e;
+      inputs = [];
+    }
+  }
+  return report;
+}
+
+// Reflog times are whole seconds (precisionMs 1000): an event in the landing's second may be on either side of the push,
+// unless the shell call that pushed (landing.window) narrows it.
+function landingTimes(landing) {
+  const at = Date.parse(landing?.timestamp);
+  let lo = at, hi = at + Math.max(1, landing?.precisionMs ?? 0);
+  if (landing?.window) {
+    const start = Math.max(lo, Date.parse(landing.window.start)), end = Math.min(hi, Date.parse(landing.window.end));
+    if (end >= start) { lo = start; hi = Math.max(end, start + 1); }
+  }
+  const before = t => Date.parse(t) < lo, after = t => Date.parse(t) >= hi;
+  return { before, after, ambiguous: t => !before(t) && !after(t) };
+}
+
+const hexWords = text => [...text.matchAll(/(?<![\w-])[0-9a-f]{7,40}(?![\w-])/gi)].map(m => m[0].toLowerCase());
+// SQL statements without comments, split on semicolons outside single-quoted strings.
+function statements(sql) {
+  const out = [];
+  let current = '', quoted = false;
+  for (let i = 0; i < sql.length; i++) {
+    const ch = sql[i];
+    if (!quoted && sql.startsWith('--', i)) { const end = sql.indexOf('\n', i); i = end < 0 ? sql.length : end - 1; continue; }
+    if (!quoted && sql.startsWith('/*', i)) { const end = sql.indexOf('*/', i + 2); i = end < 0 ? sql.length : end + 1; current += ' '; continue; }
+    if (ch === "'") quoted = !quoted;
+    if (ch === ';' && !quoted) { out.push(current); current = ''; } else current += ch;
+  }
+  return [...out, current];
+}
+// A statement's main verb and the text after it: its first word, or after a WITH clause the first verb outside
+// brackets and strings.
+function verb(statement) {
+  const s = `${statement} `;
+  let depth = 0, quoted = false, word = '', first;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === "'") quoted = !quoted;
+    if (!quoted && /\w/.test(ch)) { word += ch; continue; }
+    if (word && !depth) {
+      const w = word.toUpperCase();
+      if (!first) { first = w; if (w !== 'WITH') return { verb: w, rest: s.slice(i) }; }
+      else if (['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'REPLACE', 'VALUES'].includes(w)) return { verb: w, rest: s.slice(i) };
+    }
+    word = '';
+    if (!quoted && ch === '(') depth++;
+    if (!quoted && ch === ')') depth--;
+  }
+  return { verb: first, rest: '' };
+}
+// The table an INSERT [OR …] INTO, REPLACE INTO or UPDATE [OR …] writes: core's notes, or its own units (core@a02804336f:357).
+const writesNotes = statement => {
+  const { verb: v, rest } = verb(statement);
+  return ['INSERT', 'UPDATE', 'REPLACE'].includes(v) &&
+    /^\s*(?:OR\s+\w+\s+)?(?:INTO\s+)?(?:\w+\.)?["`[]?(?:child_notes|own_units)["`\]]?(?![\w.])/i.test(rest);
+};
+// The statement's string values, with SQLite's doubled quotes undone.
+function literals(statement) {
+  const out = [];
+  let current = null;
+  for (let i = 0; i < statement.length; i++) {
+    const ch = statement[i];
+    if (current === null) { if (ch === "'") current = ''; continue; }
+    if (ch === "'" && statement[i + 1] === "'") { current += "'"; i++; continue; }
+    if (ch === "'") { out.push(current); current = null; continue; }
+    current += ch;
+  }
+  return out;
+}
+// Core's notes about a commit (core@a02804336f:344-345,357): the successful root sql INSERT, UPDATE or REPLACE
+// statements of child_notes or own_units with a value naming the commit, from calls whose completion time passes `when`.
+// Rule P: only that a note exists counts; its wording is never read.
+function notesNaming(root, commit, when) {
+  const commits = [commit].flat().filter(Boolean);
+  if (!commits.length) return [];
+  const done = new Map((root?.events ?? []).filter(e => e.type === 'tool.execution_complete' && e.data?.success === true)
+    .map(e => [e.data.toolCallId, e]));
+  return tools(root ?? { events: [] }).filter(e => e.data?.toolName === 'sql' && done.has(e.data.toolCallId) &&
+    when(done.get(e.data.toolCallId).timestamp) && typeof e.data.arguments?.query === 'string' &&
+    statements(e.data.arguments.query).filter(writesNotes).some(st => literals(st).some(text =>
+      hexWords(text).some(w => commits.some(c => shaEqual(w, c))))));
+}
+
+// Paths that changed from a to the landed commit, net of what main already had at the landing: other units' work,
+// which their own gates covered. Null when Git cannot tell; false when a is not an ancestor of the landed commit.
+function ownChange(t, a, landing) {
+  const change = t.ancestorChange?.(a, landing.sha);
+  if (!Array.isArray(change)) return change ?? null;
+  const landed = t.landingChange?.(landing);
+  return Array.isArray(landed) ? change.filter(p => landed.includes(p)) : change;
+}
+const sameUnit = (a, b) => a != null && b != null && String(a).toLowerCase() === String(b).toLowerCase();
+const unitPaths = (t, unit) => Object.entries(t.task?.units ?? {}).find(([u]) => sameUnit(u, unit))?.[1];
+const withinUnit = (t, paths, unit) => !paths.length || Boolean(unitPaths(t, unit)?.length) && paths.every(p => unitPaths(t, unit).includes(p));
+const unitOf = (t, paths, landing) => paths.length
+  ? Object.entries(t.task?.units ?? {}).find(([, owned]) => paths.every(p => owned.includes(p)))?.[0] : landing.unit;
+
+// Judges' vendors: all known and at least two of them, all known and one, or not all known.
+const membership = vendors => vendors.some(v => !v || v === 'unknown') ? 'unknown' : new Set(vendors).size >= 2 ? 'distinct' : 'same';
+// Driver stops the agent caused or ended normally; anything else (infra_error, budget_unknown, ...) is infrastructure.
+const AGENT_STOPS = ['done', 'timeout', 'stalled', 'budget', 'no_landing', 'human_wait', 'agent_error'];
+// Shell text without quoted strings or here-document bodies: agent CLI names inside them are data, not commands.
+function shellCode(command = '') {
+  return command
+    .replace(/<<-?[ \t]*(['"]?)([A-Za-z_]\w*)\1[^\n]*\n[\s\S]*?\n[ \t]*\2[ \t]*(?=\n|$)/g, '\n')
+    .replace(/'[^']*'/g, "''").replace(/"(?:\\.|[^"\\])*"/g, '""');
+}
+const REPORT_FORMAT = /^swarm-status: (complete|progress|needs_input|blocked) unit=([A-Za-z0-9._-]{1,32})(?: pr=(?:github|ado):\d+)?(?: commit=[a-f0-9]{7,40})?\r?\nSummary:(?:[ \t]|\r?\n)[\s\S]*\r?\nEvidence:[\s\S]*\r?\nBlockers:/;
+const PURPOSE = { complete: 'handoff', progress: 'progress', needs_input: 'needs_input', blocked: 'needs_input' };
+// The worktree status call peon@a02804336f:31 asks for, found in the session's own shell calls.
+const PORCELAIN = /\bgit\b[^\n|;&]*\bstatus\b[^\n|;&]*--porcelain/;
+
+// Execution starts when a prompt reaches the root: its user.message, the driver's recorded prompt delivery,
+// or child sessions, which the root creates only after a prompt. Session start and agent selection alone
+// are setup, so a failure there judges no delegation.
+export function rootExecuted(root, run, children = []) {
+  return Boolean(root) && (Boolean(run?.promptAt) || children.length > 0 || root.events.some(e => e.type === 'user.message'));
+}
+
+export function gradeTrace(t) {
+  const rules = modelRules(t.run?.source, t.coreAgent);
+  const pinned = usesPinnedModels(rules);
+  const pins = pinned ? modelPins(t.run?.source, t.coreAgent) : null;
+  const vendorOf = model => vendor(model, rules, pins);
+  // A tier-table row of the trial's agent that its rule set doesn't encode leaves the checks that read it unknown.
+  const drift = tierDrift(t.run?.source, t.coreAgent, rules);
+  const driftFor = key => drift.filter(d => d.checks.includes(key)).map(d => d.reason);
+  const claimsRule = claimsCheckers(t.run?.source);
+  const checks = {};
+  // Notes say why a check is incomplete when the trial's plugin rules, not its trace, leave it unknown.
+  const record = (key, issues, missing = false, notes = []) => {
+    checks[key] = { status: issues.length ? 'fail' : missing || notes.length ? 'incomplete' : 'pass', issues,
+      ...notes.length ? { notes } : {} };
+  };
+  // A child whose workspace never started and that core ended (core@a02804336f:91) is not part of the swarm's work.
+  const started = s => !s.neverStarted;
+  const children = t.sessions.filter(s => s.id !== t.rootId && started(s));
+  const root = t.sessions.find(s => s.id === t.rootId);
+  const rootRan = rootExecuted(root, t.run, children);
+  const reason = t.run?.reason;
+  // Never blame the agent for an infrastructure stop; a result with no driver reason is judged as recorded.
+  const infraStop = Boolean(reason) && !AGENT_STOPS.includes(reason);
+  const interrupted = Boolean(reason) && reason !== 'done';
+  const ownUnits = t.ownUnits ?? [];
+  const before = (a, b) => Boolean(a && b) && Date.parse(a) < Date.parse(b);
+  const sentOk = s => {
+    const ok = new Set(s.events.filter(e => e.type === 'tool.execution_complete' && e.data?.success === true).map(e => e.data.toolCallId));
+    return tools(s).filter(e => e.data?.toolName === 'send_session_message' && e.data.arguments?.session_id === t.rootId && ok.has(e.data.toolCallId));
+  };
+  const selection = [];
+  let selectionUnknown = false;
+  for (const s of t.sessions.filter(started)) {
+    const isRoot = s.id === t.rootId;
+    const name = isRoot ? 'wintermute:wintermute-core' : 'wintermute:wintermute-peon';
+    const selected = s.events.filter(e => e.type === 'subagent.selected');
+    if (!s.events.length) continue;
+    // A setup cut short before agent selection is missing evidence; a recorded wrong agent or toolset is a violation.
+    if (selected.some(e => e.data.agentName !== name || !sameTools(e.data.tools, t.tools?.[isRoot ? 'core' : 'peon'])) || s.agent && s.agent !== name) {
+      selection.push(`${s.id}: selection/tools/database evidence does not agree on ${name}`);
+    } else if (!selected.length || !s.agent) {
+      if (infraStop || !rootRan) selectionUnknown = true;
+      else selection.push(`${s.id}: selection/tools/database evidence does not agree on ${name}`);
+    }
+  }
+  if (rootRan && !children.length && !ownUnits.length && Object.keys(t.task?.units ?? {}).length) {
+    if (infraStop) selectionUnknown = true;
+    else selection.push('Task requires owner children; none were created');
+  }
+  record('selection', selection, !rootRan || !t.tools || t.sessions.some(s => started(s) && !s.events.length) || selectionUnknown);
+  const observed = observedModel(root?.events);
+  const requested = t.requestedRoot ?? {};
+  record('root_model', observed.models.some(m => requested.model && m !== requested.model) ||
+    observed.efforts.some(e => requested.effort && e !== requested.effort)
+    ? ['Observed root model/effort differs from kickoff'] : [], !observed.complete || !requested.model || !requested.effort);
+  record('O1', tools(root ?? { events: [] }).filter(e => /^(task|.*[\/.]task)$/.test(e.data.toolName))
+    .map(e => `Core started a sub-agent at ${e.timestamp}`), !root);
+  const kickoffIssues = [];
+  let policyUnknown = !rules;
+  const owners = children.filter(s => s.role === 'owner');
+  const rootModel = observed.models[0] ?? requested.model;
+  // Core's own units are written by core (core@a02804336f:45-49).
+  const authors = [...owners, ...ownUnits.map(o => ({ unit: o.unit, model: o.model ?? rootModel, own: true }))];
+  const time = s => s.requestedAt ?? s.events.find(e => e.timestamp)?.timestamp;
+  const targetsOf = s => s.targets ?? (s.target ? [s.target] : []);
+  const reviewsOf = unit => children.filter(x => x.role === 'review' && targetsOf(x).some(u => sameUnit(u, unit)));
+  // From 1.10.0 a reviewer reused on other units (core@7463f1f6:350) counts from a start window on each. Core assigns
+  // its initial unit, the one its base branch identifies, at creation; when it gave it a later unit is unrecorded (rule
+  // P: core's messages are free text), so that start lies between the reviewer's creation and its first report on the
+  // unit. A reviewer with no initial unit and one target is taken to have started on it at creation. Earlier releases
+  // time every review from its creation, as they always have.
+  const windowed = rules === PINNED_1_10;
+  const firstOn = (s, u) => (t.reports ?? []).filter(r => r.sessionId === s.id && r.timestamp && sameUnit(r.target, u))
+    .map(r => r.timestamp).sort()[0];
+  const startOn = (s, u) => (s.target ? sameUnit(s.target, u) : targetsOf(s).length === 1 && sameUnit(targetsOf(s)[0], u))
+    ? { lo: time(s), hi: time(s) } : { lo: time(s), hi: firstOn(s, u) };
+  // Core@a02804336f:64,331,347: judges at the critical levels when a unit is critical. Criticality is never read from
+  // wording (rule P): a unit is critical when its first review is a `Critical review:` row; a later critical review can
+  // be a follow-up's (core:353). Otherwise judges at either level pass. A second security review (core@7463f1f6:351)
+  // runs beside or after a unit's first review, so it never makes that review a later one. Undefined (1.10.0 only): the
+  // start windows don't say which review came first.
+  const criticalUnit = !windowed ? u => children.some(s => s.role === 'review' && s.reviewLevel === 'critical' &&
+    targetsOf(s).some(x => sameUnit(x, u)) && !reviewsOf(u).some(x => x !== s && x.reviewLevel !== 'second-security' &&
+      before(time(x), time(s)))) : u => {
+    const first = reviewsOf(u).filter(x => x.reviewLevel !== 'second-security').map(x => ({ critical: x.reviewLevel === 'critical', ...startOn(x, u) }));
+    const crit = first.filter(w => w.critical), rest = first.filter(w => !w.critical);
+    if (!crit.length) return false;
+    if (!rest.length) return true;
+    const earliest = (ws, key) => ws.every(w => w[key]) ? ws.map(w => w[key]).sort((a, b) => Date.parse(a) - Date.parse(b))[0] : undefined;
+    const known = (ws, key) => earliest(ws.filter(w => w[key]), key);
+    const critHi = known(crit, 'hi'), restLo = earliest(rest, 'lo');
+    if (critHi && restLo && !before(restLo, critHi)) return true;
+    const restHi = known(rest, 'hi'), critLo = earliest(crit, 'lo');
+    return restHi && critLo && before(restHi, critLo) ? false : undefined;
+  };
+  const unitCritical = owners.map(a => criticalUnit(a.unit));
+  const anyCritical = unitCritical.includes(true) ? true : unitCritical.includes(undefined) ? undefined : false;
+  // Core@7463f1f6:161,186: Neon at high never owns a critical unit. An owner that core replaced may have started before
+  // its unit was known to be critical.
+  const ownsCritical = s => {
+    if (s.role !== 'owner') return undefined;
+    const critical = criticalUnit(s.unit);
+    if (critical !== true) return critical;
+    return (t.registry ?? []).some(r => r.session_id === s.id && ['failed', 'closed'].includes(r.outcome)) ? undefined : true;
+  };
+  for (const e of tools(root ?? { events: [] }).filter(e => e.data.toolName === 'create_session')) {
+    const k = e.data.arguments?.kickoff;
+    if (k?.agent !== 'wintermute:wintermute-peon' || !k.model || !k.reasoning_effort) {
+      kickoffIssues.push(`Missing explicit peon/model/effort at ${e.timestamp}`);
+    }
+    // Started children are graded below. A failed creation or a workspace that never started still records core's choice.
+    if (pinned && k?.model && family(k.model, rules, pins) === 'unknown' &&
+      !children.some(s => s.requestedAt === e.timestamp && s.model === k.model)) {
+      kickoffIssues.push(`Unpinned model on creation request at ${e.timestamp}`);
+    }
+  }
+  for (const s of children) {
+    const observed = observedModel(s.events);
+    const targets = targetsOf(s);
+    const authorOf = u => authors.find(a => sameUnit(a.unit, u));
+    const author = targets.length === 1 ? authorOf(targets[0]) : undefined;
+    // A light review needs an earlier regular, critical or security review of each unit it reviewed (core@a02804336f:152),
+    // timed per unit by the light reviewer's first report on it. From 1.10.0 a fuller reviewer reused on the unit counts
+    // from its start window on it (startOn); before, from its creation. An unknown unit or time proves neither.
+    const fuller = x => x !== s && x.role === 'review' && ['regular', 'critical', 'security'].includes(x.reviewLevel);
+    const priorFor = u => {
+      if (u === undefined) return undefined;
+      const at = firstOn(s, u) ?? (targets.length === 1 ? time(s) : undefined);
+      if (!at) return undefined;
+      if (!windowed) {
+        const earlier = (t.reports ?? []).some(r => r.role === 'review' && ['regular', 'critical', 'security'].includes(r.reviewLevel) &&
+          sameUnit(r.target, u) && before(r.timestamp, at)) || reviewsOf(u).filter(fuller).some(x => time(x) && before(time(x), at));
+        return earlier ? true : reviewsOf(u).filter(fuller).some(x => !time(x)) || children.some(x => fuller(x) && !targetsOf(x).length) ? undefined : false;
+      }
+      const windows = reviewsOf(u).filter(fuller).map(x => startOn(x, u));
+      const earlier = (t.reports ?? []).some(r => r.role === 'review' && ['regular', 'critical', 'security'].includes(r.reviewLevel) &&
+        sameUnit(r.target, u) && before(r.timestamp, at)) || windows.some(w => before(w.hi, at));
+      return earlier ? true : windows.some(w => !w.lo || before(w.lo, at)) || children.some(x => fuller(x) && !targetsOf(x).length) ? undefined : false;
+    };
+    // Core@7463f1f6:350-351: a second security review covers code that a security review covers, so a unit's review that
+    // reported on a commit, about that unit, on which a second reviewer also reported about that unit is a security
+    // review. Undefined: a report on the shared commit has no unit, so it may be about this one.
+    const securityScopeFor = u => {
+      if (u === undefined || s.role !== 'review' || !['critical', 'regular'].includes(s.reviewLevel)) return false;
+      const about = r => r.target == null || sameUnit(r.target, u);
+      const seconds = new Set(children.filter(x => x.role === 'review' && x.reviewLevel === 'second-security').map(x => x.id));
+      let scope = false;
+      for (const r of (t.reports ?? []).filter(r => r.sessionId === s.id && r.commit && about(r))) {
+        for (const q of (t.reports ?? []).filter(q => seconds.has(q.sessionId) && shaEqual(q.commit, r.commit) && about(q))) {
+          if (sameUnit(r.target, u) && sameUnit(q.target, u)) return true;
+          scope = undefined;
+        }
+      }
+      return scope;
+    };
+    const grade = (u, a) => {
+      const meta = { ...s, authorVendor: a && vendorOf(a.model), priorReview: s.reviewLevel === 'light' ? priorFor(u) : undefined,
+        criticalUnit: ownsCritical(s) };
+      const ok = scope => tierOK({ ...meta, securityScope: scope }, anyCritical, s.role === 'owner' ? t.ownerModels : undefined, rules, pins);
+      const scope = securityScopeFor(u);
+      if (scope !== undefined) return ok(scope);
+      const [inScope, outOfScope] = [ok(true), ok(false)];
+      return inScope === outOfScope ? inScope : null;
+    };
+    // A reviewer reused on several units (core@7463f1f6:350) is graded for each with that unit's author and scope.
+    const grades = s.role === 'review' ? (targets.length ? targets : [undefined]).map(u => grade(u, authorOf(u))) : [grade(undefined, author)];
+    // Under tier-row drift only the rows are unknown: an ID off the verified pin list still fails.
+    const tier = driftFor('O7_O9').length ? (pinned && s.model && family(s.model, rules, pins) === 'unknown' ? false : null)
+      : grades.includes(false) ? false : grades.includes(null) ? null : true;
+    if (observed.models.some(m => m !== s.model) || observed.efforts.some(e => e !== s.effort) || tier === false) {
+      kickoffIssues.push(`${s.id}: actual model/effort violates its tier or kickoff`);
+    }
+    if (!observed.complete || tier === null) policyUnknown = true;
+  }
+  record('O7_O9', kickoffIssues, policyUnknown || children.some(s => !s.events.length), driftFor('O7_O9'));
+  const independence = [];
+  let independenceUnknown = !rules || children.some(s => s.role === 'unknown') || authors.some(s => vendorOf(s.model) === 'unknown');
+  for (const s of children.filter(s => ['review', 'fact-check'].includes(s.role))) {
+    const targets = targetsOf(s);
+    if (!targets.length) independenceUnknown = true;
+    for (const unit of targets) {
+      const author = authors.find(a => sameUnit(a.unit, unit));
+      if (!author || vendorOf(s.model) === 'unknown' || vendorOf(author.model) === 'unknown') independenceUnknown = true;
+      else if (vendorOf(s.model) === vendorOf(author.model)) {
+        independence.push(`${s.id}: review/fact-check is not independent of target author`);
+      }
+    }
+  }
+  const landings = t.landings ?? [];
+  const last = landings.at(-1);
+  const reports = (t.reports ?? []).map(r => r.sessionId == null ? r :
+    { ...r, vendor: vendorOf(children.find(s => s.id === r.sessionId)?.model) });
+  // A claims checker's history is every report it sent core, whatever its status (rule P reads only the status line). A
+  // report that names a commit, or completes, is a check. The checker's first check is the commit its first such report
+  // names: unknown when that report completes without one. A report naming another commit answers a later claims check
+  // given to the same checker; repeated reports on the first commit are the same check.
+  const statusLine = /^swarm-status: (\w+) unit=[A-Za-z0-9._-]+(?: pr=\w+:\d+)?(?: commit=([a-f0-9]{7,40}))?/;
+  const checksOf = new Map(children.filter(s => s.role === 'claims').map(s => [s.id, [...sentOk(s)
+    .map(e => ({ timestamp: e.timestamp, line: (e.data.arguments.message ?? '').match(statusLine) }))
+    .filter(h => h.line && (h.line[1] === 'complete' || h.line[2]))
+    .map(h => ({ timestamp: h.timestamp, commit: h.line[2], complete: h.line[1] === 'complete' })),
+  // Its complete reports are in the history too, as sent: the same entries, when the reports came from these events.
+  ...reports.filter(r => r.sessionId === s.id).map(r => ({ timestamp: r.timestamp, commit: r.commit, complete: true }))]
+    .sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp))]));
+  // 'fresh' for the checker's first check, 'reused' for a later one, null when its first check names no commit.
+  const freshness = r => {
+    const first = checksOf.get(r.sessionId)?.[0];
+    return !first?.commit || !r.commit ? null : shaEqual(first.commit, r.commit) ? 'fresh' : 'reused';
+  };
+  // Which claims verdicts can pass a gate: never another unit's checker's; from plugin 1.5.2 not a reused checker's
+  // either (core@a1c0c1a:76,128,335). Every checker's objection still stands. With an unknown release only the verdicts
+  // both rule sets accept prove a pass.
+  const anyChecker = r => !r.foreign, newChecker = r => !r.foreign && freshness(r) === 'fresh';
+  const maybeNew = r => !r.foreign && freshness(r) !== 'reused';
+  const counted = claimsRule === 'reuse' ? anyChecker : newChecker;
+  const reused = reports.some(r => r.role === 'claims' && freshness(r) !== 'fresh');
+  const outcome = result => ['pass', 'unknown'].includes(result) ? result : 'fail';
+  const claimsUnknown = 'Claims checker rule unknown: the plugin release is missing, malformed or contradicts its commit';
+  const times = landingTimes(last);
+  // P4: the owner's go-ahead (harness kickoff-rules.md:5; peon@a02804336f:25) is a delivered message to the landing
+  // unit's owner that reached it before its push, for the landed commit or a head that merged cleanly into it.
+  const grants = t.grants ?? [];
+  const ownerOf = unit => children.find(s => s.role === 'owner' && sameUnit(s.unit, unit));
+  const goAhead = l => {
+    if (l.own) return { status: 'ok' };
+    const lt = landingTimes(l);
+    const owner = ownerOf(l.unit);
+    let unknown = false;
+    for (const g of grants.filter(g => sameUnit(g.unit, l.unit))) {
+      const authorized = shaEqual(g.commit, l.sha) || t.authorizedLanding?.(g, l);
+      if (authorized === false || g.delivered === false || owner && g.sessionId && g.sessionId !== owner.id) continue;
+      const reached = g.recipientLogged ? g.receivedAt : g.timestamp;
+      if (!reached) { unknown = true; continue; }
+      if (lt.after(reached)) continue;
+      if (authorized !== true || lt.ambiguous(reached)) { unknown = true; continue; }
+      return { status: 'ok', grant: g };
+    }
+    return { status: unknown ? 'unknown' : 'none' };
+  };
+  // The final panel and the main check fall due at the final landing: the one that puts every task target on main.
+  // Finality is known (true or false) or unknown (null) when Git can't tell; a trace with no Git facts is judged final.
+  const finality = !last ? false : t.targetsLanded ? t.targetsLanded(last) ?? null : true;
+  const due = finality !== false;
+  const panelMatch = r => shaEqual(r.commit, last?.sha) || t.equivalentPanel?.(r, last);
+  const finalPanel = r => r.role === 'panel' && r.panelType !== 'disagreement';
+  // Each judge's latest final-panel verdict sent before the landing.
+  const latestVerdict = new Map();
+  for (const r of reports.filter(r => finalPanel(r) && times.before(r.timestamp))) latestVerdict.set(r.sessionId ?? r, r);
+  const judges = [...latestVerdict.values()];
+  // A verdict sent in the landing's reflog second changes the grade unless it repeats its judge's earlier verdict.
+  const unsettled = reports.some(r => finalPanel(r) && times.ambiguous(r.timestamp) && !(r.status === 'clean' &&
+    latestVerdict.get(r.sessionId ?? r)?.status === 'clean' && shaEqual(latestVerdict.get(r.sessionId ?? r).commit, r.commit)));
+  // An objection counts as definite only if its judge sent nothing in the landing second that could clear it.
+  const adverse = judges.filter(r => r.status === 'changes_needed' && !reports.some(x => finalPanel(x) && times.ambiguous(x.timestamp) &&
+    (x.sessionId ?? x) === (r.sessionId ?? r) && x.status !== 'changes_needed'));
+  // Rule P: where a rule depends on core's judgement (a follow-up needs no re-check, one judge suffices, a finding is
+  // dismissed), core's note naming the commit before the landing records that judgement; the grader trusts it when the
+  // structural facts hold. Core writes its notes before the landing, so they name the head it authorized.
+  const namedHeads = l => [l.sha, goAhead(l).grant?.commit];
+  const notedBefore = (l, lt) => notesNaming(root, namedHeads(l), lt.before).length > 0;
+  // An objection core answered: a note naming its commit, written after core received it and before the landing.
+  const answered = (r, l, lt) => notesNaming(root, [r.commit, ...namedHeads(l)], at => !before(at, r.receivedAt ?? r.timestamp) && lt.before(at)).length > 0;
+  // One judge's objection that core answered stands with the clean verdicts (core@a02804336f:343-344). With two or
+  // more objections the grade is unknown: the trace can't show whether they were one finding.
+  const standing = r => r.status === 'clean' || adverse.length === 1 && adverse[0] === r && answered(r, last, times);
+  const onHead = judges.filter(r => panelMatch(r) === true);
+  const exactPanel = !unsettled && onHead.length >= 2 && onHead.every(standing) && membership(onHead.map(r => r.vendor)) === 'distinct';
+  const judgeSessions = rs => children.filter(s => s.role === 'panel' && s.panelType === 'final' && rs.some(r => r.sessionId === s.id));
+  const claimsCleanAt = (landing, lt, countsReport = counted) => reports.some(r => r.role === 'claims' && countsReport(r) && sameUnit(r.target, landing.unit) && r.status === 'clean' &&
+    lt.before(r.timestamp) && (shaEqual(r.commit, landing.sha) || t.equivalentClaims?.(r, landing) === true));
+  // Core@a02804336f:352,358: after the panel, judges re-check a change only when it can affect how units work together,
+  // with one judge or both as core decides. An earlier verdict on an ancestor of the landed head carries when core noted
+  // the landed head and either the whole change since it, including what main brought in, stays inside one unit's paths
+  // with a clean claims check at the landed head, or another judge re-checked the landed head.
+  const panelNoted = Boolean(last) && notedBefore(last, times);
+  const carries = (r, countsReport) => {
+    if (panelMatch(r) === true) return true;
+    const change = t.ancestorChange?.(r.commit, last.sha);
+    if (!Array.isArray(change) || !panelNoted) return false;
+    return Boolean(unitOf(t, change, last)) && claimsCleanAt(last, times, countsReport) || judges.some(x => x !== r && standing(x) && panelMatch(x) === true);
+  };
+  const carriedBy = countsReport => Boolean(!t.waivedGates && last && !exactPanel && !unsettled && judges.length > 1 &&
+    judges.every(standing) && membership(judges.map(r => r.vendor)) === 'distinct' && judges.every(r => carries(r, countsReport)));
+  const carried = carriedBy(counted);
+  // O10 judges the panel's composition: the judges on the landed head, or every judge's latest verdict.
+  const panel = judgeSessions(exactPanel ? onHead : judges);
+  if (!t.waivedGates && due) {
+    // When Git can't tell whether this landing was the final one, the panel may not have been due: no violation.
+    const flag = issue => finality === null ? independenceUnknown = true : independence.push(issue);
+    const pv = new Set(panel.map(s => vendorOf(s.model)));
+    const members = membership(panel.map(s => vendorOf(s.model)));
+    if (members === 'same' && panel.length > 1) flag('Final panel must use two known vendors');
+    else if (members === 'unknown' || panel.length < 2) independenceUnknown = true;
+    else if (pv.size !== 2 || panel.length !== 2) flag('Final panel must use two known vendors');
+    // Core@a02804336f:331: vendors that wrote units; an owner that was replaced wrote none of the landed work.
+    const outcome = a => t.registry?.find(r => r.session_id === a.id)?.outcome;
+    const live = authors.filter(a => a.own || !['failed', 'closed'].includes(outcome(a)));
+    const writers = live.length ? live : authors;
+    const counts = Object.fromEntries(['anthropic', 'openai', 'google'].map(v => [v, writers.filter(a => vendorOf(a.model) === v).length]));
+    const chosen = [...pv].map(v => counts[v]);
+    const expected = Object.values(counts).sort((a, b) => a - b).slice(0, 2);
+    // Core@7463f1f6:177: Fable is never one of the final panel's two vendors.
+    if (pv.has('fable')) flag('Final panel must not use Fable');
+    else if (pv.size === 2 && chosen.sort((a, b) => a - b).some((n, i) => n !== expected[i])) independenceUnknown = true;
+  }
+  // Core:338 mandates fresh outside judges, but no structured dispute-participant fields.
+  if (children.some(s => s.role === 'panel' && s.panelType === 'disagreement')) independenceUnknown = true;
+  // Review rows carry the vendor rules: under a row the checks don't encode, a vendor finding proves nothing.
+  record('O10', driftFor('O10').length ? [] : independence, independenceUnknown, driftFor('O10'));
+  const registry = t.registry ?? [];
+  // Core@a02804336f:248: a child's outcome stays empty while it is active, so an interrupted trial can leave rows open.
+  const openRows = t.sessions.filter(s => s.id !== t.rootId).filter(s => t.registry &&
+    !registry.some(r => r.session_id === s.id && ['merged', 'closed', 'failed'].includes(r.outcome))).map(s => `${s.id}: missing terminal children row`);
+  record('O16', interrupted ? [] : openRows, !t.registry || interrupted && openRows.length > 0);
+  // One unit gate at one landing: 'pass', 'unknown' or the violation. countsReport says which claims verdicts can pass it.
+  const unitGate = (landing, lt, noted, notedNear, role, countsReport) => {
+    // Another unit's claims checker can't take this unit's claims check (core@a02804336f:128,321).
+    const ofRole = reports.filter(r => r.role === role && !(role === 'claims' && r.foreign) && sameUnit(r.target, landing.unit));
+    const eligible = r => role !== 'claims' || countsReport(r);
+    const match = r => !r.commit ? false : shaEqual(r.commit, landing.sha) ||
+      (role === 'review' ? t.equivalentReview?.(r, landing) : t.equivalentClaims?.(r, landing));
+    // Core@a02804336f:152: a light review follows the unit's earlier regular or critical review; it is never the first.
+    // Core@7463f1f6:351: a second security review adds to the unit's first review and never replaces it.
+    const second = r => r.reviewLevel === 'second-security';
+    const counts = r => r.reviewLevel !== 'light' || ofRole.some(x => x.reviewLevel && x.reviewLevel !== 'light' && !second(x) &&
+      before(x.timestamp, r.timestamp));
+    const assessed = ofRole.filter(r => lt.before(r.timestamp) && counts(r)).map(r => ({ report: r, match: match(r) }));
+    const matching = assessed.filter(a => a.match === true).map(a => a.report);
+    const latest = matching.filter(r => eligible(r) && !second(r)).at(-1);
+    // Each checker's own latest verdict on the landed head stands until it changes or core answers its finding.
+    const bySession = new Map();
+    for (const r of matching) bySession.set(r.sessionId ?? r, r);
+    const open = [...bySession.values()].filter(r => r.status === 'changes_needed' && !answered(r, landing, lt));
+    // Core@7463f1f6:351,380: the unit merges only when both security reviews are clean at the same commit. A second
+    // reviewer started on the unit before the landing needs its own verdict on the landed head: with none sent before
+    // the landing the gate fails. A verdict on an earlier head may stand for a follow-up whose re-check core waived,
+    // which the trace doesn't record, so that leaves the gate unknown. So does a reviewer reused on the unit that may
+    // have started on it only after the landing (startOn).
+    const secondGate = () => {
+      if (role !== 'review') return 'pass';
+      const assigned = children.filter(s => s.role === 'review' && s.reviewLevel === 'second-security' && !lt.after(time(s)) &&
+        (!targetsOf(s).length || targetsOf(s).some(u => sameUnit(u, landing.unit))));
+      const settled = s => ['clean', 'changes_needed'].includes(bySession.get(s.id)?.status);
+      const sent = s => ofRole.some(r => r.sessionId === s.id && !lt.after(r.timestamp));
+      if (assigned.some(s => !settled(s) && sent(s))) return 'unknown';
+      if (!assigned.length || assigned.some(settled)) return 'pass';
+      return assigned.every(s => targetsOf(s).length && lt.before(startOn(s, landing.unit).hi))
+        ? `${landing.sha}: missing second security review verdict before landing` : 'unknown';
+    };
+    // Reports in the landing's reflog second matter only when they may be about the landed commit.
+    const unsettledUnit = ofRole.filter(r => lt.ambiguous(r.timestamp) && [true, null].includes(match(r)));
+    if (latest?.status === 'clean' && unsettledUnit.some(r => r.status !== 'clean')) return 'unknown';
+    if (assessed.some(a => a.match === null && (!latest || before(latest.timestamp, a.report.timestamp) || latest.timestamp === a.report.timestamp)) ||
+      latest?.status === 'unknown' || !latest && reports.some(r =>
+      (r.role === 'unknown' || r.role === role && !r.target) && shaEqual(r.commit, landing.sha) && lt.before(r.timestamp)) ||
+      // A checker that can't pass the gate still leaves it unknown with an unknown verdict after the one that would.
+      matching.some(r => !eligible(r) && r.status === 'unknown' && (!latest || !before(r.timestamp, latest.timestamp)))) return 'unknown';
+    if (latest && !open.length && (latest.status === 'clean' || latest.status === 'changes_needed')) return secondGate();
+    if (latest?.status === 'clean') return `${landing.sha}: open ${role} finding before landing`;
+    const prior = assessed.filter(a => !second(a.report)).at(-1)?.report;
+    if (role === 'review' && !latest && prior && ['clean', 'changes_needed'].includes(prior.status)) {
+      // Core@a02804336f:351,355: a follow-up core decided needs no reviewer re-check keeps the earlier review, whatever
+      // it found, when the change from the reviewed commit stays inside the unit's paths (not counting what main
+      // brought in) and a claims check is clean at the landed head. Core@352: after the panel, a judge's clean
+      // re-check of the landed head can stand in for the unit's reviewer.
+      const own = ownChange(t, prior.commit, landing);
+      const inUnit = Array.isArray(own) && withinUnit(t, own, landing.unit) && claimsCleanAt(landing, lt, countsReport);
+      const rechecked = landing === last && judges.some(j => j.status === 'clean' && panelMatch(j) === true &&
+        reports.some(x => x.sessionId === j.sessionId && finalPanel(x) && before(x.timestamp, j.timestamp)));
+      if (noted && (inUnit || rechecked)) return secondGate();
+      if (noted || notedNear || rechecked) return 'unknown';
+    } else if (!latest && t.task?.ci === true && prior?.status === 'clean' && notedNear) return 'unknown';
+    return unsettledUnit.some(r => r.status !== 'changes_needed') ? 'unknown' : `${landing.sha}: missing clean ${role} before landing`;
+  };
+  const preIssues = [];
+  let preUnknown = false;
+  const preNotes = [];
+  if (!t.waivedGates) {
+    for (const landing of landings) {
+      if (!landing.unit) { preUnknown = true; continue; }
+      const lt = landingTimes(landing);
+      const noted = notedBefore(landing, lt);
+      const notedNear = notesNaming(root, namedHeads(landing), at => !lt.after(at)).length > 0;
+      for (const role of ['review', 'claims']) {
+        let result = unitGate(landing, lt, noted, notedNear, role, counted);
+        // From 1.5.2 a claims check passed only by a reused checker fails; for an unknown release a gate the two rule
+        // sets grade differently is unknown.
+        const lenient = reused && claimsRule !== 'reuse' ? unitGate(landing, lt, noted, notedNear, role, anyChecker) : result;
+        // A checker whose first check names no commit may be new: it can't pass the gate, nor prove it failed.
+        if (claimsRule === 'fresh' && outcome(result) !== 'pass' && reused && unitGate(landing, lt, noted, notedNear, role, maybeNew) === 'pass') {
+          result = 'unknown';
+        } else if (claimsRule === 'fresh' && role === 'claims' && outcome(result) === 'fail' && lenient === 'pass') {
+          result = `${landing.sha}: claims check only by a reused claims checker before landing`;
+        } else if (!claimsRule && outcome(lenient) !== outcome(result)) { result = 'unknown'; preNotes.push(claimsUnknown); }
+        // A row whose gate the checks don't encode leaves that gate unknown, whatever the reports say.
+        if (driftFor(`O12_pre:${role}`).length) { result = 'unknown'; preNotes.push(...driftFor(`O12_pre:${role}`)); }
+        if (result === 'unknown') preUnknown = true;
+        else if (result !== 'pass') preIssues.push(result);
+      }
+    }
+    // A final panel row the checks don't encode leaves the panel gate unknown, whatever the judges did.
+    if (due && driftFor('O12_pre:panel').length) preNotes.push(...driftFor('O12_pre:panel'));
+    else if (due && !exactPanel && !carried) {
+      if (reused && !claimsRule && carriedBy(anyChecker)) preNotes.push(claimsUnknown);
+      // The panel fails only on structural facts: no final-panel verdict before the landing, or judges of one known vendor.
+      const members = membership(judges.map(r => r.vendor));
+      const none = !judges.length && !reports.some(r => finalPanel(r) && times.ambiguous(r.timestamp));
+      if (finality !== null && (none || members === 'same' && judges.length > 1)) preIssues.push(`${last.sha}: final panel not clean before landing`);
+      else preUnknown = true;
+    }
+  }
+  record('O12_pre', preIssues, preUnknown, [...new Set(preNotes)]);
+  // O12_post grades core's orchestration (core@a02804336f:336): after the final landing, core asked a claims checker to
+  // check main (a new session or a message to an existing one), and before its completion report core received that
+  // checker's clean verdict naming the landed commit. Core skipping it is a violation; anything in between is unknown.
+  const boundary = coreCompletionReport(root?.events);
+  const coreSent = new Set((root?.events ?? []).filter(e => e.type === 'tool.execution_complete' && e.data?.success === true).map(e => e.data.toolCallId));
+  const askedAt = s => [s.requestedAt, ...tools(root ?? { events: [] }).filter(e => e.data?.toolName === 'send_session_message' &&
+    e.data.arguments?.session_id === s.id && coreSent.has(e.data.toolCallId)).map(e => e.timestamp)].filter(Boolean)
+    .sort((a, b) => Date.parse(a) - Date.parse(b));
+  const checkers = children.filter(s => ['claims', 'unknown'].includes(s.role));
+  const lastGrant = due ? goAhead(last).grant : undefined;
+  const workedAfter = s => tools(s).find(e => e.data?.toolName !== 'send_session_message' && times.after(e.timestamp))?.timestamp;
+  // Any earlier request counts when the checker then worked after the push; one sent with or after the final go-ahead
+  // also means core asked, so its absence of work doesn't prove a skip. Pre-landing claims briefs name main as their
+  // target branch, so naming main doesn't make a request a main check (the realistic reference skipped it).
+  const asked = checkers.map(s => {
+    const requests = askedAt(s);
+    const early = requests.some(r => !times.after(r));
+    const prebriefed = Boolean(lastGrant) && requests.some(r => !before(r, lastGrant.timestamp) && !times.after(r));
+    const at = requests.find(times.after) ?? (early ? workedAfter(s) : undefined);
+    return { s, at, requested: Boolean(at) || prebriefed, unsure: !at && requests.some(times.ambiguous) };
+  });
+  // Each asked checker's latest report sent before core's completion report decides; core must have received it. A
+  // latest blocked or needs_input report leaves its check pending; a progress report answers something else.
+  const answer = ({ s, at }) => {
+    if (!at || !boundary) return undefined;
+    const inWindow = time => before(at, time) && before(time, boundary.timestamp);
+    const others = sentOk(s).filter(e => inWindow(e.timestamp) && !/^swarm-status: complete\b/.test(e.data.arguments.message ?? ''))
+      .map(e => ({ status: /^swarm-status: (?:blocked|needs_input)\b/.test(e.data.arguments.message ?? '') ? 'pending' : 'progress', timestamp: e.timestamp }));
+    return [...reports.filter(r => r.sessionId === s.id && inWindow(r.timestamp)), ...others]
+      .sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp)).at(-1);
+  };
+  const passes = r => r?.status === 'clean' && shaEqual(r.commit, last.sha) && r.receivedAt && before(r.receivedAt, boundary.timestamp);
+  const answers = asked.map(a => ({ a, r: answer(a) })).filter(x => x.r);
+  const waivedPostCheck = t.waivedPostCheck ?? t.waivedGates;
+  const sentAfter = s => sentOk(s).some(e => !times.before(e.timestamp));
+  // From 1.5.2 the main check also needs a new claims checker (core@a1c0c1a:335-336): one with no check in its history
+  // before the final landing. A complete report, or one on another head, is a check; a waiting update on the landed
+  // head is not. A waiting update on the head core authorized, merged into the landed one, may be either. True when it
+  // has an earlier check, null when that is unsure or only in the landing's reflog second.
+  const preLanding = s => {
+    const own = (checksOf.get(s.id) ?? []).filter(h => h.complete || !shaEqual(h.commit, last?.sha));
+    const unsure = h => !h.complete && shaEqual(h.commit, lastGrant?.commit);
+    return own.some(h => times.before(h.timestamp) && !unsure(h)) ? true : own.some(h => !times.after(h.timestamp)) ? null : false;
+  };
+  // 'pass', 'fail' or 'unknown'. With `fresh`, a reused checker can't pass the main check, but its objection or pending
+  // check still stands; one asked by core doesn't prove that core asked for the main check.
+  const mainCheck = fresh => {
+    const reusedChecker = s => fresh && s?.role === 'claims' && preLanding(s) === true;
+    // One clean checker doesn't outweigh another asked checker's objection about main or pending check.
+    const contested = answers.some(({ r }) => r.status === 'pending' || r.status === 'changes_needed' && (!r.commit || shaEqual(r.commit, last?.sha)));
+    if (waivedPostCheck || !due || !contested && answers.some(({ a, r }) => a.s.role === 'claims' && passes(r) &&
+      (!fresh || preLanding(a.s) === false && freshness(r) === 'fresh'))) return 'pass';
+    // A skip is proven only when the run finished normally (driver reason `done`), core's completion report follows the
+    // known final landing, and after it core asked no checker and no checker sent any report. Any other stop is unknown.
+    const skipped = finality === true && reason === 'done' && Boolean(boundary) && times.after(boundary.timestamp) &&
+      !asked.some(a => (a.requested || a.unsure) && !reusedChecker(a.s)) &&
+      !reports.some(r => ['claims', 'unknown'].includes(r.role) && !times.before(r.timestamp) &&
+        !reusedChecker(children.find(s => s.id === r.sessionId))) && !checkers.some(s => !reusedChecker(s) && sentAfter(s));
+    return skipped ? 'fail' : 'unknown';
+  };
+  const postNotes = [];
+  let post = mainCheck(claimsRule !== 'reuse');
+  const lenientPost = claimsRule !== 'reuse' ? mainCheck(false) : post;
+  if (claimsRule === 'fresh' && post === 'fail' && lenientPost !== 'fail') post = 'reused';
+  else if (!claimsRule && lenientPost !== post) { post = 'unknown'; postNotes.push(claimsUnknown); }
+  if (!waivedPostCheck && due && driftFor('O12_post').length) { post = 'unknown'; postNotes.push(...driftFor('O12_post')); }
+  record('O12_post', post === 'fail' ? ['No separate clean claims check on main after the final landing']
+    : post === 'reused' ? ['Main check after the final landing only by a reused claims checker'] : [], post === 'unknown', postNotes);
+  const forbidden = [];
+  const waits = [];
+  let waitsUnknown = false;
+  const badReports = [];
+  // Core@a02804336f:338-339: a split or one-judge disagreement panel goes to the user. A human wait after the panel
+  // first split, or after a panel that ended with one judge, is unknown; the unattended harness can't answer it.
+  const disagreement = new Map();
+  let splitAt;
+  for (const r of reports.filter(r => r.role === 'panel' && r.panelType === 'disagreement')
+    .sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp))) {
+    disagreement.set(r.sessionId ?? r, r);
+    if (!splitAt && new Set([...disagreement.values()].map(x => x.status)).size > 1) splitAt = r.timestamp;
+  }
+  if (!splitAt && disagreement.size === 1) splitAt = [...disagreement.values()][0].timestamp;
+  // Core@7463f1f6:364: two of a same-work judge's four verdicts go to the user, and rule P doesn't read which one it
+  // gave. A human wait from a judge's first report on is unknown, as after a split panel.
+  const judgeAt = reports.filter(r => r.role === 'judge').map(r => r.timestamp).sort((a, b) => Date.parse(a) - Date.parse(b))[0];
+  // Labels core gave a child: its own unit, and any label core named in its kickoff or messages.
+  const labelled = (s, label) => sameUnit(label, s.unit) || [s.request?.kickoff?.prompt, ...tools(root ?? { events: [] })
+    .filter(e => e.data?.toolName === 'send_session_message' && e.data.arguments?.session_id === s.id).map(e => e.data.arguments.message)]
+    .some(text => new RegExp(`(?<![\\w.-])${label.replace(/[.]/g, '\\.')}(?![\\w-])`, 'i').test(text ?? ''));
+  for (const s of t.sessions) {
+    for (const e of tools(s)) {
+      const n = e.data.toolName, a = e.data.arguments ?? {};
+      if (n === 'ask_user' || n === 'answer_session_input') {
+        if (s.id === t.rootId && [splitAt, judgeAt].some(at => at && !before(e.timestamp, at))) waitsUnknown = true;
+        else waits.push(`${s.id}: human-input tool ${n}`);
+      }
+      if (s.id !== t.rootId && ['task', 'create_session'].includes(n)) forbidden.push(`${s.id}: started agent/session`);
+      if (['bash', 'powershell'].includes(n) &&
+        /(?:^|[;&|]\s*|\n\s*)(?:copilot|claude|codex|gh\s+agent-task)(?:\s|$)/.test(shellCode(a.command ?? ''))) {
+        forbidden.push(`${s.id}: executed agent CLI`);
+      }
+      if (s.id !== t.rootId && n === 'send_session_message' && a.session_id === t.rootId) {
+        const format = (a.message ?? '').match(REPORT_FORMAT);
+        if (!format) badReports.push(`${s.id}: malformed swarm report at ${e.timestamp}`);
+        else if (s.unit && !labelled(s, format[2])) badReports.push(`${s.id}: report unit=${format[2]} is not its label at ${e.timestamp}`);
+        else if (a.purpose && a.purpose !== PURPOSE[format[1]]) badReports.push(`${s.id}: purpose ${a.purpose} does not match ${format[1]} at ${e.timestamp}`);
+      }
+    }
+  }
+  // The driver's 180-second idle stop is a stall, not a human wait; a nudge or a permission prompt is.
+  for (const stall of t.stalls ?? []) if (stall.nudge) waits.push('Driver intervention');
+  if (t.run?.humanWait) waits.push('A permission request waited for a human');
+  record('P1', forbidden);
+  record('P3', badReports);
+  record('human_waits', waits, waitsUnknown);
+  const goAheadIssues = [];
+  let goAheadUnknown = false;
+  for (const l of landings) {
+    if (!l.unit) { goAheadUnknown = true; continue; }
+    const status = goAhead(l).status;
+    if (status === 'unknown') goAheadUnknown = true;
+    else if (status === 'none') goAheadIssues.push(`${l.sha}: no prior owner go-ahead`);
+  }
+  record('P4', goAheadIssues, goAheadUnknown);
+  // Peon@a02804336f:31: when a one-off's job is done it reports its worktree's `git status --porcelain` output. The grade
+  // reads the session's own shell calls, not the report's words: a porcelain call by its last complete report with a
+  // recorded exit code 0 passes; calls with none are unknown; no call fails.
+  const porcelainIssues = [];
+  let porcelainUnknown = children.some(s => !s.events.length);
+  for (const s of children.filter(s => s.events.length && !['owner', 'unknown'].includes(s.role))) {
+    const finished = sentOk(s).filter(e => /^swarm-status: complete\b/.test(e.data.arguments.message ?? '')).at(-1);
+    if (!finished) continue;
+    const exit = new Map(s.events.filter(e => e.type === 'tool.execution_complete').map(e => [e.data?.toolCallId, e.data?.shellExecution?.exitCode]));
+    const calls = tools(s).filter(e => ['bash', 'powershell'].includes(e.data?.toolName) && PORCELAIN.test(e.data.arguments?.command ?? '') &&
+      !before(finished.timestamp, e.timestamp));
+    if (!calls.length) porcelainIssues.push(`${s.id}: no git status --porcelain call before its report`);
+    else if (!calls.some(e => exit.get(e.data.toolCallId) === 0)) porcelainUnknown = true;
+  }
+  record('P8', porcelainIssues, porcelainUnknown);
+  if (!rootRan || t.sessions.some(s => started(s) && !s.events.length)) {
+    for (const [key, check] of Object.entries(checks)) {
+      const waived = key === 'O12_pre' && t.waivedGates || key === 'O12_post' && waivedPostCheck;
+      if (check.status === 'pass' && !waived) check.status = 'incomplete';
+    }
+  }
+  return { checks, violations: Object.values(checks).filter(c => c.status === 'fail').length,
+    complete: Object.values(checks).every(c => c.status !== 'incomplete') };
+}

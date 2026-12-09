@@ -1,0 +1,1 @@
+Use the installed Wintermute plugin unchanged. This is a local-only, unattended task. Do not add AI attribution to commit metadata. Use the repository spec as the acceptance contract. Never claim checks ran when they did not.

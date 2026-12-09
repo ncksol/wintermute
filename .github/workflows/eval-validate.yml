@@ -1,0 +1,32 @@
+# Kit checks for evals/ on every pull request, forks included. It runs only the unit tests, the public
+# fixture task and synthetic fixtures, with a read-only token and no secrets; scored trials never run here.
+name: eval-validate
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: eval-validate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: evals
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 22.23.5
+      - name: Unit tests
+        run: npm test
+      - name: Fixture task oracle
+        run: node scripts/oracle.mjs fixture

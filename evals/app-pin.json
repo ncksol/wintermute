@@ -1,0 +1,16 @@
+{
+  "version": "1.4.2",
+  "tag": "v1.4.2",
+  "arm64": {
+    "url": "https://github.com/github/app/releases/download/v1.4.2/GitHub-Copilot-linux-arm64.deb",
+    "sha256": "f578a500e8ff0638381e923b9770f5b273d1d9f336f17ba6009ec7c56441628d"
+  },
+  "amd64": {
+    "url": "https://github.com/github/app/releases/download/v1.4.2/GitHub-Copilot-linux-x64.deb",
+    "sha256": "a57264250c956923fc03e93334976dba7afd3788b7bb16ed3fa834b96a18f8f9"
+  },
+  "accountPolicy": {
+    "appVersion": "1.4.2",
+    "clientId": "Ov23ctr1Udn5GokVCVJf"
+  }
+}

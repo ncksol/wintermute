@@ -1,0 +1,52 @@
+name: eval-image
+
+# Builds the Wintermute eval image from main's public files and pushes it to GHCR as main-<12 hex>. The tag is only a
+# label: a second dispatch on the same commit overwrites it, and runs pull only the digest in image-pin.json. It changes
+# no pin: the printed pin goes into evals/image-pin.json in a reviewed PR (evals/README.md,
+# "Pinned eval image").
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: eval-image
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main' && github.repository == 'ncksol/wintermute'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    env:
+      REPOSITORY: ghcr.io/ncksol/wintermute-eval-base
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: evals
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 22.23.5
+      - name: Log in to GHCR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - name: Build and push
+        run: |
+          ref="$REPOSITORY:main-${GITHUB_SHA:0:12}"
+          docker build --pull --provenance=false --sbom=false --platform linux/arm64 \
+            --label "org.opencontainers.image.source=https://github.com/ncksol/wintermute" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --tag "$ref" evals/eval-container
+          docker push "$ref"
+          echo "EVAL_IMAGE_REF=$ref" >> "$GITHUB_ENV"
+      - name: Print the new pin
+        run: node evals/scripts/image.mjs pin-remote "$EVAL_IMAGE_REF"
+      - name: Log out of GHCR
+        if: always()
+        run: docker logout ghcr.io

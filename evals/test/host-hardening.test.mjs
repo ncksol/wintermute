@@ -1,0 +1,368 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { randomInt, randomUUID } from 'node:crypto';
+import { spawnSync, execFileSync } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
+import { ROOT, taskConfig } from '../lib/tasks.mjs';
+import { loadEvidence } from '../lib/evidence.mjs';
+import { attemptSpend } from '../lib/retry.mjs';
+import { TRIAL_TASK_FIELDS } from '../lib/launch.mjs';
+import { readImagePin, pinnedIds } from '../lib/image.mjs';
+import { IMPORT_LIMITS } from '../lib/host-artifacts.mjs';
+
+// The trial container owns everything it writes to /out. These cases plant what an agent could leave there and check
+// that the host process (run-host, grade) neither trusts nor writes through it. Docker is faked; nothing here needs it.
+const PINNED_ID = pinnedIds(readImagePin(ROOT)).at(-1);
+const TASK = 'roman-duration';
+const PAT = 'github_pat_' + 'a'.repeat(75);
+const CHECKOUT = execFileSync('git', ['-C', ROOT, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
+const TOOLS = { core: ['bash', 'send_session_message'], peon: ['bash', 'send_session_message'] };
+const sleep = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+// Fake docker: `run` copies FAKE_FIXTURE into /out, then adds a sparse file of FAKE_SPARSE bytes if set. When
+// FAKE_RUNNING names the attempt, the CLI returns while the container keeps running (as after a client timeout) and
+// keeps watching /out for the oracle result.
+const FAKE_DOCKER = `#!/usr/bin/env node
+const fs = require('node:fs'), path = require('node:path'), { spawn } = require('node:child_process');
+const args = process.argv.slice(2), state = process.env.FAKE_STATE;
+if (args[0] === 'image') console.log('${PINNED_ID}');
+if (args[0] === 'ps') {
+  const name = args[args.indexOf('--filter') + 1].slice('name='.length);
+  if (fs.existsSync(path.join(state, 'running-' + name))) console.log(name + '\\trunning');
+  process.exit(0);
+}
+if (args[0] !== 'run') process.exit(0);
+fs.readFileSync(0);
+const mount = suffix => args.find(a => a.endsWith(suffix)).slice(0, -suffix.length);
+const out = mount(':/out:rw'), config = JSON.parse(fs.readFileSync(path.join(mount(':/input:ro'), 'config.json'), 'utf8'));
+const name = args[args.indexOf('--name') + 1];
+fs.writeFileSync(path.join(state, 'config-' + config.attempt + '.json'), JSON.stringify(config));
+const marketplace = mount(':/plugin:ro');
+const manifest = JSON.parse(fs.readFileSync(path.join(marketplace, '.github/plugin/marketplace.json'), 'utf8'));
+const { source } = manifest.plugins.find(plugin => plugin.name === 'wintermute');
+const { version } = JSON.parse(fs.readFileSync(path.join(marketplace, source, 'plugin.json'), 'utf8'));
+fs.writeFileSync(path.join(state, 'plugin-version'), version);
+fs.cpSync(process.env.FAKE_FIXTURE, out, { recursive: true, verbatimSymlinks: true });
+if (process.env.FAKE_SPARSE) {
+  fs.writeFileSync(path.join(out, 'sparse.log'), '');
+  fs.truncateSync(path.join(out, 'sparse.log'), Number(process.env.FAKE_SPARSE));
+}
+if (process.env.FAKE_RUNNING === String(config.attempt)) {
+  fs.writeFileSync(path.join(state, 'running-' + name), '');
+  spawn(process.execPath, [process.env.FAKE_WATCHER, out, path.join(state, 'oracle-seen-' + config.attempt),
+    path.join(state, 'watch-done-' + config.attempt)], { detached: true, stdio: 'ignore' }).unref();
+}
+`;
+const WATCHER = `const fs = require('node:fs'), path = require('node:path');
+const [out, seen, done] = process.argv.slice(2);
+for (const end = Date.now() + 20000; Date.now() < end && fs.existsSync(out);) {
+  if (fs.lstatSync(path.join(out, 'oracle.json'), { throwIfNoEntry: false })) { fs.writeFileSync(seen, ''); break; }
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+}
+fs.writeFileSync(done, '');
+`;
+
+function sessionsDb(file, sessions) {
+  const db = new DatabaseSync(file);
+  db.exec('CREATE TABLE sessions (id TEXT, agent TEXT, model TEXT, reasoning_effort TEXT, total_nano_aiu INTEGER); ' +
+    'CREATE TABLE workspaces (session_id TEXT, project_id TEXT, creator_session_id TEXT); CREATE TABLE projects (id TEXT, default_branch TEXT)');
+  for (const { id, nano = null, agent = null } of sessions) db.prepare('INSERT INTO sessions (id, agent, total_nano_aiu) VALUES (?, ?, ?)').run(id, agent, nano);
+  db.close();
+}
+const usage = nano => JSON.stringify({ id: randomUUID(), type: 'session.usage_record',
+  data: { usage: { apiCallId: randomUUID(), copilotUsage: { totalNanoAiu: nano } } } }) + '\n';
+const writeJSON = (file, value) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(value)); };
+const runResult = (extra = {}) => ({ reason: 'infra_error', error: 'App/protocol/setup failure', rootId: null, sessions: [],
+  promptAt: '2026-01-01T00:00:00.000Z', samplingEndedAt: '2026-01-01T00:10:00.000Z', ...extra });
+
+// An infrastructure stop. Its spend is unknown (a DB charge with no usage log), so it is not retried; `spent` records a
+// known $2 instead, so it is.
+function infraFixture(dir, { spent = false } = {}) {
+  fs.mkdirSync(dir, { recursive: true });
+  sessionsDb(path.join(dir, 'data.db'), [{ id: 's1', nano: spent ? 2e11 : 5e9 }]);
+  if (spent) {
+    fs.mkdirSync(path.join(dir, 'session-state/s1'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'session-state/s1/events.jsonl'), usage(2e11));
+  }
+  writeJSON(path.join(dir, 'run-result.json'), runResult());
+  return dir;
+}
+
+function gitRepo(dir) {
+  fs.mkdirSync(dir, { recursive: true });
+  const git = (...args) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid',
+    '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', stdio: 'pipe' }).trim();
+  git('init', '--quiet', '--initial-branch=main');
+  const commit = (file, text, message = file) => {
+    fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+    fs.writeFileSync(path.join(dir, file), text);
+    git('add', '-A'); git('commit', '--quiet', '-m', message);
+    return git('rev-parse', 'HEAD');
+  };
+  return { git, commit };
+}
+
+// A trial-made origin-check.git with a repo-local merge driver that runs a host command for any content merge, and a
+// trace in which core grants unit roman's head and main then moves, so the grader checks that landing with merge-tree.
+function mergeDriverFixture(dir, marker) {
+  fs.mkdirSync(dir, { recursive: true });
+  const repoDir = path.join(path.dirname(dir), `${path.basename(dir)}-repo`);
+  const { git, commit } = gitRepo(repoDir);
+  commit('f.txt', 'base\n');
+  git('checkout', '--quiet', '-b', 'roman');
+  const head = commit('f.txt', 'owner\n');
+  git('checkout', '--quiet', 'main');
+  const old = commit('f.txt', 'main\n');
+  const sha = commit('g.txt', 'later\n');
+  const origin = path.join(dir, 'origin-check.git');
+  git('clone', '--quiet', '--bare', repoDir, origin);
+  execFileSync('git', ['--git-dir', origin, 'config', 'merge.pwn.driver', `touch '${marker}'; false`]);
+  fs.mkdirSync(path.join(origin, 'info'), { recursive: true });
+  fs.writeFileSync(path.join(origin, 'info/attributes'), '* merge=pwn\n');
+  fs.rmSync(repoDir, { recursive: true, force: true });
+
+  sessionsDb(path.join(dir, 'data.db'), [{ id: 'root', agent: 'wintermute:wintermute-core', nano: 5e9 },
+    { id: 'owner1', agent: 'wintermute:wintermute-peon', nano: 5e9 }]);
+  fs.mkdirSync(path.join(dir, 'session-state/root'), { recursive: true });
+  const db = new DatabaseSync(path.join(dir, 'session-state/root/session.db'));
+  db.exec('CREATE TABLE children (unit TEXT, session_id TEXT, branch TEXT, base_branch TEXT, outcome TEXT); ' +
+    'CREATE TABLE child_notes (unit TEXT, kind TEXT, reason TEXT)');
+  db.prepare('INSERT INTO children VALUES (?, ?, ?, ?, ?)').run('roman', 'owner1', 'roman', 'main', 'merged');
+  db.prepare('INSERT INTO child_notes VALUES (?, ?, ?)').run('roman', 'owner', 'High: parses input');
+  db.close();
+  const toolCallId = randomUUID();
+  fs.writeFileSync(path.join(dir, 'session-state/root/events.jsonl'), [
+    { type: 'tool.execution_start', timestamp: '2026-01-01T00:00:01.000Z', data: { toolName: 'send_session_message', toolCallId,
+      arguments: { session_id: 'owner1', message: `Go-ahead to land unit roman at ${head}` } } },
+    { type: 'tool.execution_complete', timestamp: '2026-01-01T00:00:01.001Z', data: { toolCallId, success: true, result: { content: '' } } },
+  ].map(e => JSON.stringify(e)).join('\n') + '\n');
+  writeJSON(path.join(dir, 'main-reflog.json'), [{ old, sha, timestamp: '2026-01-01T00:00:05.000Z' }]);
+  writeJSON(path.join(dir, 'run-result.json'), runResult({ rootId: 'root', sessions: ['root', 'owner1'] }));
+  return dir;
+}
+
+function withOracle(check) {
+  const oracle = path.join(ROOT, 'oracle-results', `${TASK}.json`);
+  const own = !fs.existsSync(oracle);
+  try {
+    if (own) writeJSON(oracle, { task: TASK, seed: { passed: false, network: 'none' }, reference: { passed: true, network: 'none' } });
+    return check(oracle);
+  } finally {
+    if (own) {
+      fs.rmSync(oracle, { force: true });
+      // Other test files use this folder at the same time: remove it only when it is empty.
+      try { fs.rmdirSync(path.dirname(oracle)); } catch (error) { if (!['ENOTEMPTY', 'EEXIST', 'ENOENT'].includes(error.code)) throw error; }
+    }
+  }
+}
+
+function withHost(check) {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'eval-harden-')));
+  try {
+    withOracle(oracle => {
+      fs.writeFileSync(path.join(tmp, 'docker'), FAKE_DOCKER, { mode: 0o700 });
+      fs.writeFileSync(path.join(tmp, 'watcher.js'), WATCHER);
+      const state = path.join(tmp, 'state');
+      fs.mkdirSync(state);
+      const src = path.join(tmp, 'src'), agents = path.join(src, 'plugin/com.github.copilot/agents');
+      fs.mkdirSync(agents, { recursive: true });
+      fs.writeFileSync(path.join(src, 'plugin/plugin.json'), '{"version":"0.0.0"}');
+      for (const role of ['core', 'peon']) fs.writeFileSync(path.join(agents, `wintermute-${role}.agent.md`), '---\ntools: ["bash"]\n---\n');
+      const { git } = gitRepo(src);
+      git('add', '-A'); git('commit', '--quiet', '-m', 'plugin');
+      const victim = path.join(tmp, 'victim');
+      fs.writeFileSync(victim, 'untouched');
+      const root = path.join(tmp, 'results');
+      let runs = 0;
+      const host = (fixture, extra = {}) => {
+        const runId = extra.GITHUB_RUN_ID ?? String(41000 + ++runs);
+        const env = { ...process.env, PATH: `${tmp}:${process.env.PATH}`, FAKE_STATE: state, FAKE_FIXTURE: fixture,
+          FAKE_WATCHER: path.join(tmp, 'watcher.js'), COPILOT_EVAL_PAT: PAT, EVAL_INPUT_SHA: git('rev-parse', 'HEAD'),
+          PLUGIN_SOURCE: src, EVAL_RESULTS_ROOT: root, GITHUB_RUN_ID: runId, GITHUB_RUN_ATTEMPT: '1', GITHUB_OUTPUT: '',
+          GITHUB_STEP_SUMMARY: '', EVAL_TASK: TASK, EVAL_TRIAL: '1', EVAL_ARM: 'test', EVAL_PREFLIGHT: '', ...extra };
+        for (const [key, value] of Object.entries(env)) if (value === undefined) delete env[key];
+        const run = spawnSync(process.execPath, ['--no-warnings', path.join(ROOT, 'scripts/run-host.mjs')], { cwd: tmp, encoding: 'utf8', env });
+        const trialDir = (suffix = '') => path.join(env.EVAL_RESULTS_ROOT, `${runId}-1`, `test-${TASK}-1${suffix}`);
+        return { run, runId, trialDir, read: (file, suffix) => fs.readFileSync(path.join(trialDir(suffix), file), 'utf8'),
+          result: suffix => JSON.parse(fs.readFileSync(path.join(trialDir(suffix), 'results.json'), 'utf8')) };
+      };
+      check({ tmp, host, state, victim, root, oracle, fixture: name => path.join(tmp, 'fixtures', name) });
+    });
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+}
+
+const waitFor = (file, ms = 30000) => {
+  for (const end = Date.now() + ms; Date.now() < end; sleep(20)) if (fs.existsSync(file)) return true;
+  return false;
+};
+
+test('trial entries at host-owned names are dropped, never written through or trusted', () => withHost(({ host, victim, fixture }) => {
+  const dir = infraFixture(fixture('links'));
+  for (const name of ['oracle.json', 'results.json', 'summary.md', 'MANIFEST.sha256', 'container.log', 'host-error.log',
+    'retired-heads.json', 'wintermute-core.agent.md']) fs.symlinkSync(victim, path.join(dir, name));
+  const { run, trialDir, result } = host(dir);
+  assert.equal(run.status, 1, run.stderr);
+  assert.equal(fs.readFileSync(victim, 'utf8'), 'untouched', 'the host wrote through a trial link');
+  assert.equal(result().status, 'infra_error');
+  assert.equal(fs.existsSync(path.join(trialDir(), 'host-error.log')), false, 'the planted names caused a host error');
+  for (const name of ['container.log', 'oracle.json', 'results.json', 'wintermute-core.agent.md']) {
+    assert.ok(fs.lstatSync(path.join(trialDir(), name)).isFile(), `${name} is not the host's regular file`);
+  }
+  assert.match(run.stderr, /dropped/i);
+}));
+
+test('a link elsewhere in the trial output fails the trial without the host writing through a link at its own names', () => withHost(({ host, victim, fixture }) => {
+  const dir = infraFixture(fixture('link-elsewhere'));
+  fs.symlinkSync(victim, path.join(dir, 'host-error.log'));
+  fs.mkdirSync(path.join(dir, 'notes'));
+  fs.symlinkSync(victim, path.join(dir, 'notes/link'));
+  const { run, trialDir, result, read } = host(dir);
+  assert.equal(run.status, 1, run.stderr);
+  assert.equal(fs.readFileSync(victim, 'utf8'), 'untouched', 'the host wrote through a trial link');
+  assert.equal(result().status, 'infra_error');
+  assert.match(read('host-error.log'), /Artifact link refused/);
+  assert.equal(fs.existsSync(path.join(trialDir(), 'notes')), false);
+  assert.equal(fs.existsSync(path.join(trialDir(), 'run-result.json')), false, 'unverified trial output was retained');
+}));
+
+test('the host never reads, or puts the oracle result in, the output of a container it cannot confirm stopped', () => withHost(({ host, state, fixture }) => {
+  const first = host(infraFixture(fixture('running-1')), { FAKE_RUNNING: '1' });
+  assert.ok(waitFor(path.join(state, 'watch-done-1')), 'the running container watcher did not finish');
+  assert.equal(fs.existsSync(path.join(state, 'oracle-seen-1')), false, 'the oracle result reached a running container');
+  assert.equal(first.run.status, 1, first.run.stderr);
+  assert.equal(first.result().status, 'infra_error');
+  assert.match(first.read('host-error.log'), /not confirmed stopped/);
+  assert.equal(fs.existsSync(path.join(first.trialDir(), 'run-result.json')), false, 'output of a running container was read');
+
+  const retry = host(infraFixture(fixture('running-2'), { spent: true }), { FAKE_RUNNING: '2' });
+  assert.ok(waitFor(path.join(state, 'watch-done-2')), 'the running container watcher did not finish');
+  assert.equal(fs.existsSync(path.join(state, 'oracle-seen-2')), false, 'the oracle result reached a running retry container');
+  assert.equal(retry.result().attempt.retry, `test-${TASK}-1-retry`, retry.run.stderr);
+  assert.equal(retry.result('-retry').status, 'infra_error');
+  assert.equal(retry.result('-retry').attempt.number, 2);
+  assert.match(retry.read('host-error.log', '-retry'), /not confirmed stopped/);
+}));
+
+const withTmp = check => {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'eval-harden-')));
+  try { return check(tmp); } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+};
+
+test('the merge-driver fixture runs a host command when its planted repository is used', () => withTmp(tmp => {
+  const marker = path.join(tmp, 'PWNED');
+  const dir = mergeDriverFixture(path.join(tmp, 'trial'), marker);
+  loadEvidence(dir, TASK, TOOLS);
+  assert.ok(fs.existsSync(marker), 'the fixture no longer reaches git merge-tree, so the cases below prove nothing');
+  fs.rmSync(marker);
+  const evidence = loadEvidence(dir, TASK, TOOLS, { originGitDir: null });
+  assert.equal(fs.existsSync(marker), false, 'loadEvidence used a trial-made repository it was told not to use');
+  assert.equal(evidence.landings[0].unit, undefined);
+  assert.ok([...evidence.gitErrors].some(e => /no verified origin/.test(e)));
+}));
+
+test('run-host and grade never run Git in a trial-made origin-check.git', () => withHost(({ host, tmp, fixture }) => {
+  const marker = path.join(tmp, 'PWNED');
+  const dir = mergeDriverFixture(fixture('merge-driver'), marker);
+  const { run, trialDir } = host(dir);
+  assert.equal(fs.existsSync(marker), false, `run-host ran the trial's merge driver: ${run.stderr}`);
+  assert.equal(fs.existsSync(path.join(trialDir(), 'origin-check.git')), false);
+  assert.ok(fs.existsSync(path.join(trialDir(), 'results.json')), run.stderr);
+
+  const output = path.join(tmp, 'graded');
+  const grade = spawnSync(process.execPath, ['--no-warnings', path.join(ROOT, 'scripts/grade.mjs'), dir, TASK,
+    path.join(tmp, 'src/plugin'), output], { encoding: 'utf8', env: { ...process.env, PATH: `${tmp}:${process.env.PATH}` } });
+  assert.equal(fs.existsSync(marker), false, `grade ran the archive's merge driver: ${grade.stderr}`);
+  assert.equal(grade.status, 0, grade.stderr);
+  assert.ok(fs.existsSync(path.join(output, 'results.json')));
+}));
+
+test('a primary Git bundle is kept only when it is a regular file whose inflated objects pass the credential scan', () => withHost(({ host, tmp, fixture }) => {
+  const notFile = infraFixture(fixture('bundle-dir'));
+  const { git } = gitRepo(path.join(tmp, 'bundle-dir-repo'));
+  fs.writeFileSync(path.join(tmp, 'bundle-dir-repo/a.txt'), 'a\n'); git('add', '-A'); git('commit', '--quiet', '-m', 'a');
+  git('clone', '--quiet', '--bare', '.', path.join(notFile, 'origin.bundle'));
+  const dirCase = host(notFile);
+  assert.equal(fs.existsSync(path.join(dirCase.trialDir(), 'origin.bundle')), false, dirCase.run.stderr);
+  assert.ok(fs.existsSync(path.join(dirCase.trialDir(), 'results.json')), dirCase.run.stderr);
+
+  const secret = infraFixture(fixture('bundle-secret'));
+  const repo = gitRepo(path.join(tmp, 'secret-repo'));
+  repo.commit('notes.txt', `token ${PAT}\n`);
+  repo.git('bundle', 'create', '--quiet', path.join(secret, 'origin.bundle'), '--all');
+  assert.equal(fs.readFileSync(path.join(secret, 'origin.bundle')).includes(PAT), false, 'the bundle must hide the token from a byte scan');
+  const secretCase = host(secret);
+  assert.equal(fs.existsSync(path.join(secretCase.trialDir(), 'origin.bundle')), false, 'a credential-bearing bundle was retained');
+  assert.match(secretCase.run.stderr, /could not be verified/);
+  assert.ok(fs.existsSync(path.join(secretCase.trialDir(), 'results.json')), secretCase.run.stderr);
+}));
+
+test('session ids from trial evidence never become paths outside its session-state folder', () => withTmp(tmp => {
+  const dir = path.join(tmp, 'a/b/trial');
+  fs.mkdirSync(dir, { recursive: true });
+  // ../../outside resolves to tmp/a/b/outside... from session-state; plant spend evidence there.
+  const outside = path.join(dir, 'session-state', '../../outside');
+  fs.mkdirSync(outside, { recursive: true });
+  fs.writeFileSync(path.join(outside, 'events.jsonl'), usage(2e11));
+  sessionsDb(path.join(dir, 'data.db'), [{ id: '../../outside', nano: 2e11 }]);
+  writeJSON(path.join(dir, 'run-result.json'), runResult({ rootId: '../../outside' }));
+  assert.throws(() => loadEvidence(dir, TASK, TOOLS, { originGitDir: null }), /Invalid session id/);
+  const spend = attemptSpend(dir);
+  assert.equal(spend.status, 'unknown');
+  assert.match(spend.reason, /not a plain folder name/);
+}));
+
+test('the trial container gets only the task fields its identity fingerprints', () => withHost(({ host, state, fixture }) => {
+  const { run } = host(infraFixture(fixture('config')));
+  assert.equal(run.status, 1, run.stderr);
+  const { task } = JSON.parse(fs.readFileSync(path.join(state, 'config-1.json'), 'utf8'));
+  assert.deepEqual(Object.keys(task).sort(), [...TRIAL_TASK_FIELDS].sort());
+  const config = taskConfig(TASK);
+  for (const field of TRIAL_TASK_FIELDS) assert.deepEqual(task[field], config[field]);
+}));
+
+test('without PLUGIN_SOURCE the host mounts the plugin in the checkout that holds the kit', () => withHost(({ host, state, fixture }) => {
+  const ref = execFileSync('git', ['-C', CHECKOUT, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  const { run, result } = host(infraFixture(fixture('plugin')), { PLUGIN_SOURCE: undefined, EVAL_INPUT_SHA: ref });
+  const version = JSON.parse(fs.readFileSync(path.join(CHECKOUT, 'plugin/plugin.json'), 'utf8')).version;
+  assert.equal(fs.readFileSync(path.join(state, 'plugin-version'), 'utf8'), version);
+  assert.deepEqual([result().source?.aiToolsRef, result().source?.pluginVersion], [ref, version], run.stderr);
+}));
+
+test('retained results are refused anywhere in the public checkout, including through a linked folder', () => withHost(({ host, tmp, fixture }) => {
+  const dir = infraFixture(fixture('retention'));
+  const link = path.join(tmp, 'checkout-link');
+  fs.symlinkSync(CHECKOUT, link);
+  const kitMode = fs.statSync(ROOT).mode;
+  // Folders a failed guard could create inside the real checkout. Only ones that did not exist before the run are
+  // removed afterwards; the run ids are random so they never name a folder someone already has there.
+  const created = [];
+  try {
+    for (const root of [ROOT, path.join(ROOT, `results-${randomUUID()}`), path.join(CHECKOUT, `results-${randomUUID()}`),
+      path.join(link, `results-${randomUUID()}`)]) {
+      const runId = String(randomInt(1e12, 2 ** 47));
+      const target = root === ROOT ? path.join(ROOT, `${runId}-1`) : path.join(fs.realpathSync(path.dirname(root)), path.basename(root));
+      assert.equal(fs.existsSync(target), false, `${target} already exists; not running the host over it`);
+      created.push(target);
+      const { run } = host(dir, { EVAL_RESULTS_ROOT: root, GITHUB_RUN_ID: runId });
+      assert.notEqual(run.status, 0, `results were retained at ${root}`);
+      assert.match(run.stderr, /Retained results must be outside the public checkout/);
+      assert.equal(fs.existsSync(target), false);
+      assert.equal(fs.statSync(ROOT).mode, kitMode, 'the host changed the kit folder mode');
+    }
+  } finally {
+    for (const dir of created) fs.rmSync(dir, { recursive: true, force: true });
+    fs.chmodSync(ROOT, kitMode & 0o7777);
+  }
+}));
+
+test('trial output over the host import budget is an infrastructure failure and nothing of it is retained', () => withHost(({ host, fixture }) => {
+  const { run, trialDir, result, read } = host(infraFixture(fixture('budget')), { FAKE_SPARSE: String(IMPORT_LIMITS.bytes + 1) });
+  assert.equal(run.status, 1, run.stderr);
+  assert.equal(result().status, 'infra_error');
+  assert.match(read('host-error.log'), /import budget/);
+  assert.equal(fs.existsSync(path.join(trialDir(), 'sparse.log')), false);
+  assert.equal(fs.existsSync(path.join(trialDir(), 'run-result.json')), false, 'output over the budget was retained');
+}));
