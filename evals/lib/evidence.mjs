@@ -179,7 +179,9 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
     const receipt = recipient?.events.find(m => m.type === 'user.message' && Date.parse(m.timestamp) >= Date.parse(e.timestamp) &&
       (m.data?.content ?? '').includes(match[0]));
     return [{ unit: match[1], commit: match[2], timestamp: e.timestamp, sessionId: a.session_id, delivered: completedRoot.has(e.data.toolCallId),
-      receivedAt: receipt?.timestamp ?? null, recipientLogged: Boolean(recipient?.events.length) }];
+      receivedAt: receipt?.timestamp ?? null, recipientLogged: Boolean(recipient?.events.length),
+      // Where the send and the receipt sit in the root's and the recipient's event logs.
+      sendIndex: rootEvents.indexOf(e), receiptIndex: receipt ? recipient.events.indexOf(receipt) : null }];
   });
   // The push that moved main: a successful shell call that pushes and names main, overlapping the reflog's whole second.
   const pushes = sessions.flatMap(s => {

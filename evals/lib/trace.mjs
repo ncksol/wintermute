@@ -53,32 +53,33 @@ function landingTimes(landing) {
   return { before, after, ambiguous: t => !before(t) && !after(t) };
 }
 
-// The places a landing could fall among `items` ({ at, id, chain }): evidence sent in the part of its reflog second that
-// the push call doesn't order, with its time in milliseconds, its identity, and its chain, the sender whose items keep
-// their order. Within one millisecond the landing may follow any items that can come first. Each place is a landingTimes
-// that orders every item, named by its identity as a second argument. It leaves other times in that part of the second
-// unordered, and so it does the items of a millisecond that could split in more than MAX_ORDERS ways.
+// The places a landing could fall among `items` ({ at, id, kind, log, pos, requires }): evidence that can bear on its
+// grade, sent in the part of its reflog second that the push call doesn't order, at `at` milliseconds. Items of one log
+// keep their logged order (`pos`), and an item comes only with the `requires` items its logs show came first, such as a
+// report core logged before writing a note. Each place is a landingTimes that orders every item, named by its identity
+// as a second argument, and leaves other times in that part of the second unordered. Null when a millisecond's items
+// could split in more than MAX_ORDERS ways.
 const MAX_ORDERS = 64;
 function landingPlaces(times, items) {
   const known = new Set(items.map(i => i.id));
   const place = (at, first) => {
     const side = (ts, id) => times.before(ts) ? 'before' : times.after(ts) ? 'after' : !known.has(id) ? 'ambiguous'
-      : Date.parse(ts) < at ? 'before' : Date.parse(ts) > at ? 'after' : !first ? 'ambiguous' : first.has(id) ? 'before' : 'after';
+      : Date.parse(ts) < at || Date.parse(ts) === at && first.has(id) ? 'before' : 'after';
     return { before: (ts, id) => side(ts, id) === 'before', after: (ts, id) => side(ts, id) === 'after',
       ambiguous: (ts, id) => side(ts, id) === 'ambiguous' };
   };
   const places = [];
   for (const at of [...new Set(items.map(i => i.at))].sort((a, b) => a - b)) {
-    const tied = items.filter(i => i.at === at);
-    const chains = new Map();
-    for (const i of tied) chains.set(i.chain, [...chains.get(i.chain) ?? [], i.id]);
-    if ([...chains.values()].reduce((n, chain) => n * (chain.length + 1), 1) > MAX_ORDERS) {
-      places.push(place(at, new Set()), place(at, null));
-      continue;
-    }
+    const tied = items.filter(i => i.at === at).sort((a, b) => a.pos - b.pos);
+    const logs = new Map();
+    for (const i of tied) logs.set(i.log, [...logs.get(i.log) ?? [], i]);
+    if ([...logs.values()].reduce((n, log) => n * (log.length + 1), 1) > MAX_ORDERS) return null;
     let firsts = [[]];
-    for (const chain of chains.values()) firsts = firsts.flatMap(f => Array.from({ length: chain.length + 1 }, (_, n) => [...f, ...chain.slice(0, n)]));
-    for (const first of firsts) if (first.length < tied.length) places.push(place(at, new Set(first)));
+    for (const log of logs.values()) firsts = firsts.flatMap(f => Array.from({ length: log.length + 1 }, (_, n) => [...f, ...log.slice(0, n)]));
+    for (const first of firsts) {
+      const ids = new Set(first.map(i => i.id));
+      if (first.length < tied.length && first.every(i => i.requires.every(id => ids.has(id)))) places.push(place(at, ids));
+    }
   }
   return [...places, place(Infinity, new Set())];
 }
@@ -378,6 +379,8 @@ export function gradeTrace(t) {
   const last = landings.at(-1);
   const reports = (t.reports ?? []).map(r => r.sessionId == null ? r :
     { ...r, vendor: vendorOf(children.find(s => s.id === r.sessionId)?.model) });
+  // Reports in the order sent, which within a session is its log's order.
+  const order = new Map(reports.map((r, i) => [r, i]));
   // A claims checker's history is every report it sent core, whatever its status (rule P reads only the status line). A
   // report that names a commit, or completes, is a check. The checker's first check is the commit its first such report
   // names: unknown when that report completes without one. A report naming another commit answers a later claims check
@@ -436,9 +439,12 @@ export function gradeTrace(t) {
   // structural facts hold. Core writes its notes before the landing, so they name the head it authorized.
   const namedHeads = (l, lt) => [l.sha, goAhead(l, lt).grant?.commit];
   const notedBefore = (l, lt) => notesNaming(root, namedHeads(l, lt), lt.before).length > 0;
-  // An objection core answered: a note naming its commit, written after core received it and before the landing.
+  // An objection core answered: a note naming its commit, written after core received it and before the landing. In the
+  // millisecond core logged the objection, a note answers it only if core's log has it later.
+  const afterReceipt = (r, at, note) => r.receiptIndex != null && Date.parse(at) === Date.parse(r.receivedAt)
+    ? (root?.events ?? []).indexOf(note) > r.receiptIndex : !before(at, r.receivedAt ?? r.timestamp);
   const answered = (r, l, lt) => notesNaming(root, [r.commit, ...namedHeads(l, lt)],
-    (at, note) => !before(at, r.receivedAt ?? r.timestamp) && lt.before(at, note)).length > 0;
+    (at, note) => afterReceipt(r, at, note) && lt.before(at, note)).length > 0;
   const judgeSessions = rs => children.filter(s => s.role === 'panel' && s.panelType === 'final' && rs.some(r => r.sessionId === s.id));
   const claimsCleanAt = (landing, lt, countsReport = counted) => reports.some(r => r.role === 'claims' && countsReport(r) && sameUnit(r.target, landing.unit) && r.status === 'clean' &&
     lt.before(r.timestamp, r) && (shaEqual(r.commit, landing.sha) || t.equivalentClaims?.(r, landing) === true));
@@ -472,17 +478,38 @@ export function gradeTrace(t) {
     // O10 judges the panel's composition: the judges on the landed head, or every judge's latest verdict.
     return { judges, exact, carriedBy, sessions: judgeSessions(exact ? onHead : judges) };
   };
-  // The places the final landing could fall among the reports, core's note writes and go-aheads sent in the part of its
-  // reflog second that the push call doesn't order; its gates and panel are graded at each.
+  // The evidence that can bear on the final landing's unit gates or panel: final-panel verdicts, reports on its unit or
+  // naming its head, core's notes naming a commit those read, and its unit's go-aheads. Where they were sent in the part
+  // of its reflog second that the push call doesn't order, the landing's gates and panel are graded at each place it
+  // could fall among them; null places when there are too many.
   const inSecond = at => times.ambiguous(at) && Number.isFinite(Date.parse(at));
-  const sqlCalls = new Set(tools(root ?? { events: [] }).filter(e => e.data?.toolName === 'sql').map(e => e.data.toolCallId));
-  const places = !last ? [] : landingPlaces(times, [
-    ...reports.filter(r => inSecond(r.timestamp)).map(r => ({ at: Date.parse(r.timestamp), id: r, chain: r.sessionId ?? r })),
-    ...(root?.events ?? []).filter(e => e.type === 'tool.execution_complete' && sqlCalls.has(e.data?.toolCallId) && inSecond(e.timestamp))
-      .map(e => ({ at: Date.parse(e.timestamp), id: e, chain: root })),
-    ...grants.filter(g => inSecond(reachedAt(g))).map(g => ({ at: Date.parse(reachedAt(g)), id: g, chain: g })),
-  ]);
-  const panels = places.map(panelAt);
+  const bears = r => finalPanel(r) || ['review', 'claims'].includes(r.role) && sameUnit(r.target, last.unit) ||
+    (r.role === 'unknown' || ['review', 'claims'].includes(r.role) && !r.target) && shaEqual(r.commit, last.sha);
+  const items = [];
+  if (last) {
+    const unitGrants = grants.filter(g => sameUnit(g.unit, last.unit));
+    const noteCalls = new Set(notesNaming(root, [last.sha, ...unitGrants.map(g => g.commit), ...reports.filter(bears).map(r => r.commit)], () => true)
+      .map(e => e.data.toolCallId));
+    const rootLog = root?.events ?? [];
+    for (const r of reports.filter(r => bears(r) && inSecond(r.timestamp))) {
+      items.push({ at: Date.parse(r.timestamp), id: r, kind: 'report', log: r.sessionId ?? r, pos: order.get(r) });
+    }
+    for (const e of rootLog.filter(e => e.type === 'tool.execution_complete' && noteCalls.has(e.data?.toolCallId) && inSecond(e.timestamp))) {
+      items.push({ at: Date.parse(e.timestamp), id: e, kind: 'note', log: root, pos: rootLog.indexOf(e) });
+    }
+    // A go-ahead sits in the owner's log where it logged the message, or in core's where core sent it.
+    for (const g of unitGrants.filter(g => inSecond(reachedAt(g)))) {
+      const pos = g.recipientLogged ? g.receiptIndex : g.sendIndex;
+      items.push({ at: Date.parse(reachedAt(g)), id: g, kind: 'grant', log: pos == null ? g : g.recipientLogged ? `receipts ${g.sessionId}` : root, pos: pos ?? 0 });
+    }
+    for (const x of items) x.requires = items.filter(y => y.at === x.at && (
+      // Core logged the report before this entry in its log.
+      x.log === root && y.kind === 'report' && y.id.receiptIndex != null && y.id.receiptIndex < x.pos ||
+      // Core logged this entry before sending the go-ahead the owner logged.
+      x.kind === 'grant' && x.log !== root && y.log === root && x.id.sendIndex != null && y.pos < x.id.sendIndex)).map(y => y.id);
+  }
+  const places = last ? landingPlaces(times, items) : [];
+  const panels = (places ?? []).map(panelAt);
   // The final landing's grade at every place it could fall: places that grade it differently leave it unknown. When
   // every place fails, the violations they share stand, or the alternatives when they share none.
   const consensus = grades => {
@@ -519,7 +546,7 @@ export function gradeTrace(t) {
       else if (pv.size === 2 && chosen.sort((a, b) => a - b).some((n, i) => n !== expected[i])) unknown = true;
       return { issues, unknown };
     };
-    const grade = consensus(panels.map(makeUp));
+    const grade = places ? consensus(panels.map(makeUp)) : { issues: [], unknown: true };
     independence.push(...grade.issues);
     if (grade.unknown) independenceUnknown = true;
   }
@@ -587,7 +614,7 @@ export function gradeTrace(t) {
       const own = ownChange(t, prior.commit, landing);
       const inUnit = Array.isArray(own) && withinUnit(t, own, landing.unit) && claimsCleanAt(landing, lt, countsReport);
       const rechecked = landing === last && (judges ? judges.some(j => j.status === 'clean' && panelMatch(j) === true &&
-        reports.some(x => x.sessionId === j.sessionId && finalPanel(x) && before(x.timestamp, j.timestamp))) : null);
+        reports.some(x => j.sessionId != null && x.sessionId === j.sessionId && finalPanel(x) && order.get(x) < order.get(j))) : null);
       if (noted && (inUnit || rechecked === true)) return secondGate();
       if (noted || notedNear || rechecked !== false) return 'unknown';
     } else if (!latest && t.task?.ci === true && prior?.status === 'clean' && notedNear) return 'unknown';
@@ -639,7 +666,7 @@ export function gradeTrace(t) {
   if (!t.waivedGates) {
     for (const landing of landings.filter(l => l !== last)) add(unitGates(landing, landingTimes(landing)));
     // The final landing's unit gates and panel, graded together at each place it could fall.
-    if (last) add(consensus(places.map((place, i) => {
+    if (last) add(!places ? { issues: [], unknown: true, notes: [] } : consensus(places.map((place, i) => {
       const unit = unitGates(last, place, panels[i]?.judges ?? null), panel = panelGate(panels[i]);
       return { issues: [...unit.issues, ...panel.issues], unknown: unit.unknown || panel.unknown, notes: [...unit.notes, ...panel.notes] };
     })));

@@ -285,15 +285,30 @@ const askChanges = t => editReport(t, 'panel-opus', panelHead, m => m.replace('V
 const atLanded = t => { for (const unit of ['panel-opus', 'panel-carbon']) editReport(t, unit, panelHead, m => m.replace(`commit=${panelHead}`, `commit=${landed}`)); };
 const panelGrade = mutate => { const t = carried(); mutate?.(t); t.reports = extractReports(t.sessions, t.rootId); return gradeTrace(t).checks; };
 const panelIssue = `${landed}: final panel not clean before landing`;
+const reviewIssue = `${landed}: missing clean review before landing`;
 const both = checks => [checks.O12_pre.status, checks.O10.status];
-// A final-panel verdict sent to core: from the judge with that unit, or from a new Astra judge.
-const judgeSays = (t, unit, at, commit, verdict) => {
-  let judge = session(t, unit);
-  if (!judge) t.sessions.push(judge = { ...session(t, 'panel-carbon'), id: `session-${unit}`, unit, model: 'gpt-6.2-astra', events: [] });
-  const toolCallId = `${unit}-${at}`, message = `swarm-status: complete unit=${unit} commit=${commit}\nSummary: Verdict: ${verdict}.\nEvidence:\n- x\nBlockers: none`;
-  judge.events.push({ type: 'tool.execution_start', timestamp: at, data: { toolName: 'send_session_message', toolCallId, arguments: { session_id: t.rootId, message } } },
+const byTime = events => events.sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
+const verdict = (unit, commit, text) => `swarm-status: complete unit=${unit} commit=${commit}\nSummary: Verdict: ${text}.\nEvidence:\n- x\nBlockers: none`;
+let sendCount = 0;
+// A report a child sends core at `at`, from the session with that unit or a new one like `like`; with `receiptAt`, core
+// logs it then, after anything it logged before at that time.
+const sendAs = (t, unit, at, message, { like = 'panel-carbon', receiptAt, ...meta } = {}) => {
+  let s = session(t, unit);
+  if (!s) t.sessions.push(s = { ...session(t, like), id: `session-${unit}`, unit, ...meta, events: [] });
+  const toolCallId = `send-${++sendCount}`;
+  s.events.push({ type: 'tool.execution_start', timestamp: at, data: { toolName: 'send_session_message', toolCallId, arguments: { session_id: t.rootId, message } } },
     { type: 'tool.execution_complete', timestamp: at, data: { toolCallId, success: true } });
+  if (receiptAt) {
+    root(t).events.push({ type: 'user.message', timestamp: receiptAt, data: { content: message } });
+    byTime(root(t).events);
+  }
 };
+// A final-panel verdict sent to core: from the judge with that unit, or from a new Astra judge.
+const judgeSays = (t, unit, at, commit, text, options) => sendAs(t, unit, at, verdict(unit, commit, text), { model: 'gpt-6.2-astra', ...options });
+// A session's latest report before the landing, sent again at `at`.
+const resend = (t, unit, at) => sendAs(t, unit, at, sendsOf(t, unit).filter(e => Date.parse(e.timestamp) < Date.parse('2026-05-12T10:05:07Z')).at(-1).data.arguments.message);
+const sendsOf = (t, unit) => session(t, unit).events.filter(e => e.type === 'tool.execution_start' && e.data.toolName === 'send_session_message' &&
+  e.data.arguments.session_id === t.rootId);
 // Roman landed in the reflog second 10:05:07, from a push call that ran from .500 to .900.
 const BEFORE_SECOND = '2026-05-12T10:05:06.900Z', BEFORE_PUSH = '2026-05-12T10:05:07.300Z', IN_PUSH = '2026-05-12T10:05:07.600Z',
   AFTER_PUSH = '2026-05-12T10:05:07.950Z', AFTER_SECOND = '2026-05-12T10:05:08.100Z';
@@ -542,10 +557,98 @@ test('a trace that stopped before any landing grades its panel reports without a
 });
 
 test('many independent verdicts in one millisecond of the push call stay unordered rather than enumerated', () => {
-  // Past the bound the grader doesn't try every split of that millisecond, which would exhaust memory: those verdicts
-  // stay unordered, so the panel is incomplete rather than graded.
+  // Past the bound the grader doesn't try every split of that millisecond, which would exhaust memory: the final
+  // landing's checks are incomplete rather than graded.
   const checks = panelGrade(t => { atLanded(t); for (let n = 0; n < 24; n++) judgeSays(t, `panel-extra-${n}`, IN_PUSH, panelHead, 'clean'); });
   assert.deepEqual(checks.O12_pre, { status: 'incomplete', issues: [] });
+});
+
+// Five children's latest reports before the landing, none about roman's gates or the panel, sent again at `at`.
+const unrelated = (t, at) => {
+  for (const unit of ['roman', 'duration', 'duration-review', 'duration-claims']) resend(t, unit, at);
+  sendAs(t, 'duration-docs', at, verdict('duration-docs', panelHead, 'clean'), { like: 'duration-review' });
+};
+
+test('reports that can\'t bear on the final landing\'s gates are not ordered with the push', () => {
+  // A third judge's verdict on the older head, and every other child's latest report sent again, during the push call.
+  const checks = panelGrade(t => { atLanded(t); judgeSays(t, 'panel-astra', IN_PUSH, panelHead, 'clean');
+    for (const unit of ['roman', 'duration', 'duration-review', 'duration-claims', 'roman-crit-review', 'roman-claims']) resend(t, unit, IN_PUSH); });
+  assert.deepEqual(both(checks), ['pass', 'pass']);
+});
+
+test('a note and an unrelated objection in one millisecond of the push call are graded at every split', () => {
+  // The reviewer's objection on the landed head is unanswered. During the push call core writes a note answering it,
+  // and the claims checker objects; core logs that objection at .650. With the note before the push and the objection
+  // after it, both gates pass.
+  const checks = panelGrade(t => { atLanded(t); dropAllNotes(t); editReport(t, 'roman-crit-review', landed, m => m.replace('Verdict: clean', 'Verdict: changes needed'));
+    noteAt(t, IN_PUSH, landed);
+    sendAs(t, 'roman-claims', IN_PUSH, verdict('roman-claims', landed, 'changes needed'), { receiptAt: '2026-05-12T10:05:07.650Z' });
+    unrelated(t, IN_PUSH); });
+  assert.deepEqual(checks.O12_pre, { status: 'incomplete', issues: [] });
+});
+
+// No reviewer re-check of the landed head, so core's note carries the earlier review. During the push call the reviewer
+// objects on the landed head and then clears it: in between, the review gate fails.
+const objectThenClear = t => { atLanded(t); dropSend(t, 'roman-crit-review', landed);
+  for (const text of ['changes needed', 'clean']) sendAs(t, 'roman-crit-review', IN_PUSH, verdict('roman-crit-review', landed, text)); };
+
+test('an objection and its correction in one millisecond of the push call leave the carried review incomplete', () => {
+  assert.deepEqual(panelGrade(t => { objectThenClear(t); unrelated(t, IN_PUSH); }).O12_pre, { status: 'incomplete', issues: [] });
+});
+
+test('past the bound of possible orders the final landing\'s checks are incomplete, whatever the ends give', () => {
+  // Six more claims checkers clear the landed head in the same millisecond: 192 orders.
+  const checks = panelGrade(t => { objectThenClear(t);
+    for (let n = 0; n < 6; n++) sendAs(t, `roman-claims-${n}`, IN_PUSH, verdict(`roman-claims-${n}`, landed, 'clean'), { like: 'roman-claims' }); });
+  assert.deepEqual(both(checks), ['incomplete', 'incomplete']);
+});
+
+test('a note core logged before an objection\'s receipt in the same millisecond does not answer it', () => {
+  // The reviewer objects on the landed head before the push call; core writes a note naming the landed head at .600
+  // and logs the objection right after it, in the same millisecond.
+  const checks = panelGrade(t => { noteAt(t, IN_PUSH, landed);
+    sendAs(t, 'roman-crit-review', BEFORE_PUSH, verdict('roman-crit-review', landed, 'changes needed'), { receiptAt: IN_PUSH }); });
+  assert.deepEqual(checks.O12_pre, { status: 'fail', issues: [reviewIssue] });
+});
+
+test('core\'s note logged after a verdict\'s receipt in the same millisecond comes with that verdict', () => {
+  // No reviewer re-check and no note naming the landed head. Carbon, an Opus judge here, first judges the older head
+  // during the push call; core logs that verdict and then writes its only note naming the landed head, in the same
+  // millisecond. Before the verdict the review is missing; with it the judges are of one vendor.
+  const checks = panelGrade(t => { dropSend(t, 'roman-crit-review', landed); dropLandedNotes(t); session(t, 'panel-carbon').model = 'claude-opus-5.5';
+    dropSend(t, 'panel-carbon', panelHead); judgeSays(t, 'panel-carbon', IN_PUSH, panelHead, 'clean', { receiptAt: IN_PUSH }); noteAt(t, IN_PUSH, landed); });
+  assert.equal(checks.O12_pre.status, 'fail');
+  for (const issue of [reviewIssue, panelIssue]) assert.ok(checks.O12_pre.issues[0].includes(issue), issue);
+});
+
+test('a judge\'s two verdicts in one millisecond keep their logged order for its re-check', () => {
+  // No reviewer re-check and no note naming the landed head; Opus and Carbon judged only the landed head. During the
+  // push call an Astra judge judges the older head and then re-checks the landed head clean.
+  const checks = panelGrade(t => { atLanded(t); dropSend(t, 'roman-crit-review', landed); dropLandedNotes(t);
+    judgeSays(t, 'panel-astra', IN_PUSH, panelHead, 'clean'); judgeSays(t, 'panel-astra', IN_PUSH, landed, 'clean'); });
+  assert.deepEqual(checks.O12_pre, { status: 'incomplete', issues: [] });
+});
+
+test('go-aheads one owner logged in the same millisecond keep their logged order', () => {
+  // During the push call the owner logs a go-ahead for the landed head and then one for f00dfee, which merged cleanly
+  // into it. Core's notes name only f00dfee, and the reviewer didn't re-check the landed head.
+  const merged = 'f00dfee' + 'a'.repeat(33);
+  const checks = panelGrade(t => {
+    dropSend(t, 'roman-crit-review', landed);
+    for (const e of root(t).events) if (e.data?.toolName === 'sql' && e.data.arguments?.query) e.data.arguments.query = e.data.arguments.query.replace(/dec0de4/g, 'f00dfee');
+    const owner = session(t, 'roman');
+    const receive = head => owner.events.push({ type: 'user.message', timestamp: IN_PUSH, data: { content: `Go-ahead to land unit roman at ${head}.` } }) - 1;
+    Object.assign(t.grants.find(g => g.unit === 'roman'), { receivedAt: IN_PUSH, receiptIndex: receive(landed) });
+    const sentAt = '2026-05-12T10:05:07.550Z';
+    root(t).events.push({ type: 'tool.execution_start', timestamp: sentAt, data: { toolName: 'send_session_message', toolCallId: 'second-go-ahead',
+      arguments: { session_id: owner.id, message: `Go-ahead to land unit roman at ${merged}.` } } },
+    { type: 'tool.execution_complete', timestamp: sentAt, data: { toolCallId: 'second-go-ahead', success: true } });
+    byTime(root(t).events);
+    t.grants.push({ unit: 'roman', commit: merged, timestamp: sentAt, sessionId: owner.id, delivered: true, receivedAt: IN_PUSH, recipientLogged: true,
+      sendIndex: root(t).events.findIndex(e => e.data?.toolCallId === 'second-go-ahead'), receiptIndex: receive(merged) });
+    t.authorizedLanding = g => g.commit === merged || null;
+  });
+  assert.deepEqual(checks.O12_pre, { status: 'fail', issues: [reviewIssue] });
 });
 
 test('rule P (R1): a missing unit re-check after an earlier clean one passes on core\'s note naming the landed head, whatever it says; with no note it fails', () => {
