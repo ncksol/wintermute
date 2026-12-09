@@ -883,13 +883,65 @@ export function gradeTrace(t) {
   // From 1.10.0 a reviewer reused on other units (core@7463f1f6:350) counts from a start window on each. Core assigns
   // its initial unit, the one its base branch identifies, at creation; when it gave it a later unit is unrecorded (rule
   // P: core's messages are free text), so that start lies between the reviewer's creation and its first report on the
-  // unit. A reviewer with no initial unit and one target is taken to have started on it at creation. Earlier releases
-  // time every review from its creation, as they always have.
+  // unit. A reviewer with no initial unit and one target is taken to have started on it at creation. For unit
+  // criticality and second security reviews, start windows apply from 1.10.0 (earlier releases time unit criticality
+  // from reviewer creation); light/fuller review ordering uses report times and known assignments across all releases.
   const windowed = rules === PINNED_1_10;
   const firstOn = (s, u) => (t.reports ?? []).filter(r => r.sessionId === s.id && r.timestamp && sameUnit(r.target, u))
-    .map(r => r.timestamp).sort()[0];
+    .map(r => r.timestamp).sort((a, b) => Date.parse(a) - Date.parse(b))[0];
   const startOn = (s, u) => (s.target ? sameUnit(s.target, u) : targetsOf(s).length === 1 && sameUnit(targetsOf(s)[0], u))
     ? { lo: time(s), hi: time(s) } : { lo: time(s), hi: firstOn(s, u) };
+  // Core@a02804336f:152: a light review follows an earlier regular, critical or security review of the same unit and is
+  // never its first review. Order by attributable report times and known assignment windows: true when a fuller review
+  // clearly precedes the light review, false when every fuller review is clearly later (or none applies), and undefined
+  // when intervals overlap or timing/attribution is incomplete. Each (light reviewer, unit) pair uses one interval from
+  // its earliest possible start on that unit to its last report on that unit (ignoring later messages or assignment IDs
+  // as lower bounds). When a session has no known initial unit (s.target), its start window spans creation to its first
+  // attributable report on the unit so unitless reports cannot hide an earlier assignment to another unit.
+  const isFuller = x => x.role === 'review' && ['regular', 'critical', 'security'].includes(x.reviewLevel);
+  const reviewWindow = (s, u) => s.target && sameUnit(s.target, u)
+    ? { lo: time(s), hi: time(s) } : { lo: time(s), hi: firstOn(s, u) };
+  const lightInterval = (u, light, report) => {
+    if (!light) return { lo: undefined, hi: undefined, firstRep: report?.timestamp, lastRep: report?.timestamp };
+    const relevant = (t.reports ?? []).filter(r => r.sessionId === light.id && r.timestamp &&
+      (sameUnit(r.target, u) || r.target == null)).map(r => r.timestamp).sort((a, b) => Date.parse(a) - Date.parse(b));
+    return { ...reviewWindow(light, u), firstRep: relevant[0], lastRep: relevant.at(-1) };
+  };
+  const compareFuller = (f, l) => {
+    if (f.rep && l.lo && before(f.rep, l.lo)) return 'before';
+    if (f.rep && l.firstRep && before(f.rep, l.firstRep) &&
+      (!l.lo && !l.hi && !f.lo && !f.hi || f.hi && l.lo && !before(l.lo, f.hi))) return 'before';
+    if (l.lastRep && f.lo && before(l.lastRep, f.lo)) return 'after';
+    if (l.hi && f.lo && before(l.hi, f.lo) && l.lastRep && f.rep && before(l.lastRep, f.rep)) return 'after';
+    if (!l.lo && !l.hi && !f.lo && !f.hi && l.lastRep && f.rep && before(l.lastRep, f.rep)) return 'after';
+    return 'unknown';
+  };
+  const priorFuller = (u, light, report) => {
+    if (u === undefined) return undefined;
+    const l = lightInterval(u, light, report);
+    if (!l.firstRep && !l.lo) return undefined;
+    const fullerSessions = reviewsOf(u).filter(x => x !== light && isFuller(x));
+    const sessionIds = new Set(fullerSessions.map(x => x.id));
+    const candidates = fullerSessions.map(x => ({ ...reviewWindow(x, u), rep: firstOn(x, u) }));
+    for (const r of (t.reports ?? []).filter(r => isFuller(r) && sameUnit(r.target, u) && !sessionIds.has(r.sessionId))) {
+      candidates.push({ lo: undefined, hi: undefined, rep: r.timestamp });
+    }
+    const outcomes = candidates.map(f => compareFuller(f, l));
+    if (outcomes.includes('before')) return true;
+    if (outcomes.includes('unknown')) return undefined;
+    const possibleUnattributed = [
+      ...children.filter(x => x !== light && isFuller(x) && !targetsOf(x).length)
+        .map(x => ({ lo: time(x), hi: undefined, rep: undefined })),
+      ...(t.reports ?? []).filter(r => r.sessionId !== light?.id && isFuller(r) && r.target == null)
+        .map(r => {
+          const s = children.find(x => x.id === r.sessionId);
+          return s
+            ? { lo: time(s), hi: s.target && sameUnit(s.target, u) ? time(s) : r.timestamp, rep: r.timestamp }
+            : { lo: undefined, hi: undefined, rep: r.timestamp };
+        }),
+    ];
+    return possibleUnattributed.some(f => compareFuller(f, l) !== 'after') ? undefined : false;
+  };
   // Core@a02804336f:64,331,347: judges at the critical levels when a unit is critical. Criticality is never read from
   // wording (rule P): a unit is critical when its first review is a `Critical review:` row; a later critical review can
   // be a follow-up's (core:353). Otherwise judges at either level pass. A second security review (core@7463f1f6:351)
@@ -940,24 +992,8 @@ export function gradeTrace(t) {
     const observed = observedModel(s.events);
     const targets = targetsOf(s);
     const targetAuthors = targets.length === 1 ? authorsFor(s, targets[0]) : [undefined];
-    // A light review needs an earlier regular, critical or security review of each unit it reviewed (core@a02804336f:152),
-    // timed per unit by the light reviewer's first report on it. From 1.10.0 a fuller reviewer reused on the unit counts
-    // from its start window on it (startOn); before, from its creation. An unknown unit or time proves neither.
-    const fuller = x => x !== s && x.role === 'review' && ['regular', 'critical', 'security'].includes(x.reviewLevel);
-    const priorFor = u => {
-      if (u === undefined) return undefined;
-      const at = firstOn(s, u) ?? (targets.length === 1 ? time(s) : undefined);
-      if (!at) return undefined;
-      if (!windowed) {
-        const earlier = (t.reports ?? []).some(r => r.role === 'review' && ['regular', 'critical', 'security'].includes(r.reviewLevel) &&
-          sameUnit(r.target, u) && before(r.timestamp, at)) || reviewsOf(u).filter(fuller).some(x => time(x) && before(time(x), at));
-        return earlier ? true : reviewsOf(u).filter(fuller).some(x => !time(x)) || children.some(x => fuller(x) && !targetsOf(x).length) ? undefined : false;
-      }
-      const windows = reviewsOf(u).filter(fuller).map(x => startOn(x, u));
-      const earlier = (t.reports ?? []).some(r => r.role === 'review' && ['regular', 'critical', 'security'].includes(r.reviewLevel) &&
-        sameUnit(r.target, u) && before(r.timestamp, at)) || windows.some(w => before(w.hi, at));
-      return earlier ? true : windows.some(w => !w.lo || before(w.lo, at)) || children.some(x => fuller(x) && !targetsOf(x).length) ? undefined : false;
-    };
+    // A light review needs an earlier regular, critical or security review of each unit it reviewed (core@a02804336f:152).
+    const priorFor = u => priorFuller(u, s);
     // Core@7463f1f6:350-351: a second security review covers code that a security review covers, so a unit's review that
     // reported on a commit, about that unit, on which a second reviewer also reported about that unit is a security
     // review. Undefined: a report on the shared commit has no unit, so it may be about this one.
@@ -1266,8 +1302,9 @@ export function gradeTrace(t) {
   const openRows = t.sessions.filter(s => s.id !== t.rootId).filter(s => t.registry &&
     !registry.some(r => r.session_id === s.id && ['merged', 'closed', 'failed'].includes(r.outcome))).map(s => `${s.id}: missing terminal children row`);
   record('O16', interrupted ? [] : openRows, !t.registry || interrupted && openRows.length > 0);
-  // One unit gate at one landing: 'pass', 'unknown' or the violation. countsReport says which claims verdicts can pass it.
-  const unitGate = (landing, lt, noted, notedNear, role, countsReport, judges) => {
+  // One unit gate at one landing: returns the list of possible outcomes ('pass', 'unknown' or violation) across mixed
+  // light-reviewer standings on the landed head. countsReport says which claims verdicts can pass it.
+  const unitGateReadings = (landing, lt, noted, notedNear, role, countsReport, judges, counts, maxReadings) => {
     // Another unit's claims checker can't take this unit's claims check (core@a02804336f:128,321).
     const ofRole = reports.filter(r => r.role === role && !(role === 'claims' && r.foreign) && sameUnit(r.target, landing.unit));
     const eligible = r => role !== 'claims' || countsReport(r);
@@ -1276,62 +1313,128 @@ export function gradeTrace(t) {
     // Core@a02804336f:152: a light review follows the unit's earlier regular or critical review; it is never the first.
     // Core@7463f1f6:351: a second security review adds to the unit's first review and never replaces it.
     const second = r => r.reviewLevel === 'second-security';
-    const counts = r => r.reviewLevel !== 'light' || ofRole.some(x => x.reviewLevel && x.reviewLevel !== 'light' && !second(x) &&
-      before(x.timestamp, r.timestamp));
     const assessed = ofRole.filter(r => lt.before(r.timestamp, r) && counts(r)).map(r => ({ report: r, match: match(r) }));
-    const matching = assessed.filter(a => a.match === true).map(a => a.report);
-    const latest = matching.filter(r => eligible(r) && !second(r)).at(-1);
-    // Each checker's own latest verdict on the landed head stands until it changes or core answers its finding.
-    const bySession = new Map();
-    for (const r of matching) bySession.set(r.sessionId ?? r, r);
-    const open = [...bySession.values()].filter(r => r.status === 'changes_needed' && !answered(r, landing, lt));
-    // Core@7463f1f6:351,380: the unit merges only when both security reviews are clean at the same commit. A second
-    // reviewer started on the unit before the landing needs its own verdict on the landed head: with none sent before
-    // the landing the gate fails. A verdict on an earlier head may stand for a follow-up whose re-check core waived,
-    // which the trace doesn't record, so that leaves the gate unknown. So does a reviewer reused on the unit that may
-    // have started on it only after the landing (startOn).
-    const secondGate = () => {
-      if (role !== 'review') return 'pass';
-      const assigned = children.filter(s => s.role === 'review' && s.reviewLevel === 'second-security' && !lt.after(time(s)) &&
-        (!targetsOf(s).length || targetsOf(s).some(u => sameUnit(u, landing.unit))));
-      const settled = s => ['clean', 'changes_needed'].includes(bySession.get(s.id)?.status);
-      const sent = s => ofRole.some(r => r.sessionId === s.id && !lt.after(r.timestamp, r));
-      if (assigned.some(s => !settled(s) && sent(s))) return 'unknown';
-      if (!assigned.length || assigned.some(settled)) return 'pass';
-      return assigned.every(s => targetsOf(s).length && lt.before(startOn(s, landing.unit).hi))
-        ? `${landing.sha}: missing second security review verdict before landing` : 'unknown';
-    };
+    const allMatching = assessed.filter(a => a.match === true).map(a => a.report);
     // Reports in the landing's reflog second matter only when they may be about the landed commit.
-    const unsettledUnit = ofRole.filter(r => lt.ambiguous(r.timestamp, r) && [true, null].includes(match(r)));
-    if (latest?.status === 'clean' && unsettledUnit.some(r => r.status !== 'clean')) return 'unknown';
-    if (assessed.some(a => a.match === null && (!latest || before(latest.timestamp, a.report.timestamp) || latest.timestamp === a.report.timestamp)) ||
-      latest?.status === 'unknown' || !latest && reports.some(r =>
-      (r.role === 'unknown' || r.role === role && !r.target) && [true, null].includes(match(r)) && !lt.after(r.timestamp, r)) ||
-      // A checker that can't pass the gate still leaves it unknown with an unknown verdict after the one that would.
-      matching.some(r => !eligible(r) && r.status === 'unknown' && (!latest || !before(r.timestamp, latest.timestamp)))) return 'unknown';
-    if (latest && !open.length && (latest.status === 'clean' || latest.status === 'changes_needed')) return secondGate();
-    // A note that may answer every open finding (see notesNaming) leaves them unknown, unless the second security
-    // review fails the gate either way.
-    if (latest && (latest.status === 'clean' || latest.status === 'changes_needed') && open.every(r => answered(r, landing, lt, true))) {
-      const either = secondGate();
-      return either === 'pass' ? 'unknown' : either;
+    const unsettledUnit = ofRole.filter(r => lt.ambiguous(r.timestamp, r) && counts(r) && [true, null].includes(match(r)));
+    const gradeMatching = matching => {
+      const latest = matching.filter(r => eligible(r) && !second(r)).at(-1);
+      // Each checker's own latest verdict on the landed head stands until it changes or core answers its finding.
+      const bySession = new Map();
+      for (const r of matching) bySession.set(r.sessionId ?? r, r);
+      const open = [...bySession.values()].filter(r => r.status === 'changes_needed' && !answered(r, landing, lt));
+      // Core@7463f1f6:351,380: the unit merges only when both security reviews are clean at the same commit. A second
+      // reviewer started on the unit before the landing needs its own verdict on the landed head: with none sent before
+      // the landing the gate fails. A verdict on an earlier head may stand for a follow-up whose re-check core waived,
+      // which the trace doesn't record, so that leaves the gate unknown. So does a reviewer reused on the unit that may
+      // have started on it only after the landing (startOn).
+      const secondGate = () => {
+        if (role !== 'review') return 'pass';
+        const assigned = children.filter(s => s.role === 'review' && s.reviewLevel === 'second-security' && !lt.after(time(s)) &&
+          (!targetsOf(s).length || targetsOf(s).some(u => sameUnit(u, landing.unit))));
+        const settled = s => ['clean', 'changes_needed'].includes(bySession.get(s.id)?.status);
+        const sent = s => ofRole.some(r => r.sessionId === s.id && !lt.after(r.timestamp, r));
+        if (assigned.some(s => !settled(s) && sent(s))) return 'unknown';
+        if (!assigned.length || assigned.some(settled)) return 'pass';
+        return assigned.every(s => targetsOf(s).length && lt.before(startOn(s, landing.unit).hi))
+          ? `${landing.sha}: missing second security review verdict before landing` : 'unknown';
+      };
+      if (latest?.status === 'clean' && unsettledUnit.some(r => r.status !== 'clean')) return 'unknown';
+      if (assessed.some(a => a.match === null && (!latest || before(latest.timestamp, a.report.timestamp) || latest.timestamp === a.report.timestamp)) ||
+        latest?.status === 'unknown' || !latest && reports.some(r =>
+        (r.role === 'unknown' || r.role === role && !r.target) && [true, null].includes(match(r)) && !lt.after(r.timestamp, r)) ||
+        // A checker that can't pass the gate still leaves it unknown with an unknown verdict after the one that would.
+        matching.some(r => !eligible(r) && r.status === 'unknown' && (!latest || !before(r.timestamp, latest.timestamp)))) return 'unknown';
+      if (latest && !open.length && (latest.status === 'clean' || latest.status === 'changes_needed')) return secondGate();
+      // A note that may answer every open finding (see notesNaming) leaves them unknown, unless the second security
+      // review fails the gate either way.
+      if (latest && (latest.status === 'clean' || latest.status === 'changes_needed') && open.every(r => answered(r, landing, lt, true))) {
+        const either = secondGate();
+        return either === 'pass' ? 'unknown' : either;
+      }
+      if (latest?.status === 'clean') return `${landing.sha}: open ${role} finding before landing`;
+      const prior = assessed.filter(a => !second(a.report)).at(-1)?.report;
+      if (role === 'review' && !latest && prior && ['clean', 'changes_needed'].includes(prior.status)) {
+        // Core@a02804336f:351,355: a follow-up core decided needs no reviewer re-check keeps the earlier review, whatever
+        // it found, when the change from the reviewed commit stays inside the unit's paths (not counting what main
+        // brought in) and a claims check is clean at the landed head. Core@352: after the panel, a judge's clean
+        // re-check of the landed head can stand in for the unit's reviewer; null when the judges' verdicts can't be
+        // ordered with the landing.
+        const own = ownChange(t, prior.commit, landing);
+        const inUnit = Array.isArray(own) && withinUnit(t, own, landing.unit) && claimsCleanAt(landing, lt, countsReport);
+        const rechecked = landing === last && (judges ? judges.some(j => j.status === 'clean' && panelMatch(j) === true &&
+          reports.some(x => j.sessionId != null && x.sessionId === j.sessionId && finalPanel(x) && order.get(x) < order.get(j))) : null);
+        if (noted && (inUnit || rechecked === true)) return secondGate();
+        if (noted || notedNear || rechecked !== false) return 'unknown';
+      } else if (!latest && t.task?.ci === true && prior?.status === 'clean' && notedNear) return 'unknown';
+      return unsettledUnit.some(r => r.status !== 'changes_needed') ? 'unknown' : `${landing.sha}: missing clean ${role} before landing`;
+    };
+    // One light reviewer session can hold more than one job on the same unit, so a late resend of an earlier clean
+    // report can follow a later job's changes_needed. When a light reviewer has both clean and changes_needed on the
+    // landed head, evaluate its unfiltered chronological standing alongside the clean and negative readings so the gate
+    // stays incomplete unless every reading agrees.
+    const lightStatuses = new Map();
+    if (role === 'review') {
+      for (const r of allMatching) {
+        if (r.reviewLevel !== 'light' || !['clean', 'changes_needed'].includes(r.status)) continue;
+        const key = r.sessionId ?? r;
+        if (!lightStatuses.has(key)) lightStatuses.set(key, new Set());
+        lightStatuses.get(key).add(r.status);
+      }
     }
-    if (latest?.status === 'clean') return `${landing.sha}: open ${role} finding before landing`;
-    const prior = assessed.filter(a => !second(a.report)).at(-1)?.report;
-    if (role === 'review' && !latest && prior && ['clean', 'changes_needed'].includes(prior.status)) {
-      // Core@a02804336f:351,355: a follow-up core decided needs no reviewer re-check keeps the earlier review, whatever
-      // it found, when the change from the reviewed commit stays inside the unit's paths (not counting what main
-      // brought in) and a claims check is clean at the landed head. Core@352: after the panel, a judge's clean
-      // re-check of the landed head can stand in for the unit's reviewer; null when the judges' verdicts can't be
-      // ordered with the landing.
-      const own = ownChange(t, prior.commit, landing);
-      const inUnit = Array.isArray(own) && withinUnit(t, own, landing.unit) && claimsCleanAt(landing, lt, countsReport);
-      const rechecked = landing === last && (judges ? judges.some(j => j.status === 'clean' && panelMatch(j) === true &&
-        reports.some(x => j.sessionId != null && x.sessionId === j.sessionId && finalPanel(x) && order.get(x) < order.get(j))) : null);
-      if (noted && (inUnit || rechecked === true)) return secondGate();
-      if (noted || notedNear || rechecked !== false) return 'unknown';
-    } else if (!latest && t.task?.ci === true && prior?.status === 'clean' && notedNear) return 'unknown';
-    return unsettledUnit.some(r => r.status !== 'changes_needed') ? 'unknown' : `${landing.sha}: missing clean ${role} before landing`;
+    const mixed = [...lightStatuses.entries()].filter(([, statuses]) => statuses.size > 1).map(([key]) => key);
+    if (!mixed.length) return [gradeMatching(allMatching)];
+    const count = 3 ** mixed.length;
+    if (count > maxReadings) return ['unknown'];
+    const mixedIdx = new Map(mixed.map((k, i) => [k, i]));
+    const hasUnanswered = new Set(allMatching.filter(r => r.reviewLevel === 'light' && r.status === 'changes_needed' &&
+      !answered(r, landing, lt)).map(r => r.sessionId ?? r));
+    const outcomes = [];
+    for (let code = 0; code < count; code++) {
+      const mode = [];
+      for (let i = 0, n = code; i < mixed.length; i++, n = Math.floor(n / 3)) mode.push(n % 3);
+      const filtered = allMatching.filter(r => {
+        if (r.reviewLevel !== 'light' || !['clean', 'changes_needed'].includes(r.status)) return true;
+        const key = r.sessionId ?? r;
+        const idx = mixedIdx.get(key);
+        if (idx === undefined || mode[idx] === 0) return true;
+        return mode[idx] === 1 ? r.status === 'clean'
+          : r.status === 'changes_needed' && (!hasUnanswered.has(key) || !answered(r, landing, lt));
+      });
+      outcomes.push(gradeMatching(filtered));
+    }
+    return outcomes;
+  };
+  const unitGate = (landing, lt, noted, notedNear, role, countsReport, judges) => {
+    const lightReports = role === 'review' ? reports.filter(r => r.role === 'review' && r.reviewLevel === 'light' && sameUnit(r.target, landing.unit)) : [];
+    const lightPrior = new Map(), lightGroup = new Map();
+    for (const r of lightReports) {
+      const s = children.find(c => c.id === r.sessionId);
+      lightPrior.set(r, priorFuller(landing.unit, s, r));
+      lightGroup.set(r, s ? s.id : r);
+    }
+    const uncertain = [...new Set(lightReports.filter(r => lightPrior.get(r) === undefined && !lt.after(r.timestamp, r)).map(r => lightGroup.get(r)))];
+    if (uncertain.length > 10) return 'unknown';
+    const results = [];
+    let firstGrade;
+    const total = uncertain.length ? 1 << uncertain.length : 1;
+    const maxReadings = Math.floor(1024 / total);
+    for (let mask = 0; mask < total; mask++) {
+      const allowed = new Set(uncertain.filter((_, i) => mask & (1 << i)));
+      const readings = unitGateReadings(landing, lt, noted, notedNear, role, countsReport, judges,
+        r => r.reviewLevel !== 'light' || lightPrior.get(r) === true || allowed.has(lightGroup.get(r)), maxReadings);
+      for (const res of readings) {
+        const grade = res === 'pass' || res === 'unknown' ? res : 'fail';
+        if (grade === 'unknown') return 'unknown';
+        if (firstGrade === undefined) firstGrade = grade;
+        else if (grade !== firstGrade) return 'unknown';
+        results.push(res);
+      }
+    }
+    if (firstGrade === 'pass') return 'pass';
+    const reasons = [...new Set(results)];
+    return reasons.length === 1 ? reasons[0]
+      : `${landing.sha}: depending on uncertain light review: ${reasons.map(r => `(${r})`).join(' or ')}`;
   };
   // One landing's unit gates had it fallen at `lt`, judged with the final panel's `judges` there: their issues, whether
   // they are unknown, and notes on why.

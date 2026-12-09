@@ -952,9 +952,12 @@ facts the trace lacks, such as Opus at `low` "if Sol isn't listed", stay unknown
 A task may name its owner models (`owner_models`, e.g. smoke's Sol or Sonnet at
 `low`); otherwise owners follow the tier table. An owner's reason never marks
 its unit critical (rule P); see the panel levels above. A light review needs an
-earlier regular or critical review of each unit it reviewed, before its own first
-report on that unit; with no known unit, or an earlier review of unknown time,
-its row is unknown. Multiple `own_units` rows for the same unit label (case-insensitive) collapse
+earlier regular, critical or security review of each unit it reviewed, ordered
+in both `O7_O9` and the pre-landing review gate by attributable report times and
+known assignment windows: definite reverse order fails, while genuine interval
+overlap, an unknown unit or missing timing stays incomplete.
+
+Multiple `own_units` rows for the same unit label (case-insensitive) collapse
 into one coordinator-owned unit with its chronologically latest branch, commit
 and outcome while keeping all recorded branches and commits for attribution.
 When coordinator-owned work is handed off to a child owner (the child starts
@@ -986,16 +989,15 @@ or text and commit evidence disagree), the disagreeing report stays unattributed
 and does not count toward the claims gate, just as a foreign report would not.
 The gate remains incomplete if no other verdict decides it. Core assigns a
 reviewer's first unit, the one its `base_branch` names, when it creates it; when
-core gave it a later unit is unrecorded (rule P: core's messages are free text), so the
-reviewer started on that unit at some point from its creation to its first report
-on it. A reused reviewer is graded for each unit with that unit's author and
+core gave it a later unit is unrecorded (rule P: core's messages are free text),
+so the reviewer started on that unit at some point from its creation to its
+first report on it. A reused reviewer is graded for each unit with that unit's author and
 security scope: any failure fails, otherwise any unknown is incomplete. Whether a
-unit is critical, whether a light review had an earlier fuller review, and
-whether a second security reviewer was assigned before a landing are decided
-from these start windows; where they don't settle it, the result is incomplete,
-not a failure. Start windows apply from plugin 1.10.0; earlier releases time
-each review from its creation, as before. Grading of reviewers reused across
-units under 1.10.0 has known limits.
+unit is critical and whether a second security reviewer was assigned before a
+landing are decided from these start windows from plugin 1.10.0 (earlier
+releases time unit criticality from reviewer creation); where start windows
+don't settle it, the result is incomplete, not a failure. Grading of reviewers
+reused across units under 1.10.0 has known limits.
 Unknown roles, verdicts or ambiguous exceptions remain incomplete, not
 validated violations. Delegation and the other invariants are judged only once
 a prompt reached the root session (its `user.message`, the driver's recorded

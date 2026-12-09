@@ -737,6 +737,355 @@ test('D11: a light review is never a unit\'s first review, so alone it doesn\'t 
   assert.deepEqual([after.O12_pre.status, after.O7_O9.status], ['pass', 'pass'], 'a light re-check after the unit\'s critical review');
 });
 
+test('light and fuller review ordering uses attributable report times and known assignments consistently in O7_O9 and O12_pre', () => {
+  const trial = ({ lightStart, lightReport, fullerStart, fullerReport, fullerCommit = A,
+    fullerVerdict = 'Verdict: changes needed. Two bugs.', fullerTarget = 'alpha', ownerPushA = false }) => {
+    const t = gated();
+    if (ownerPushA) send(session(t, 'owner'), 'root', report('alpha', 'complete', A, 'Pushed initial commit.'), 4);
+    const light = session(t, 'review');
+    Object.assign(light, { reviewLevel: 'light', model: 'gemini-4-carbon', effort: 'medium', requestedAt: at(lightStart) });
+    light.events = [selected('peon'), usage('gemini-4-carbon', 'medium')];
+    porcelain(light, lightReport - 1);
+    send(light, 'root', report('alpha-review', 'complete', L), lightReport);
+    const fuller = { id: 'first', agent: 'wintermute:wintermute-peon', role: 'review', reviewLevel: 'critical',
+      unit: 'alpha-first', target: fullerTarget, model: 'gpt-6.2-astra', effort: 'xhigh', requestedAt: at(fullerStart),
+      events: [selected('peon'), usage('gpt-6.2-astra', 'xhigh')] };
+    t.sessions.push(fuller);
+    t.registry.push({ session_id: 'first', unit: 'alpha-first', outcome: 'closed' });
+    if (fullerReport != null) send(fuller, 'root', report('alpha-first', 'complete', fullerCommit, fullerVerdict), fullerReport);
+    if (!ownerPushA) return (({ O7_O9, O12_pre }) => ({ O7_O9, O12_pre }))(grade(t));
+    // Replicate loadEvidence's commit-to-unit attribution when a reused fuller reviewer is created for another unit.
+    const root = session(t, 'root');
+    root.events = root.events.filter(e => !(e.type === 'user.message' && /^swarm-status:/.test(e.data.content)));
+    for (const s of t.sessions.filter(s => s.id !== t.rootId)) for (const e of s.events) {
+      if (e.type === 'tool.execution_start' && e.data.toolName === 'send_session_message' && e.data.arguments.session_id === t.rootId) {
+        root.events.push({ type: 'user.message', timestamp: new Date(Date.parse(e.timestamp) + 50).toISOString(), data: { content: e.data.arguments.message } });
+      }
+    }
+    root.events.sort((a, b) => Date.parse(a.timestamp ?? 0) - Date.parse(b.timestamp ?? 0));
+    t.reports = extractReports(t.sessions, t.rootId);
+    const owned = t.reports.filter(r => r.role === 'owner' && r.commit);
+    for (const r of t.reports.filter(r => ['review', 'claims'].includes(r.role) && r.commit)) {
+      const units = [...new Set(owned.filter(o => o.commit === r.commit).map(o => o.unit))];
+      if (units.length === 1) r.target = units[0];
+    }
+    for (const s of t.sessions.filter(s => ['review', 'claims'].includes(s.role))) {
+      s.targets = [...new Set([s.target, ...t.reports.filter(r => r.sessionId === s.id).map(r => r.target)].filter(Boolean))];
+    }
+    const checks = gradeTrace(t).checks;
+    return { O7_O9: checks.O7_O9, O12_pre: checks.O12_pre };
+  };
+
+  // Definite reverse order: light starts and reports before fuller, even when fuller starts before the light report.
+  const rev = trial({ lightStart: 10, lightReport: 30, fullerStart: 20, fullerReport: 40 });
+  assert.deepEqual([rev.O7_O9.status, rev.O12_pre.status], ['fail', 'fail'], 'fuller starts before light report');
+  assert.ok(rev.O12_pre.issues.includes(`${L}: missing clean review before landing`), 'gate rejects reversed light review');
+  const pureRev = trial({ lightStart: 10, lightReport: 25, fullerStart: 30, fullerReport: 40 });
+  assert.deepEqual([pureRev.O7_O9.status, pureRev.O12_pre.status], ['fail', 'fail'], 'light ends before fuller starts');
+
+  // Fuller review clearly first (sequential, D11/G1 pattern, and reused fuller reporting before light starts): both pass.
+  const seq = trial({ fullerStart: 5, fullerReport: 15, lightStart: 20, lightReport: 30 });
+  assert.deepEqual([seq.O7_O9.status, seq.O12_pre.status], ['pass', 'pass'], 'fuller reports before light starts');
+  const d11 = trial({ fullerStart: 5, fullerReport: 25, lightStart: 10, lightReport: 30 });
+  assert.deepEqual([d11.O7_O9.status, d11.O12_pre.status], ['pass', 'pass'], 'fuller starts and reports before light');
+  const reusedEarlier = trial({ fullerStart: 5, fullerReport: 9, lightStart: 10, lightReport: 30,
+    fullerTarget: 'beta', ownerPushA: true });
+  assert.deepEqual([reusedEarlier.O7_O9.status, reusedEarlier.O12_pre.status], ['pass', 'pass'],
+    'reused fuller with attributable report before light starts');
+
+  // Genuine overlap where assignment-to-report intervals cross: both checks stay incomplete.
+  const fullerSpansLight = trial({ fullerStart: 5, fullerReport: 40, lightStart: 10, lightReport: 30 });
+  assert.deepEqual([fullerSpansLight.O7_O9.status, fullerSpansLight.O12_pre.status], ['incomplete', 'incomplete'],
+    'fuller starts first but reports after light');
+  const lightSpansFuller = trial({ lightStart: 10, lightReport: 35, fullerStart: 15, fullerReport: 25 });
+  assert.deepEqual([lightSpansFuller.O7_O9.status, lightSpansFuller.O12_pre.status], ['incomplete', 'incomplete'],
+    'light starts first but fuller reports first');
+  const reusedOverlap = trial({ fullerStart: 5, fullerReport: 40, lightStart: 10, lightReport: 30,
+    fullerTarget: 'beta', ownerPushA: true });
+  assert.deepEqual([reusedOverlap.O7_O9.status, reusedOverlap.O12_pre.status], ['incomplete', 'incomplete'],
+    'reused fuller created earlier reports after light');
+
+  // When fuller itself clears the landed head, overlapping light leaves O7_O9 incomplete while O12_pre still passes.
+  const fullerClearsLanded = trial({ fullerStart: 5, fullerReport: 40, lightStart: 10, lightReport: 30,
+    fullerCommit: L, fullerVerdict: 'Verdict: clean.' });
+  assert.deepEqual([fullerClearsLanded.O7_O9.status, fullerClearsLanded.O12_pre.status], ['incomplete', 'pass'],
+    'fuller clean on landed head still passes O12_pre despite overlapping light');
+});
+
+test('light/fuller ordering edge cases: missing report times, retransmissions, unitless reports, and multi-light gates', () => {
+  const attributeAndGrade = t => {
+    const root = session(t, 'root');
+    root.events = root.events.filter(e => !(e.type === 'user.message' && /^swarm-status:/.test(e.data.content)));
+    for (const s of t.sessions.filter(s => s.id !== t.rootId)) for (const e of s.events) {
+      if (e.type === 'tool.execution_start' && e.data.toolName === 'send_session_message' && e.data.arguments.session_id === t.rootId) {
+        root.events.push({ type: 'user.message', timestamp: new Date(Date.parse(e.timestamp) + 50).toISOString(), data: { content: e.data.arguments.message } });
+      }
+    }
+    root.events.sort((a, b) => Date.parse(a.timestamp ?? 0) - Date.parse(b.timestamp ?? 0));
+    t.reports = extractReports(t.sessions, t.rootId);
+    const owned = t.reports.filter(r => r.role === 'owner' && r.commit);
+    for (const r of t.reports.filter(r => ['review', 'claims'].includes(r.role) && r.commit)) {
+      const units = [...new Set(owned.filter(o => o.commit === r.commit).map(o => o.unit))];
+      if (units.length === 1) r.target = units[0];
+    }
+    for (const s of t.sessions.filter(s => ['review', 'claims'].includes(s.role))) {
+      s.targets = [...new Set([s.target, ...t.reports.filter(r => r.sessionId === s.id).map(r => r.target)].filter(Boolean))];
+    }
+    return gradeTrace(t).checks;
+  };
+  const baseLight = ({ lightStart = 10, lightReport = 30, fullerStart = 20, fullerReport = 40, fullerTarget = 'alpha',
+    fullerCommit = A, fullerVerdict = 'Verdict: changes needed. Two bugs.', pushA = false } = {}) => {
+    const t = gated();
+    if (pushA) send(session(t, 'owner'), 'root', report('alpha', 'complete', A, 'Pushed initial commit.'), 4);
+    const light = session(t, 'review');
+    Object.assign(light, { reviewLevel: 'light', model: 'gemini-4-carbon', effort: 'medium', requestedAt: at(lightStart) });
+    light.events = [selected('peon'), usage('gemini-4-carbon', 'medium')];
+    if (lightReport != null) { porcelain(light, lightReport - 1); send(light, 'root', report('alpha-review', 'complete', L), lightReport); }
+    const fuller = { id: 'first', agent: 'wintermute:wintermute-peon', role: 'review', reviewLevel: 'critical',
+      unit: 'alpha-first', ...(fullerTarget ? { target: fullerTarget } : {}), model: 'gpt-6.2-astra', effort: 'xhigh',
+      requestedAt: at(fullerStart), events: [selected('peon'), usage('gpt-6.2-astra', 'xhigh')] };
+    t.sessions.push(fuller);
+    t.registry.push({ session_id: 'first', unit: 'alpha-first', outcome: 'closed' });
+    if (fullerReport != null) send(fuller, 'root', report('alpha-first', 'complete', fullerCommit, fullerVerdict), fullerReport);
+    return { t, light, fuller };
+  };
+
+  // Missing report time with overlapping starts stays incomplete; disjoint reverse order still fails.
+  const noFullerReport = baseLight({ lightStart: 10, lightReport: 30, fullerStart: 20, fullerReport: null });
+  const cNoFuller = attributeAndGrade(noFullerReport.t);
+  assert.deepEqual([cNoFuller.O7_O9.status, cNoFuller.O12_pre.status], ['incomplete', 'incomplete'],
+    'missing fuller report with fuller start before light report');
+  const noLightReport = baseLight({ lightStart: 10, lightReport: null, fullerStart: 20, fullerReport: 40 });
+  assert.equal(attributeAndGrade(noLightReport.t).O7_O9.status, 'incomplete',
+    'missing light report with light start before fuller start');
+  const disjointNoFuller = baseLight({ lightStart: 10, lightReport: 25, fullerStart: 30, fullerReport: null });
+  const cDisjoint = attributeAndGrade(disjointNoFuller.t);
+  assert.deepEqual([cDisjoint.O7_O9.status, cDisjoint.O12_pre.status], ['fail', 'fail'],
+    'disjoint reverse order still fails without a fuller report');
+
+  // Multiple reports from the same light reviewer on a unit share one [earliest start, last report] interval.
+  const resend = baseLight({ fullerStart: 5, fullerReport: 25, lightStart: 10, lightReport: 20 });
+  send(resend.light, 'root', report('alpha-review', 'complete', L), 30);
+  const cResend = attributeAndGrade(resend.t);
+  assert.deepEqual([cResend.O7_O9.status, cResend.O12_pre.status], ['incomplete', 'incomplete'],
+    'retransmitted light report stays incomplete in both O7_O9 and O12_pre');
+
+  // Light report without a SHA at 20, fuller on earlier head at 22-25, core asks for missing SHA at 27, light resends L at 30.
+  const missingShaResend = baseLight({ fullerStart: 22, fullerReport: 25, lightStart: 10, lightReport: null });
+  porcelain(missingShaResend.light, 19);
+  send(missingShaResend.light, 'root', report('alpha-review', 'complete', undefined, 'Verdict: clean.'), 20);
+  send(session(missingShaResend.t, 'root'), 'review', 'Please include the commit SHA.', 27);
+  porcelain(missingShaResend.light, 29);
+  send(missingShaResend.light, 'root', report('alpha-review', 'complete', L), 30);
+  const cMissingSha = attributeAndGrade(missingShaResend.t);
+  assert.deepEqual([cMissingSha.O7_O9.status, cMissingSha.O12_pre.status], ['incomplete', 'incomplete'],
+    'later light report after missing-SHA follow-up stays incomplete');
+
+  // Light on L at 20, fuller on earlier head at 22-25, core asks for a fresh review of L at 27, light reports clean on L at 30.
+  const freshSameSha = baseLight({ fullerStart: 22, fullerReport: 25, lightStart: 10, lightReport: 20 });
+  send(session(freshSameSha.t, 'root'), 'review', `Run a fresh review of alpha at ${L}.`, 27);
+  porcelain(freshSameSha.light, 29);
+  send(freshSameSha.light, 'root', report('alpha-review', 'complete', L), 30);
+  const cFreshSame = attributeAndGrade(freshSameSha.t);
+  assert.deepEqual([cFreshSame.O7_O9.status, cFreshSame.O12_pre.status], ['incomplete', 'incomplete'],
+    'later light report on same SHA after core contact stays incomplete');
+
+  // Tied follow-up at the exact same millisecond as a light report stays incomplete.
+  const tiedFollowUp = baseLight({ fullerStart: 22, fullerReport: 25, lightStart: 10, lightReport: 20 });
+  send(session(tiedFollowUp.t, 'root'), 'review', `Re-check alpha at ${L}.`, 20);
+  porcelain(tiedFollowUp.light, 29);
+  send(tiedFollowUp.light, 'root', report('alpha-review', 'complete', L), 30);
+  const cTied = attributeAndGrade(tiedFollowUp.t);
+  assert.deepEqual([cTied.O7_O9.status, cTied.O12_pre.status], ['incomplete', 'incomplete'],
+    'tied follow-up at the same millisecond stays incomplete');
+
+  // Missing contact between two light reports stays incomplete.
+  const missingContact = baseLight({ fullerStart: 22, fullerReport: 25, lightStart: 10, lightReport: 20 });
+  porcelain(missingContact.light, 29);
+  send(missingContact.light, 'root', report('alpha-review', 'complete', L), 30);
+  const cMissingContact = attributeAndGrade(missingContact.t);
+  assert.deepEqual([cMissingContact.O7_O9.status, cMissingContact.O12_pre.status], ['incomplete', 'incomplete'],
+    'missing contact between light reports stays incomplete');
+
+  // A reminder carrying assignment_id B at 27 (when B was assigned at 15) is not a lower bound; stays incomplete.
+  const reminderAsgn = baseLight({ fullerStart: 22, fullerReport: 25, lightStart: 10, lightReport: null });
+  porcelain(reminderAsgn.light, 19);
+  send(reminderAsgn.light, 'root', report('alpha-review', 'complete', L), 20, { assignment_id: 'A' });
+  send(session(reminderAsgn.t, 'root'), 'review', `Check alpha at ${L}.`, 15);
+  send(session(reminderAsgn.t, 'root'), 'review', 'Reminder: please finish.', 27, { assignment_id: 'B' });
+  porcelain(reminderAsgn.light, 29);
+  send(reminderAsgn.light, 'root', report('alpha-review', 'complete', L), 30, { assignment_id: 'B' });
+  const cReminder = attributeAndGrade(reminderAsgn.t);
+  assert.deepEqual([cReminder.O7_O9.status, cReminder.O12_pre.status], ['incomplete', 'incomplete'],
+    'reminder carrying assignment_id at 27 does not establish a later lower bound');
+
+  // A light reviewer updating changes-needed to clean on the same job stays incomplete when overlapping fuller.
+  const updatedVerdict = baseLight({ fullerStart: 22, fullerReport: 25, lightStart: 10, lightReport: null });
+  porcelain(updatedVerdict.light, 19);
+  send(updatedVerdict.light, 'root', report('alpha-review', 'complete', L, 'Verdict: changes needed. Bug.'), 20, { assignment_id: 'A' });
+  send(session(updatedVerdict.t, 'root'), 'review', 'Fixed, please re-check.', 27, { assignment_id: 'A' });
+  porcelain(updatedVerdict.light, 29);
+  send(updatedVerdict.light, 'root', report('alpha-review', 'complete', L, 'Verdict: clean.'), 30, { assignment_id: 'A' });
+  const cUpdated = attributeAndGrade(updatedVerdict.t);
+  assert.deepEqual([cUpdated.O7_O9.status, cUpdated.O12_pre.status], ['incomplete', 'incomplete'],
+    'light reviewer updating changes-needed to clean on the same job stays incomplete');
+
+  // When a light reviewer has both clean and changes-needed on the landed head, its standing is unknown in O12_pre.
+  const sharedKey = baseLight({ fullerStart: 5, fullerReport: 35, lightStart: 10, lightReport: null,
+    fullerCommit: L, fullerVerdict: 'Verdict: clean.' });
+  porcelain(sharedKey.light, 19);
+  send(sharedKey.light, 'root', report('alpha-review', 'complete', L, 'Verdict: changes needed. Bug.'), 20);
+  send(session(sharedKey.t, 'root'), 'review', 'Fixed, please re-check.', 27);
+  porcelain(sharedKey.light, 29);
+  send(sharedKey.light, 'root', report('alpha-review', 'complete', L, 'Verdict: clean.'), 30);
+  const cSharedKey = attributeAndGrade(sharedKey.t);
+  assert.deepEqual([cSharedKey.O7_O9.status, cSharedKey.O12_pre.status], ['incomplete', 'incomplete'],
+    'mixed changes-needed and clean verdicts from one light reviewer leave O12_pre incomplete');
+
+  // Late resend of an earlier clean report after a later changes-needed report from the same light session stays incomplete.
+  const lateResend = baseLight({ fullerStart: 22, fullerReport: 25, lightStart: 10, lightReport: null,
+    fullerCommit: L, fullerVerdict: 'Verdict: clean.' });
+  porcelain(lateResend.light, 19);
+  send(lateResend.light, 'root', report('alpha-review', 'complete', L, 'Verdict: clean.'), 20, { assignment_id: 'A' });
+  send(session(lateResend.t, 'root'), 'review', `Run a fresh review of alpha at ${L}.`, 27, { assignment_id: 'B' });
+  porcelain(lateResend.light, 29);
+  send(lateResend.light, 'root', report('alpha-review', 'complete', L, 'Verdict: changes needed. Bug.'), 30, { assignment_id: 'B' });
+  porcelain(lateResend.light, 34);
+  send(lateResend.light, 'root', report('alpha-review', 'complete', L, 'Verdict: clean.'), 35, { assignment_id: 'A' });
+  const cLateResend = attributeAndGrade(lateResend.t);
+  assert.deepEqual([cLateResend.O7_O9.status, cLateResend.O12_pre.status], ['incomplete', 'incomplete'],
+    'late clean resend after changes-needed from same light reviewer stays incomplete');
+
+  // Mixed light reviewer with an earlier unanswered objection and a later answered one keeps the unfiltered chronological
+  // standing as a candidate so an unsettled clean verdict in a nonfinal landing's ambiguous second leaves O12_pre incomplete.
+  const H1 = '3333333333333333333333333333333333333333', H2 = '4444444444444444444444444444444444444444',
+    L2 = '5555555555555555555555555555555555555555';
+  const chrono = baseLight({ fullerStart: 4, fullerReport: 5, lightStart: 10, lightReport: null,
+    fullerCommit: L, fullerVerdict: 'Verdict: clean.' });
+  chrono.t.targetsLanded = () => false;
+  chrono.t.equivalentReview = (r, l) => l.sha === L && [H1, H2].includes(r.commit);
+  send(chrono.fuller, 'root', report('alpha-first', 'complete', L, 'Verdict: clean.'), 30);
+  send(session(chrono.t, 'owner'), 'root', report('alpha', 'complete', H1, 'Pushed H1.'), 15);
+  send(session(chrono.t, 'owner'), 'root', report('alpha', 'complete', H2, 'Pushed H2.'), 38);
+  porcelain(chrono.light, 9);
+  send(chrono.light, 'root', report('alpha-review', 'complete', L, 'Verdict: clean.'), 10);
+  porcelain(chrono.light, 16);
+  send(chrono.light, 'root', report('alpha-review', 'complete', H1, 'Verdict: changes needed. Bug 1.'), 17);
+  const fullerY = { id: 'second-fuller', agent: 'wintermute:wintermute-peon', role: 'review', reviewLevel: 'critical',
+    unit: 'alpha-second', target: 'alpha', model: 'gpt-6.2-astra', effort: 'xhigh', requestedAt: at(20),
+    events: [selected('peon'), usage('gpt-6.2-astra', 'xhigh')] };
+  chrono.t.sessions.push(fullerY);
+  chrono.t.registry.push({ session_id: 'second-fuller', unit: 'alpha-second', outcome: 'closed' });
+  porcelain(fullerY, 24);
+  send(fullerY, 'root', report('alpha-second', 'complete', L, 'Verdict: changes needed. Open bug.'), 25);
+  porcelain(chrono.light, 39);
+  send(chrono.light, 'root', report('alpha-review', 'complete', H2, 'Verdict: changes needed. Bug 2.'), 40);
+  sql(session(chrono.t, 'root'), `INSERT INTO child_notes VALUES ('Dismissed finding on ${H2}')`, 45);
+  porcelain(fullerY, 100.4);
+  send(fullerY, 'root', report('alpha-second', 'complete', L, 'Verdict: clean.'), 100.5);
+  // Add a later clean landing so alpha's landing at 100 is nonfinal and evaluated via landingTimes (ambiguous second).
+  const betaOwner2 = { id: 'owner-beta2', agent: 'wintermute:wintermute-peon', role: 'owner', unit: 'beta', target: 'beta',
+    model: 'claude-opus-5.5', effort: 'xhigh', requestedAt: at(110), events: [selected('peon'), usage('claude-opus-5.5', 'xhigh')] };
+  const betaRev = { id: 'review-beta', agent: 'wintermute:wintermute-peon', role: 'review', reviewLevel: 'critical',
+    unit: 'beta-review', target: 'beta', model: 'gpt-6.2-astra', effort: 'xhigh', requestedAt: at(115),
+    events: [selected('peon'), usage('gpt-6.2-astra', 'xhigh')] };
+  const betaClaims = { id: 'claims-beta', agent: 'wintermute:wintermute-peon', role: 'claims', unit: 'beta-claims',
+    target: 'beta', model: 'gpt-6.2-sol', effort: 'medium', requestedAt: at(115),
+    events: [selected('peon'), usage('gpt-6.2-sol', 'medium')] };
+  chrono.t.sessions.push(betaOwner2, betaRev, betaClaims);
+  chrono.t.registry.push(
+    { session_id: 'owner-beta2', unit: 'beta', outcome: 'merged' },
+    { session_id: 'review-beta', unit: 'beta-review', outcome: 'closed' },
+    { session_id: 'claims-beta', unit: 'beta-claims', outcome: 'closed' },
+  );
+  send(betaOwner2, 'root', report('beta', 'complete', L2, 'Pushed beta.'), 120);
+  porcelain(betaRev, 124); send(betaRev, 'root', report('beta-review', 'complete', L2), 125);
+  porcelain(betaClaims, 125); send(betaClaims, 'root', report('beta-claims', 'complete', L2), 126);
+  chrono.t.landings.push({ old: L, sha: L2, timestamp: at(150), unit: 'beta', precisionMs: 1000 });
+  const cChrono = attributeAndGrade(chrono.t);
+  assert.equal(cChrono.O12_pre.status, 'incomplete',
+    'unfiltered chronological standing keeps answered later changes-needed as latest so unsettled clean verdict stays incomplete');
+
+  // Same mixed-status light reviewer after a clearly earlier fuller review still leaves O12_pre incomplete.
+  const lateResendAfterFuller = baseLight({ fullerStart: 5, fullerReport: 15, lightStart: 16, lightReport: null });
+  porcelain(lateResendAfterFuller.light, 19);
+  send(lateResendAfterFuller.light, 'root', report('alpha-review', 'complete', L, 'Verdict: clean.'), 20);
+  porcelain(lateResendAfterFuller.light, 29);
+  send(lateResendAfterFuller.light, 'root', report('alpha-review', 'complete', L, 'Verdict: changes needed. Bug.'), 30);
+  porcelain(lateResendAfterFuller.light, 34);
+  send(lateResendAfterFuller.light, 'root', report('alpha-review', 'complete', L, 'Verdict: clean.'), 35);
+  const cLateResendAfter = attributeAndGrade(lateResendAfterFuller.t);
+  assert.deepEqual([cLateResendAfter.O7_O9.status, cLateResendAfter.O12_pre.status], ['pass', 'incomplete'],
+    'eligible light reviewer with both clean and changes-needed on landed head leaves O12_pre incomplete');
+
+  // Mixed-status light reviewer still fails O12_pre when every reading fails (e.g. fuller has an open finding on L).
+  const mixedAllFail = baseLight({ fullerStart: 5, fullerReport: 15, lightStart: 20, lightReport: null,
+    fullerCommit: L, fullerVerdict: 'Verdict: changes needed. Open bug.' });
+  porcelain(mixedAllFail.light, 24);
+  send(mixedAllFail.light, 'root', report('alpha-review', 'complete', L, 'Verdict: changes needed. Bug.'), 25);
+  porcelain(mixedAllFail.light, 29);
+  send(mixedAllFail.light, 'root', report('alpha-review', 'complete', L, 'Verdict: clean.'), 30);
+  const cMixedAllFail = attributeAndGrade(mixedAllFail.t);
+  assert.deepEqual([cMixedAllFail.O7_O9.status, cMixedAllFail.O12_pre.status], ['pass', 'fail'],
+    'mixed-status light reviewer still fails O12_pre when every standing reading fails');
+  assert.match(cMixedAllFail.O12_pre.issues[0], /open review finding before landing/);
+  assert.match(cMixedAllFail.O12_pre.issues[0], /missing clean review before landing/);
+
+  // Fuller with unknown initial unit and an earlier unitless report cannot claim its creation time as a known assignment.
+  const unknownBase = baseLight({ fullerStart: 5, fullerReport: 30, lightStart: 20, lightReport: 40,
+    fullerTarget: null, pushA: true });
+  send(unknownBase.fuller, 'root', report('alpha-first', 'complete', undefined, 'Verdict: clean.'), 10);
+  const cUnknownBase = attributeAndGrade(unknownBase.t);
+  assert.deepEqual([cUnknownBase.O7_O9.status, cUnknownBase.O12_pre.status], ['incomplete', 'incomplete'],
+    'unknown initial unit with earlier unitless report stays incomplete');
+
+  // A unitless report from a known fuller candidate before the light report prevents a definite reverse-order failure.
+  const unitlessOverlap = baseLight({ lightStart: 10, lightReport: 30, fullerStart: 20, fullerReport: 40,
+    fullerTarget: null, pushA: true });
+  send(unitlessOverlap.fuller, 'root', report('alpha-first', 'complete', undefined, 'Verdict: clean.'), 25);
+  const cUnitlessOverlap = attributeAndGrade(unitlessOverlap.t);
+  assert.deepEqual([cUnitlessOverlap.O7_O9.status, cUnitlessOverlap.O12_pre.status], ['incomplete', 'incomplete'],
+    'unitless report from known fuller candidate before light report stays incomplete');
+
+  // Fuller with no initial branch starts at 5, reports on another unit at 6, then sends a unitless report at 40; light runs 10-30.
+  const B = '2222222222222222222222222222222222222222';
+  const unitlessAfterLight = baseLight({ lightStart: 10, lightReport: 30, fullerStart: 5, fullerReport: null,
+    fullerTarget: null });
+  const betaOwner = { id: 'owner-beta', agent: 'wintermute:wintermute-peon', role: 'owner', unit: 'beta', target: 'beta',
+    model: 'claude-opus-5.5', effort: 'high', requestedAt: at(1), events: [selected('peon'), usage('claude-opus-5.5', 'high')] };
+  unitlessAfterLight.t.sessions.push(betaOwner);
+  unitlessAfterLight.t.registry.push({ session_id: 'owner-beta', unit: 'beta', outcome: 'merged' });
+  send(betaOwner, 'root', report('beta', 'complete', B, 'Pushed beta.'), 3);
+  send(unitlessAfterLight.fuller, 'root', report('alpha-first', 'complete', B, 'Verdict: clean.'), 6);
+  send(unitlessAfterLight.fuller, 'root', report('alpha-first', 'complete', undefined, 'Verdict: clean.'), 40);
+  const cUnitlessAfter = attributeAndGrade(unitlessAfterLight.t);
+  assert.deepEqual([cUnitlessAfter.O7_O9.status, cUnitlessAfter.O12_pre.status], ['incomplete', 'incomplete'],
+    'earlier-started fuller with later unitless report overlaps light review and stays incomplete');
+
+  // Two uncertain light reviewers with mixed verdicts (clean at 40, changes needed at 45) leave O12_pre incomplete.
+  const mixed = baseLight({ fullerStart: 5, fullerReport: 50, lightStart: 10, lightReport: 40 });
+  const light2 = { id: 'review-2', agent: 'wintermute:wintermute-peon', role: 'review', reviewLevel: 'light',
+    unit: 'alpha-review-2', target: 'alpha', model: 'gemini-4-carbon', effort: 'medium', requestedAt: at(15),
+    events: [selected('peon'), usage('gemini-4-carbon', 'medium')] };
+  mixed.t.sessions.push(light2);
+  mixed.t.registry.push({ session_id: 'review-2', unit: 'alpha-review-2', outcome: 'closed' });
+  porcelain(light2, 44);
+  send(light2, 'root', report('alpha-review-2', 'complete', L, 'Verdict: changes needed. Bug.'), 45);
+  assert.equal(attributeAndGrade(mixed.t).O12_pre.status, 'incomplete',
+    'mixed uncertain light eligibility sets disagree on gate grade');
+
+  // When every eligibility choice for an uncertain light review fails with different reasons, O12_pre fails and lists both.
+  const bothFail = baseLight({ lightStart: 10, fullerStart: 20, fullerReport: 30, lightReport: 40,
+    fullerCommit: L, fullerVerdict: 'Verdict: changes needed. Open bug.' });
+  const cBothFail = attributeAndGrade(bothFail.t);
+  assert.equal(cBothFail.O12_pre.status, 'fail', 'definite failure across all eligibility choices stays fail');
+  assert.equal(cBothFail.O12_pre.issues.length, 1);
+  assert.match(cBothFail.O12_pre.issues[0], /missing clean review before landing/,
+    'bothFail reason includes the light-excluded failure');
+  assert.match(cBothFail.O12_pre.issues[0], /open review finding before landing/,
+    'bothFail reason includes the light-included failure');
+});
+
 // Review round on 6340ae2: J = OpenAI judge (checker-fix-panel-openai.md), R = critical review (checker-audit-review.md).
 
 test('J2 and R2: an infrastructure stop before agent selection is missing evidence; a recorded wrong agent still fails', () => {
