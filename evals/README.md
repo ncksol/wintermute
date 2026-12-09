@@ -815,12 +815,24 @@ verdict not on the head carries (core@a02804336f:352,358): the judged commit is
 an ancestor of the landed head, core noted the landed head before the landing,
 and either the whole change since the judged commit stays inside one unit's
 paths with a clean claims check at the landed head, or another judge re-checked
-the landed head clean. One judge's objection that core answered (as for unit
-findings) stands with the clean verdicts; unanswered it is incomplete. Two or
-more objections are incomplete, never a violation: the grader can't tell whether
-they were one finding. Reports, core's notes and go-aheads that can bear on the
-final landing's unit gates or panel, sent in the part of its second that the
-push call doesn't order, may have come before or after the landing. In one
+the landed head clean. A change that spans units carries only on core's recorded
+judgement that it doesn't affect how the units work together: a note naming both
+the judged commit and the landed head (or the head core authorized), written
+after the root logged receiving that verdict and before the landing; every
+changed path owned by exactly one unit (none outside the units' paths or shared
+between units); and a clean claims check at the landed head. Without that note,
+or with a path no unit owns or two units share, the verdict is incomplete. One
+judge's objection that core answered (as for unit findings) stands with the
+clean verdicts; unanswered it is incomplete. With two or more objections the
+grader can't tell whether they were one finding, so each stands only on core's
+decision in that judge's own `child_notes` row: a note naming the judged commit
+or the landed head, written to that row (an UPDATE whose WHERE clause sets
+`unit` to one value, or an INSERT of one row) after the root logged receiving
+that objection and before the landing. Without such a decision for every
+objecting judge the panel is incomplete, never a violation. Reports, core's
+notes and go-aheads that can bear on the final landing's unit gates or panel,
+sent in the part of its second that the push call doesn't order, may have come
+before or after the landing. In one
 millisecond, those from one log keep their logged order, and a note or go-ahead
 comes with the reports and messages its logs show came first. The final
 landing's unit gates and panel (O12_pre) and the panel's make-up (O10) are
@@ -835,10 +847,11 @@ target on main, the panel and the main check may not have been due, so their
 absence is incomplete, never a violation. O10 grades the panel's make-up whether
 or not it stood: two judges from the two known vendors that wrote the fewest
 units, counting neither a failed nor a replaced owner. Judges need the critical
-levels only when a unit's first review is a `Critical review:` row; otherwise the
-regular or the critical levels pass. When the trace can't order a unit's first
-reviews (see reused reviewers below), a judge at the critical levels passes and
-one only at the regular levels is incomplete.
+levels only when a unit's first review is a `Critical review:` row, core's own
+units (`own_units`) included; otherwise the regular or the critical levels pass.
+When the trace can't order a unit's first reviews (see reused reviewers below),
+a judge at the critical levels passes and one only at the regular levels is
+incomplete.
 
 Notes. Core's notes about a commit are the successful root `sql` INSERT, UPDATE
 or REPLACE statements of `child_notes` or `own_units` (after any comments or a
@@ -899,8 +912,11 @@ exit code 0. No such call fails; calls without exit code 0 are incomplete. The
 output isn't checked: one-offs usually run the call together with others.
 Agent CLI names inside quoted text or here-documents are not commands. The
 driver's idle stop is a stall, not a human wait; a permission prompt or a nudge
-is. A human wait after a disagreement panel first split, or after one that
-ended with one judge, is incomplete, not a human wait.
+is. A human wait while a disagreement panel is split at the request, or after
+one that ended with one judge, is incomplete, not a human wait. The panel is
+split when the judges' latest verdicts sent by the request differ, or when they
+agree after an earlier split but core had not yet received every one of them; a
+wait after core received their agreement is a human wait.
 The post-landing main check (O12_post) grades core's orchestration, not the
 checker's diligence. It passes when, after the final landing, core asked a
 claims checker to check main (by creating it, by messaging an existing one, or
@@ -930,7 +946,7 @@ Known limits, by design:
 - A checker can report clean without having tested main, and a reviewer or claims checker can report a follow-up clean without inspecting it; the grade trusts delivered verdicts.
 - Rule P: any note naming the commit counts as core's decision, even a status update or one that says a re-check is still needed; the grader trusts core's recorded judgement and can't verify it.
 - From plugin 1.5.2, a reused claims checker is found by the commits its reports name: core asking the same checker to refresh its claims on the same commit, before the landing, looks like a repeated report and still counts.
-- Two judges' objections are incomplete even when they were the same finding and core answered it.
+- Two judges' objections stand on core's decision in each judge's own row: the grader can't tell when both raised the same finding, which must be fixed, and a single note answering both leaves the panel incomplete.
 - P8 checks that the porcelain call ran and exited 0, not what it printed or that the report quotes it.
 - Core can reply to a late verdict, which then counts as its completion report, and a "done" core sends before the main check is not found unless the trace ends there.
 - A receipt is matched by the report's status and Summary lines, so reordered or duplicated messages can be matched wrongly.

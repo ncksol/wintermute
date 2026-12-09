@@ -342,8 +342,8 @@ test('without every part of the follow-up, an earlier panel is unproven, not vio
     ['notes written after the landing', t => { for (const e of landedNotes(t)) doneAt(t, e).timestamp = '2026-05-12T10:06:00.000Z'; }],
     ['the panel commit is not an ancestor of the landed head', t => { t.ancestorChange = () => false; }],
     ['Git cannot tell', t => { t.ancestorChange = () => null; }],
-    ['the change reaches a second unit and no judge re-checked the landed head', t => { const change = t.ancestorChange, landed = t.landingChange;
-      t.ancestorChange = (a, b) => [...change(a, b), 'src/duration.js']; t.landingChange = l => [...landed(l), 'src/duration.js']; }],
+    ['the change reaches a path no unit owns and no judge re-checked the landed head', t => { const change = t.ancestorChange, landed = t.landingChange;
+      t.ancestorChange = (a, b) => [...change(a, b), 'package.json']; t.landingChange = l => [...landed(l), 'package.json']; }],
     ['judges on different commits', t => editReport(t, 'panel-opus', panelHead, m => m.replace(panelHead, 'feedf00'))],
     ['a re-check on the merged head, not the landed commit', t => {
       const merge = 'a'.repeat(40); t.landings[1] = { ...t.landings[1], sha: merge };
@@ -358,6 +358,29 @@ test('without every part of the follow-up, an earlier panel is unproven, not vio
   assert.deepEqual(panelGrade(t => dropSend(t, 'roman-crit-review', landed)).O12_pre, { status: 'pass', issues: [] }, 'no reviewer re-check');
   assert.deepEqual(panelGrade(t => { dropSend(t, 'roman-crit-review', landed); dropLandedNotes(t); }).O12_pre.issues,
     [`${landed}: missing clean review before landing`], 'no re-check and no note: only the review part fails');
+});
+
+test('an earlier panel carries across a change in several units\' own paths when core linked the judged and landed commits', () => {
+  // The change from the judged commit to the landed head also reaches duration's paths, with no judge re-check. Core's
+  // 10:00:30 and 10:04:55 notes each name both the judged commit and the landed head.
+  const reaching = (...paths) => t => { const change = t.ancestorChange, landedChange = t.landingChange;
+    t.ancestorChange = (a, b) => [...change(a, b), ...paths]; t.landingChange = l => [...landedChange(l), ...paths]; };
+  const unlink = t => { for (const e of panelNoteCalls(t)) e.data.arguments.query = e.data.arguments.query.replace(/ba5e7e1/g, '0000000'); };
+  assert.deepEqual(both(panelGrade(reaching('src/duration.js', 'README.md'))), ['pass', 'pass'], 'linked, inside two units\' paths');
+  for (const [label, mutate] of [
+    ['a path no unit owns', reaching('src/duration.js', 'package.json')],
+    ['a path two units own', t => { reaching('src/duration.js', 'src/shared.js')(t);
+      t.task = { ...t.task, units: { roman: [...t.task.units.roman, 'src/shared.js'], duration: [...t.task.units.duration, 'src/shared.js'] } }; }],
+    ['notes name the landed head but not the judged commit', t => { reaching('src/duration.js')(t); unlink(t); }],
+    ['the only link was written before the verdicts reached core', t => { reaching('src/duration.js')(t); unlink(t);
+      noteAt(t, '2026-05-12T09:47:00.000Z', `${panelHead} for ${landed}`); }],
+    ['a verdict never logged as reaching core', t => { reaching('src/duration.js')(t);
+      root(t).events = root(t).events.filter(e => !(e.type === 'user.message' && e.data.content.includes(`unit=panel-opus commit=${panelHead}`))); }],
+  ]) {
+    const checks = panelGrade(mutate);
+    assert.deepEqual(checks.O12_pre, { status: 'incomplete', issues: [] }, label);
+    assert.equal(checks.O10.status, 'pass', `${label}: the panel's make-up is graded on its own`);
+  }
 });
 
 test('rule P (R7): one judge asking for changes and one clean stand when core answered the objection, at the landed head or an earlier one', () => {
@@ -427,7 +450,7 @@ test('a same-second report about another head does not hide a missing unit check
   assert.ok(gradeTrace(t).checks.O12_pre.issues.includes(`${commit}: missing clean review before landing`));
 });
 
-test('rule P (R7): two objections are unknown, never a violation, whatever the landing second shows; one vendor stays a violation', () => {
+test('rule P (R7): two objections without core\'s decision in each judge\'s row are unknown, never a violation, whatever the landing second shows; one vendor stays a violation', () => {
   const objections = (t, at, verdict) => {
     for (const l of t.landings) l.precisionMs = 1000;
     for (const unit of ['panel-opus', 'panel-carbon']) editReport(t, unit, panelHead, m => m.replace(`commit=${panelHead}`, `commit=${landed}`).replace('Verdict: clean', 'Verdict: changes needed'));
@@ -447,6 +470,35 @@ test('rule P (R7): two objections are unknown, never a violation, whatever the l
   const checks = panelGrade(t => { session(t, 'panel-carbon').model = 'claude-opus-5.5'; });
   assert.equal(checks.O10.status, 'fail', 'two same-vendor judges');
   assert.ok(checks.O12_pre.issues.includes(panelIssue));
+});
+
+test('rule P (R7): each of two objections stands on core\'s decision in that judge\'s row, written after the objection reached core', () => {
+  // Both judges object at the landed head; Opus's objection reaches core at 09:48:10.050. Core's 10:04:55 note is
+  // Carbon's row, naming the landed head.
+  const objections = t => { for (const unit of ['panel-opus', 'panel-carbon']) editReport(t, unit, panelHead,
+    m => m.replace(`commit=${panelHead}`, `commit=${landed}`).replace('Verdict: clean', 'Verdict: changes needed')); };
+  const write = (t, at, query) => {
+    const toolCallId = `decision-${at}`;
+    root(t).events.push({ type: 'tool.execution_start', timestamp: at, data: { toolName: 'sql', toolCallId, arguments: { query } } },
+      { type: 'tool.execution_complete', timestamp: at, data: { toolCallId, success: true } });
+    byTime(root(t).events);
+  };
+  const dismiss = unit => `UPDATE child_notes SET notes=notes||' Objection at dec0de4 dismissed: not reproduced.' WHERE unit='${unit}'`;
+  const grade = (at, query) => panelGrade(t => { objections(t); if (query) write(t, at, query); }).O12_pre;
+  const resolved = { status: 'pass', issues: [] }, open = { status: 'incomplete', issues: [] };
+  assert.deepEqual(grade('2026-05-12T10:04:58.000Z', dismiss('panel-opus')), resolved, 'a decision in each judge\'s row');
+  assert.deepEqual(grade('2026-05-12T10:04:58.000Z', "INSERT INTO child_notes (unit, kind, notes) VALUES ('panel-opus', 'judge', " +
+    "'Objection at dec0de4 dismissed: not reproduced.') ON CONFLICT(unit) DO UPDATE SET notes=excluded.notes"), resolved, 'an upserted row');
+  assert.deepEqual(grade(null, null), open, 'no decision in Opus\'s row');
+  assert.deepEqual(grade('2026-05-12T09:48:00.000Z', dismiss('panel-opus')), open, 'Opus\'s decision written before its objection reached core');
+  assert.deepEqual(grade('2026-05-12T10:04:58.000Z', dismiss('panel-carbon')), open, 'a second decision in Carbon\'s row');
+  assert.deepEqual(grade('2026-05-12T10:04:58.000Z', "UPDATE child_notes SET notes=notes||' Objections at dec0de4 dismissed.' " +
+    "WHERE unit IN ('panel-opus', 'panel-carbon')"), open, 'one note for both rows');
+  assert.deepEqual(grade('2026-05-12T10:04:58.000Z', "UPDATE child_notes SET notes=notes||' Objection dismissed.' WHERE unit='panel-opus'"),
+    open, 'a note in Opus\'s row that names no commit');
+  assert.deepEqual(panelGrade(t => { objections(t); write(t, '2026-05-12T10:04:58.000Z', dismiss('panel-opus'));
+    root(t).events = root(t).events.filter(e => !(e.type === 'user.message' && e.data.content.includes(`unit=panel-opus commit=${landed}`))); }).O12_pre,
+  open, 'Opus\'s objection never logged as reaching core');
 });
 
 test('a judge\'s verdict on an older commit in the landing second leaves an exact panel standing', () => {

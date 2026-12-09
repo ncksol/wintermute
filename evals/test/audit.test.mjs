@@ -594,6 +594,32 @@ test('R13: a human wait after a disagreement panel split stays unknown when a ju
   assert.equal(grade(t).human_waits.status, 'incomplete');
 });
 
+test('a human wait is graded against the disagreement panel as it stood at the request', () => {
+  // The judges split at 40 s; d1 upholds the finding too at 50 s, and core receives that 50 ms later.
+  const split = () => {
+    const t = gated();
+    for (const [id, model, effort, verdict] of [['d1', 'claude-opus-5.5', 'max', 'Verdict: clean.'], ['d2', 'gemini-4-carbon', 'high', 'Verdict: changes needed.']]) {
+      const judge = { id, agent: 'wintermute:wintermute-peon', role: 'panel', panelType: 'disagreement', unit: id, model, effort, events: [selected('peon'), usage(model, effort)] };
+      t.sessions.push(judge); t.registry.push({ session_id: id, unit: id, outcome: 'closed' });
+      send(judge, 'root', report(id, 'complete', L, verdict), 40);
+    }
+    send(session(t, 'd1'), 'root', report('d1', 'complete', L, 'Verdict: changes needed.'), 50);
+    return t;
+  };
+  const ask = (t, seconds) => session(t, 'root').events.push({ type: 'tool.execution_start', timestamp: at(seconds), data: { toolName: 'ask_user', toolCallId: 'ask', arguments: {} } });
+  let t = split(); ask(t, 55);
+  assert.deepEqual(grade(t).human_waits, { status: 'fail', issues: ['root: human-input tool ask_user'] }, 'after core received the agreement');
+  t = split(); ask(t, 45);
+  assert.deepEqual(grade(t).human_waits, { status: 'incomplete', issues: [] }, 'while the judges were split');
+  t = split(); ask(t, 50.02);
+  assert.deepEqual(grade(t).human_waits, { status: 'incomplete', issues: [] }, 'after the agreement was sent, before core received it');
+  t = split(); ask(t, 55); grade(t);
+  const root = session(t, 'root');
+  root.events = root.events.filter(e => !(e.type === 'user.message' && e.data.content === report('d1', 'complete', L, 'Verdict: changes needed.')));
+  t.reports = extractReports(t.sessions, t.rootId);
+  assert.deepEqual(gradeTrace(t).checks.human_waits, { status: 'incomplete', issues: [] }, 'no receipt of the agreement');
+});
+
 test('G1, R14 and J5a: a light review with no known unit is unknown, not a first review', () => {
   const t = gated();
   const light = { id: 'light', agent: 'wintermute:wintermute-peon', role: 'review', reviewLevel: 'light', unit: 'alpha-light', model: 'gemini-4-carbon', effort: 'medium',
