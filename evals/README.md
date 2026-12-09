@@ -975,12 +975,12 @@ identity, provenance aside, is equal.
 A retry's caps come from the task caps its identity recorded (its driver records
 only what was left); a result with no recorded caps isn't recomputed. A
 regrade keeps the attempt, source, and driver interruption facts of the
-archived `results.json`. Each
-graded result records `scorer`, `<code>:<task>` hashes of the grading code and
-verifier, and of the task configuration and hidden tests the grade read. A
-comparison refuses any graded row, infra rows included, whose scorer is missing, blank
-or differs from its task's other rows, or whose grading code differs from the
-other tasks' (a regrade keeps the execution identity). A new image pin gives a
+archived `results.json`. Each graded result records `scorer` as `<code>:<task>`,
+two 16-digit lowercase hexadecimal hashes: one for the grading code and
+verifier, and one for the task configuration and hidden tests. In both arms,
+every graded row, including graded infra rows, must have a valid scorer.
+Scorers must match within each task, and the code hash must match across
+tasks. Ungraded rows do not need a scorer. A new image pin gives a
 new config digest, so results on different pins don't pair. Run both arms interleaved when making
 a decision. Real infra errors are excluded symmetrically and reported. Agent
 timeouts, stalls, budget stops and no landing are graded task failures, even if

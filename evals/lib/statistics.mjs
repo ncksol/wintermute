@@ -1,3 +1,5 @@
+import { PATTERNS } from './eval-run-codes.mjs';
+
 const key = r => `${r.task}/${r.trial}`;
 const canonical = v => JSON.stringify(Array.isArray(v) ? v.map(canonical) : v && typeof v === 'object'
   ? Object.keys(v).sort().map(k => [k, canonical(v[k])]) : v);
@@ -50,10 +52,10 @@ export function compare(baseline, candidate, options = {}) {
   // the task's configuration and hidden tests, so they differ between tasks; the grader code they name is shared.
   const graded = [...baseline, ...candidate].filter(r => Number.isInteger(r.violations) || Object.keys(r.trace?.checks ?? {}).length);
   const rules = new Map();
-  const named = r => typeof r.scorer === 'string' && r.scorer.trim() ? r.scorer : null;
+  const named = r => typeof r.scorer === 'string' && PATTERNS.scorer.test(r.scorer) ? r.scorer : null;
   for (const r of graded) rules.set(r.task, new Set([...(rules.get(r.task) ?? []), named(r)]));
-  const code = new Set(graded.map(r => String(r.scorer).split(':')[0]));
-  if (code.size > 1 || [...rules.values()].some(set => set.size > 1 || set.has(null))) {
+  if ([...rules.values()].some(set => set.size > 1 || set.has(null)) ||
+      new Set(graded.map(r => r.scorer.split(':')[0])).size > 1) {
     throw new Error('Scoring rules differ or are unrecorded; grade every row of a task with the same grader');
   }
   const b = map(baseline), c = map(candidate);

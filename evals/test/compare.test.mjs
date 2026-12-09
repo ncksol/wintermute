@@ -10,8 +10,9 @@ import { scorer } from '../lib/evidence.mjs';
 import { retainTrial } from '../lib/retention.mjs';
 
 const identity = { identityVersion: 3, app: 'pin', container: 'sha256:config', inputs: 'hash', runner: 'D4ps_v5', caps: '15/2700' };
+const scorerId = '0123456789abcdef:fedcba9876543210';
 const result = (task, trial, seconds, extra = {}) => ({ task, trial, identity, status: 'complete',
-  split: 'regression', passed: true, violations: 0, wallSeconds: seconds, costUsd: 1, scorer: 'rules-1', ...extra });
+  split: 'regression', passed: true, violations: 0, wallSeconds: seconds, costUsd: 1, scorer: scorerId, ...extra });
 
 test('paired clustered ratios and declared margins decide the comparison', () => {
   const b = ['a', 'b', 'c', 'd', 'e', 'f'].flatMap(t => [result(t, 1, 100), result(t, 2, 200)]);
@@ -164,15 +165,38 @@ test('a trial with a shutdown-cancelled compaction counts for correctness and ti
 
 test('every graded row must name the same scoring rules, infra rows included', () => {
   const b = ['a', 'b'].map(t => result(t, 1, 100));
-  assert.throws(() => compare(b, b.map(r => ({ ...r, scorer: 'rules-2' }))), /scoring rules/i);
+  const otherRules = '0123456789abcdef:1111111111111111';
+  assert.throws(() => compare(b, b.map(r => ({ ...r, scorer: otherRules }))), /scoring rules/i);
   assert.throws(() => compare(b.map(({ scorer, ...r }) => r), b.map(({ scorer, ...r }) => r)), /scoring rules/i, 'both unrecorded');
-  assert.throws(() => compare(b, [b[0], { ...b[1], status: 'infra_error', violations: 1, scorer: 'rules-2' }]), /scoring rules/i);
-  const ungraded = { ...b[1], status: 'infra_error', violations: null, trace: { complete: false, checks: {} } };
-  delete ungraded.scorer;
-  assert.doesNotThrow(() => compare(b, [b[0], ungraded]), 'a host failure row carries no grade');
+  assert.throws(() => compare(b, [b[0], { ...b[1], status: 'infra_error', violations: 1, scorer: otherRules }]), /scoring rules/i);
   const task = taskConfig('roman-duration');
   assert.notEqual(scorer(task), scorer({ ...task, unit_roman: ['src/roman.js'], units: { ...task.units, roman: ['src/roman.js'] } }),
     'the task configuration the grade read is part of the rules');
+});
+
+test('matching malformed scorer IDs on graded rows are rejected as unrecorded', () => {
+  for (const malformed of [
+    'abc', 'abc:def', '0123456789abcdef0:fedcba9876543210', '0123456789abcdef:fedcba987654321',
+    '0123456789abcdeg:fedcba9876543210', scorerId.toUpperCase(), `${scorerId}:0`,
+    ` ${scorerId}`, `${scorerId} `, `${scorerId}\n`, [scorerId],
+  ]) {
+    const rows = [result('a', 1, 100, { scorer: malformed })];
+    assert.throws(() => compare(rows, rows), /scoring rules.*unrecorded/i, JSON.stringify(malformed));
+  }
+});
+
+test('a malformed scorer ID is rejected with trace checks in only one arm', () => {
+  const ungraded = { task: 'a', trial: 1, status: 'infra_error', violations: null, trace: { complete: false, checks: {} } };
+  const graded = { ...ungraded, scorer: 'abc:def', trace: { complete: false, checks: { root_model: { status: 'pass' } } } };
+  assert.throws(() => compare([graded], [ungraded]), /scoring rules.*unrecorded/i);
+  assert.throws(() => compare([ungraded], [graded]), /scoring rules.*unrecorded/i);
+});
+
+test('missing and malformed scorer IDs on ungraded rows do not block comparison', () => {
+  const baseline = ['a', 'b', 'c'].map(task => result(task, 1, 100));
+  const ungraded = { trial: 1, status: 'infra_error', violations: null, trace: { complete: false, checks: {} } };
+  const candidate = [baseline[0], { ...ungraded, task: 'b' }, { ...ungraded, task: 'c', scorer: 'abc:def' }];
+  assert.equal(compare(baseline, candidate).pairs, 1);
 });
 
 test('each task keeps its own scorer, so a real two-task comparison pairs', () => {

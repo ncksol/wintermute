@@ -128,7 +128,7 @@ test('review IR3: a sent but unacknowledged prompt debits from its dispatch; an 
 test('statistics use only the final attempt of a retried trial', () => {
   const identity = { app: 'pin' };
   const row = (task, extra = {}) => ({ task, trial: 1, identity, status: 'complete', split: 'regression', passed: true,
-    violations: 0, wallSeconds: 100, costUsd: 1, scorer: 'rules-1', ...extra });
+    violations: 0, wallSeconds: 100, costUsd: 1, scorer: '0123456789abcdef:fedcba9876543210', ...extra });
   const b = ['a', 'b', 'c', 'd', 'e', 'f'].map(t => row(t));
   const c = [...b.slice(1), row('a', { status: 'infra_error', attempt: { number: 1, final: false } }),
     row('a', { wallSeconds: 150, attempt: { number: 2, final: true, retryOf: 'x' } })];
