@@ -214,9 +214,9 @@ fs.writeFileSync(path.join(out, 'run-result.json'), JSON.stringify({ reason: vio
   error: violation ? undefined : 'App/protocol/setup failure', rootId: violation ? 'root' : null, sessions: violation ? ['root'] : [],
   promptAt: '2026-01-01T00:00:00.000Z', samplingEndedAt: '2026-01-01T00:10:00.000Z', caps: config.caps }));
 `, { mode: 0o700 });
-    const src = path.join(tmp, 'src'), agents = path.join(src, 'ghcp/plugins/wintermute/com.github.copilot/agents');
+    const src = path.join(tmp, 'src'), agents = path.join(src, 'plugin/com.github.copilot/agents');
     fs.mkdirSync(agents, { recursive: true });
-    fs.writeFileSync(path.join(src, 'ghcp/plugins/wintermute/plugin.json'), '{"version":"0.0.0"}');
+    fs.writeFileSync(path.join(src, 'plugin/plugin.json'), '{"version":"0.0.0"}');
     for (const role of ['core', 'peon']) fs.writeFileSync(path.join(agents, `wintermute-${role}.agent.md`), '---\ntools: ["bash"]\n---\n');
     const git = (...a) => execFileSync('git', ['-C', src, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid',
       '-c', 'commit.gpgsign=false', ...a], { encoding: 'utf8' }).trim();
@@ -225,13 +225,13 @@ fs.writeFileSync(path.join(out, 'run-result.json'), JSON.stringify({ reason: vio
     const root = path.join(tmp, 'results');
     const host = (mode, runId) => spawnSync(process.execPath, ['--no-warnings', path.join(ROOT, 'scripts/run-host.mjs')], {
       encoding: 'utf8', env: { ...process.env, PATH: `${tmp}:${process.env.PATH}`, FAKE_MODE: mode,
-        COPILOT_EVAL_PAT: 'github_pat_' + 'a'.repeat(75), AI_TOOLS_REF: git('rev-parse', 'HEAD'), PLUGIN_SOURCE: src,
+        COPILOT_EVAL_PAT: 'github_pat_' + 'a'.repeat(75), EVAL_INPUT_SHA: git('rev-parse', 'HEAD'), PLUGIN_SOURCE: src,
         EVAL_RESULTS_ROOT: root, GITHUB_RUN_ID: runId, GITHUB_RUN_ATTEMPT: '1', GITHUB_OUTPUT: '', GITHUB_STEP_SUMMARY: '',
         EVAL_TASK: 'smoke', EVAL_TRIAL: '1', EVAL_ARM: 'test', EVAL_PREFLIGHT: '', FAKE_VICTIM: path.join(tmp, 'victim') } });
     fs.writeFileSync(path.join(tmp, 'victim'), 'untouched');
     const read = (runId, trial, file) => JSON.parse(fs.readFileSync(path.join(root, `${runId}-1`, trial, file), 'utf8'));
 
-    check({ host, read, root, plugin: path.join(src, 'ghcp/plugins/wintermute'), tmp, oracle });
+    check({ host, read, root, plugin: path.join(src, 'plugin'), tmp, oracle });
   } finally {
     if (ownOracle) fs.rmSync(oracle, { force: true });
     // Other test files run in parallel and may have their own oracle results in the folder: remove it only if empty.

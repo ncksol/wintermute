@@ -109,7 +109,7 @@ test('comments use one fixed GitHub endpoint, the token only in env, and do not 
     if (want === 'posted') {
       const { args, tokenPresent } = JSON.parse(fs.readFileSync(log));
       assert.ok(tokenPresent);
-      assert.ok(args.includes(`repos/ncksol/ai_tools/issues/${number}/comments`));
+      assert.ok(args.includes(`repos/ncksol/wintermute/issues/${number}/comments`));
       assert.ok(args.includes('POST'));
       assert.ok(args.includes(`body=@${path.join(f.out, 'comment.md')}`));
       assert.ok(!JSON.stringify(args).includes(token));

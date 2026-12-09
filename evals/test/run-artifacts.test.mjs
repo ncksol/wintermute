@@ -12,7 +12,7 @@ import * as synthetic from './fixtures/report/synthetic.mjs';
 //   archive's root, so the files below it keep their path relative to it;
 // - download-artifact 9000827c (src/download-artifact.ts): with merge-multiple, or when exactly one artifact matches,
 //   the archive is extracted into `path` itself; otherwise into `path/<artifact name>`.
-const WORKFLOW = fs.readFileSync(fileURLToPath(new URL('../../../.github/workflows/eval-run.yml', import.meta.url)), 'utf8');
+const WORKFLOW = fs.readFileSync(fileURLToPath(new URL('../../.github/workflows/eval-run.yml', import.meta.url)), 'utf8');
 
 function step(name) {
   const lines = WORKFLOW.split('\n');

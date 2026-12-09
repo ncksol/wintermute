@@ -66,7 +66,7 @@ export function checkStagedLimits(config) {
 }
 
 // Where the commit under test keeps its tasks, below its checkout root.
-const SOURCE_TASKS = Object.freeze(['evals', 'wintermute', 'tasks']);
+const SOURCE_TASKS = Object.freeze(['evals', 'tasks']);
 
 // `source` and `holdout` are the two checkout roots. Returns { tasks, hiddenDigest, files }; the holdout checkout is
 // gone afterwards, whether or not staging worked.

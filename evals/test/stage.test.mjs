@@ -17,7 +17,7 @@ function tree(t) {
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const kit = path.join(dir, 'kit'), source = path.join(dir, 'source'), holdout = path.join(dir, 'holdout');
   for (const id of ['alpha', 'beta']) {
-    const from = path.join(source, 'evals/wintermute/tasks', id);
+    const from = path.join(source, 'evals/tasks', id);
     write(path.join(from, 'task.toml'), `id = "${id}"\n`);
     write(path.join(from, 'instruction.md'), 'Do it.\n');
     write(path.join(from, 'harness/notes.md'), 'notes\n');
@@ -60,14 +60,13 @@ test('a link, a missing hidden folder, a missing input or a failed validation fa
     ['link', ({ holdout }) => fs.symlinkSync('/etc/passwd', path.join(holdout, 'tasks/alpha/tests/link')), /Only regular files/],
     ['no solution', ({ holdout }) => fs.rmSync(path.join(holdout, 'tasks/alpha/solution'), { recursive: true }), /no solution/],
     ['empty tests', ({ holdout }) => fs.rmSync(path.join(holdout, 'tasks/alpha/tests/run.sh')), /tests for task alpha is empty/],
-    ['no instruction', ({ source }) => fs.rmSync(path.join(source, 'evals/wintermute/tasks/alpha/instruction.md')), /has no instruction.md/],
+    ['no instruction', ({ source }) => fs.rmSync(path.join(source, 'evals/tasks/alpha/instruction.md')), /has no instruction.md/],
     ['unknown task', () => {}, /not in the commit under test/, ['gamma']],
     ['validation', () => {}, /bad task/, ['alpha'], () => { throw new Error('bad task'); }],
     // A linked parent is refused before anything under it is read, from the checkout root down.
     ['linked source evals', ({ source }) => relink(path.join(source, 'evals')), /Only regular files/],
-    ['linked source kit', ({ source }) => relink(path.join(source, 'evals/wintermute')), /Only regular files/],
-    ['linked source tasks', ({ source }) => relink(path.join(source, 'evals/wintermute/tasks')), /Only regular files/],
-    ['linked source task', ({ source }) => relink(path.join(source, 'evals/wintermute/tasks/alpha')), /Only regular files/],
+    ['linked source tasks', ({ source }) => relink(path.join(source, 'evals/tasks')), /Only regular files/],
+    ['linked source task', ({ source }) => relink(path.join(source, 'evals/tasks/alpha')), /Only regular files/],
     ['linked holdout tasks', ({ holdout }) => relink(path.join(holdout, 'tasks')), /Only regular files/],
     ['linked holdout task', ({ holdout }) => relink(path.join(holdout, 'tasks/alpha')), /Only regular files/],
     ['linked hidden dir', ({ holdout }) => relink(path.join(holdout, 'tasks/alpha/tests')), /Only regular files/],

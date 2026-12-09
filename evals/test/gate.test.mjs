@@ -5,13 +5,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createApi, createGit, decide, gateOutputs, matrixFor, parseInputs, postsRejection, readTrackingIssue, recheck, REPO }
+import { createApi, createGit, decide, gateOutputs, matrixFor, parseInputs, postsRejection, readTrackingIssue, recheck }
   from '../lib/gate.mjs';
 import { GATE_CODES, REJECTION_CODES, SILENT_CODES } from '../lib/eval-run-codes.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const REPO = 'ncksol/wintermute';
 
-// A local stand-in for ncksol/ai_tools: main (two commits), a `feature` branch, an `other` branch and a `fork` branch
+// A local stand-in for ncksol/wintermute: main (two commits), a `feature` branch, an `other` branch and a `fork` branch
 // with an unrelated commit. createGit fetches only main from it, so `feature`, `other` and `fork` commits are not on main.
 function remote() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eval-gate-remote-'));
@@ -36,20 +37,20 @@ test.after(() => fs.rmSync(R.dir, { recursive: true, force: true }));
 const pull = (number, sha, { ref = 'feature', state = 'open', repo = REPO } = {}) =>
   ({ number, state, head: { sha, ref, repo: repo === null ? null : { full_name: repo } } });
 
-// A stub of the REST reads the gate makes: GET /repos/ncksol/ai_tools/pulls/<n>, and the PRs associated with a commit
-// (GET /repos/ncksol/ai_tools/commits/<sha>/pulls), which for a commit off main lists its open and merged PRs.
+// A stub of the REST reads the gate makes: GET /repos/ncksol/wintermute/pulls/<n>, and the PRs associated with a commit
+// (GET /repos/ncksol/wintermute/commits/<sha>/pulls), which for a commit off main lists its open and merged PRs.
 // `associated` overrides that list; a commit it has no entry for gets `unknown` (422, as for a SHA GitHub doesn't know).
 function api({ pulls = [], associated = null, unknown = [], fail = null } = {}) {
   const calls = [];
   const fn = async route => {
     calls.push(route);
     if (fail && route.includes(fail)) throw new Error('boom');
-    const one = route.match(/^\/repos\/ncksol\/ai_tools\/pulls\/(\d+)$/);
+    const one = route.match(/^\/repos\/ncksol\/wintermute\/pulls\/(\d+)$/);
     if (one) {
       const found = pulls.find(p => p.number === Number(one[1]));
       return found ? { status: 200, body: found } : { status: 404, body: null };
     }
-    const list = route.match(/^\/repos\/ncksol\/ai_tools\/commits\/([0-9a-f]{40})\/pulls\?per_page=100&page=(\d+)$/);
+    const list = route.match(/^\/repos\/ncksol\/wintermute\/commits\/([0-9a-f]{40})\/pulls\?per_page=100&page=(\d+)$/);
     if (list) {
       if (unknown.includes(list[1])) return { status: 422, body: null };
       const all = associated ? associated(list[1]) : pulls.filter(p => p.head.sha === list[1]);
@@ -108,7 +109,7 @@ test('matrixFor gives one check job, or one job per task and trial in order, and
 });
 
 test('the pin is checked first: a rejected pin is silent and never reaches the PR lookup', async () => {
-  for (const overrides of [{ EVAL_WORKFLOW_REPOSITORY: 'someone/ai_tools' }, { EVAL_PIN_SHA: R.feature },
+  for (const overrides of [{ EVAL_WORKFLOW_REPOSITORY: 'someone/wintermute' }, { EVAL_PIN_SHA: R.feature },
     { EVAL_PIN_SHA: R.fork }, { EVAL_PIN_SHA: 'f'.repeat(40) }, { EVAL_PIN_SHA: '' }]) {
     // Invalid inputs and a PR number don't change the code: the pin isn't trusted to decide anything else.
     const { gate, matrix, stub } = await run({ ...overrides, EVAL_INPUT_MODE: 'bogus', EVAL_INPUT_PR: '5' },
@@ -124,7 +125,7 @@ test('a pin off main is proven only as the confirmed head of an open same-reposi
   const proven = await run({ EVAL_PIN_SHA: R.feature }, { stub: api({ pulls: [pull(9, R.feature)] }) });
   assert.equal(proven.gate.code, 'accepted');
   assert.deepEqual(proven.gate.pin, { sha: R.feature, onMain: false, pr: 9 });
-  for (const pulls of [[pull(9, R.feature, { repo: 'fork/ai_tools' })], [pull(9, R.feature, { repo: null })],
+  for (const pulls of [[pull(9, R.feature, { repo: 'fork/wintermute' })], [pull(9, R.feature, { repo: null })],
     [pull(9, R.feature, { ref: 'other' })], [pull(9, R.feature, { state: 'closed' })]]) {
     const { gate } = await run({ EVAL_PIN_SHA: R.feature }, { stub: api({ pulls }) });
     assert.equal(gate.code, 'pin_not_allowed', JSON.stringify(pulls));
@@ -140,7 +141,7 @@ test('the pin lookup reads the PRs of the pin commit itself, through every page,
   assert.equal(gate.code, 'accepted');
   assert.equal(gate.pin.pr, 1249);
   assert.deepEqual(stub.calls.filter(c => c.includes('/commits/')), [1, 2, 3].map(page =>
-    `/repos/ncksol/ai_tools/commits/${R.feature}/pulls?per_page=100&page=${page}`));
+    `/repos/ncksol/wintermute/commits/${R.feature}/pulls?per_page=100&page=${page}`));
   assert.ok(!stub.calls.some(c => c.includes('state=open')), 'the repository-wide open PR list is not read');
 });
 
@@ -159,7 +160,7 @@ test('inputs rejected by a proven pin are posted, to the PR when it exists, else
     [{ EVAL_INPUT_SHA: R.feature, EVAL_INPUT_PR: '5' }, [], 'sha_not_allowed', { kind: 'issue', number: 77 }],
     [{ EVAL_INPUT_SHA: R.feature, EVAL_INPUT_PR: '5' }, [pull(5, R.feature, { state: 'closed' })], 'sha_not_allowed',
       { kind: 'pr', number: 5 }],
-    [{ EVAL_INPUT_SHA: R.feature, EVAL_INPUT_PR: '5' }, [pull(5, R.feature, { repo: 'fork/ai_tools' })],
+    [{ EVAL_INPUT_SHA: R.feature, EVAL_INPUT_PR: '5' }, [pull(5, R.feature, { repo: 'fork/wintermute' })],
       'sha_not_allowed', { kind: 'pr', number: 5 }],
     [{ EVAL_INPUT_SHA: R.feature, EVAL_INPUT_PR: '5' }, [pull(5, R.other)], 'head_mismatch', { kind: 'pr', number: 5 }],
     // The API says the head is `sha`, but the branch has moved on: the branch's current head wins.
@@ -259,7 +260,7 @@ test('the pin-only recheck proves only the pin, for the report job', async () =>
   assert.deepEqual(moved, { ok: true, code: 'accepted' });
   const prPin = await rechecked({ EVAL_PIN_SHA: R.feature }, { stub: api({ pulls: [pull(9, R.feature)] }), pinOnly: true });
   assert.deepEqual(prPin, { ok: true, code: 'accepted' });
-  for (const overrides of [{ EVAL_PIN_SHA: R.feature }, { EVAL_WORKFLOW_REPOSITORY: 'someone/ai_tools' }, { EVAL_PIN_SHA: '' }]) {
+  for (const overrides of [{ EVAL_PIN_SHA: R.feature }, { EVAL_WORKFLOW_REPOSITORY: 'someone/wintermute' }, { EVAL_PIN_SHA: '' }]) {
     assert.deepEqual(await rechecked(overrides, { pinOnly: true }), { ok: false, code: 'pin_not_allowed' }, JSON.stringify(overrides));
   }
 });
@@ -288,7 +289,7 @@ test('scripts/gate.mjs writes the outputs and fails the job on a silent code', (
     const output = path.join(dir, 'output'), summary = path.join(dir, 'summary');
     // A foreign workflow repository is refused before any network call.
     const result = spawnSync(process.execPath, [path.join(KIT, 'scripts', 'gate.mjs')], { encoding: 'utf8',
-      env: { ...process.env, ...env({ EVAL_WORKFLOW_REPOSITORY: 'someone/ai_tools' }), GITHUB_OUTPUT: output,
+      env: { ...process.env, ...env({ EVAL_WORKFLOW_REPOSITORY: 'someone/wintermute' }), GITHUB_OUTPUT: output,
         GITHUB_STEP_SUMMARY: summary, GH_TOKEN: '' } });
     assert.equal(result.status, 1, result.stderr);
     const lines = Object.fromEntries(fs.readFileSync(output, 'utf8').trim().split('\n').map(l => {
@@ -304,7 +305,7 @@ test('scripts/gate.mjs writes the outputs and fails the job on a silent code', (
     assert.match(fs.readFileSync(summary, 'utf8'), /pin_not_allowed/);
     for (const args of [['recheck'], ['recheck', '--pin-only']]) {
       const again = spawnSync(process.execPath, [path.join(KIT, 'scripts', 'gate.mjs'), ...args], { encoding: 'utf8',
-        env: { ...process.env, ...env({ EVAL_WORKFLOW_REPOSITORY: 'someone/ai_tools' }), EVAL_KEY: 'smoke_1',
+        env: { ...process.env, ...env({ EVAL_WORKFLOW_REPOSITORY: 'someone/wintermute' }), EVAL_KEY: 'smoke_1',
           GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary, GH_TOKEN: '' } });
       assert.equal(again.status, 1, args.join(' '));
       assert.match(again.stdout, /^Recheck( \(pin\))?: pin_not_allowed, refused$/m);

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { CHECK_NAMES, PATTERNS } from './eval-run-codes.mjs';
+import { REPO } from './gate.mjs';
 import { matches, rejectedContext, validTarget } from './report-schema.mjs';
 
 const value = x => x ?? 'n/a';
@@ -84,7 +85,7 @@ function post(out, target, env) {
     status = 'comment_failed';
     if (env.GH_TOKEN) {
       const r = spawnSync('gh', ['api', '--hostname', 'github.com', '--method', 'POST',
-        `repos/ncksol/ai_tools/issues/${target.number}/comments`, '-F', `body=@${file}`], {
+        `repos/${REPO}/issues/${target.number}/comments`, '-F', `body=@${file}`], {
         env: { PATH: env.PATH, HOME: env.HOME, GH_TOKEN: env.GH_TOKEN, GH_PROMPT_DISABLED: '1' },
         stdio: ['ignore', 'ignore', 'pipe'], encoding: 'utf8' });
       if (r.status === 0 && !r.error) status = 'posted';

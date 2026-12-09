@@ -86,7 +86,7 @@ fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify([process.argv.slice(2),
   const calls = fs.readFileSync(log, 'utf8').trimEnd().split('\n').map(s => JSON.parse(s));
   assert.equal(calls.length, 2);
   for (const [i, [args, body]] of calls.entries()) {
-    assert.ok(args.includes(`repos/ncksol/ai_tools/issues/${[17, 42][i]}/comments`));
+    assert.ok(args.includes(`repos/ncksol/wintermute/issues/${[17, 42][i]}/comments`));
     assert.equal(body, rejectionText('head_mismatch', sha, 17));
   }
 });

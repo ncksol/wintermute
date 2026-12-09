@@ -1,4 +1,4 @@
-# Kit checks for evals/wintermute on every pull request, forks included. It runs only the unit tests, the public
+# Kit checks for evals/ on every pull request, forks included. It runs only the unit tests, the public
 # fixture task and synthetic fixtures, with a read-only token and no secrets; scored trials never run here.
 name: eval-validate
 
@@ -18,7 +18,7 @@ jobs:
     timeout-minutes: 15
     defaults:
       run:
-        working-directory: evals/wintermute
+        working-directory: evals
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

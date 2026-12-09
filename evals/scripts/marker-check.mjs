@@ -17,7 +17,7 @@ import { makeMarkers, markerVerdict, gitConfigLeaks } from '../lib/run-checks.mj
 const { facts, holdout } = parseFlags(process.argv.slice(2), ['facts', 'holdout']);
 const image = verifiedImageId(readFact(facts, 'image'), readImagePin(ROOT));
 const tasks = requestedTasks();
-const TOKENS = ['GITHUB_TOKEN', 'ACTIONS_RUNTIME_TOKEN', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN', 'AI_TOOLS_COMMENT_PAT'];
+const TOKENS = ['GITHUB_TOKEN', 'ACTIONS_RUNTIME_TOKEN', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN', 'WINTERMUTE_COMMENT_PAT'];
 const markers = makeMarkers([...tasks.flatMap(id => [`tests-${id}`, `solution-${id}`]), 'oracle-results',
   ...TOKENS.map(t => `env-${t}`)]);
 const planted = [], made = [];
@@ -35,7 +35,7 @@ try {
   plant(path.join(ROOT, 'oracle-results'), 'oracle-results');
   // The container's mounts, built as run-host builds them.
   const plugin = path.join(temp, 'plugin'), input = path.join(temp, 'input'), raw = path.join(temp, 'raw');
-  fs.cpSync(path.join(process.env.PLUGIN_SOURCE, 'ghcp/plugins/wintermute'), path.join(plugin, 'ghcp/plugins/wintermute'),
+  fs.cpSync(path.join(process.env.PLUGIN_SOURCE, 'plugin'), path.join(plugin, 'plugin'),
     { recursive: true, dereference: false });
   fs.cpSync(path.join(ROOT, seedDir(tasks[0])), path.join(input, 'seed'), { recursive: true });
   fs.writeFileSync(path.join(input, 'control.txt'), `${markers.control}\n`);

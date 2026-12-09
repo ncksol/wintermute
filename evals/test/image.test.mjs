@@ -54,7 +54,7 @@ test('run-host refuses a mismatched image before the trial starts', () => {
     fs.writeFileSync(path.join(tmp, 'docker'), `#!/bin/sh\necho "$*" >> '${calls}'\n[ "$1" = image ] && echo ${other}\nexit 0\n`, { mode: 0o700 });
     const root = path.join(tmp, 'results');
     const run = spawnSync(process.execPath, ['--no-warnings', path.join(ROOT, 'scripts/run-host.mjs')], {
-      encoding: 'utf8', env: { ...process.env, PATH: `${tmp}:${process.env.PATH}`, COPILOT_EVAL_PAT: '', AI_TOOLS_REF: '0'.repeat(40),
+      encoding: 'utf8', env: { ...process.env, PATH: `${tmp}:${process.env.PATH}`, COPILOT_EVAL_PAT: '', EVAL_INPUT_SHA: '0'.repeat(40),
         PLUGIN_SOURCE: ROOT, EVAL_RESULTS_ROOT: root, GITHUB_RUN_ID: '1', GITHUB_OUTPUT: '', GITHUB_STEP_SUMMARY: '',
         EVAL_TASK: 'smoke', EVAL_TRIAL: '1', EVAL_ARM: 'test', EVAL_IMAGE: 'wintermute-eval-base:pipeline' },
     });

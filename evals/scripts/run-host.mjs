@@ -22,7 +22,7 @@ const trial = Number(process.env.EVAL_TRIAL ?? 1);
 const arm = process.env.EVAL_ARM ?? 'candidate';
 // Account preflight: boot the pinned App with the seeded credential and stop before any session.
 const preflight = process.env.EVAL_PREFLIGHT === '1';
-const ref = process.env.AI_TOOLS_REF;
+const ref = process.env.EVAL_INPUT_SHA;
 if (!/^[a-f0-9]{40}$/.test(ref ?? '') || !/^[a-zA-Z0-9_-]{1,32}$/.test(arm) || !Number.isInteger(trial) || trial < 1 || trial > 5) throw new Error('Invalid eval identity');
 const credential = validateCredential(process.env.COPILOT_EVAL_PAT);
 delete process.env.COPILOT_EVAL_PAT;
@@ -141,13 +141,13 @@ try {
         oracle.seed.network !== 'none' || oracle.reference.network !== 'none') throw new Error('Task oracles did not pass in network-free containers');
   }
   const plugin = path.join(temp, 'plugin');
-  const pluginDest = path.join(plugin, 'ghcp/plugins/wintermute');
-  fs.mkdirSync(path.dirname(pluginDest), { recursive: true });
-  fs.cpSync(path.join(source, 'ghcp/plugins/wintermute'), pluginDest, { recursive: true, dereference: false });
+  const pluginDest = path.join(plugin, 'plugin');
+  fs.cpSync(path.join(source, 'plugin'), pluginDest, { recursive: true, dereference: false });
   const version = JSON.parse(fs.readFileSync(path.join(pluginDest, 'plugin.json'), 'utf8')).version;
   fs.mkdirSync(path.join(plugin, '.github/plugin'), { recursive: true });
+  // Keep the trial's install ID independent of the public marketplace.
   fs.writeFileSync(path.join(plugin, '.github/plugin/marketplace.json'), JSON.stringify({ name: 'ai-tools',
-    owner: { name: 'ncksol' }, plugins: [{ name: 'wintermute', source: './ghcp/plugins/wintermute', version }] }));
+    owner: { name: 'ncksol' }, plugins: [{ name: 'wintermute', source: './plugin', version }] }));
   const pluginHash = hash(pluginDest);
   const coreAgent = fs.readFileSync(path.join(pluginDest, 'com.github.copilot/agents/wintermute-core.agent.md'));
   const coreAgentSha256 = crypto.createHash('sha256').update(coreAgent).digest('hex');

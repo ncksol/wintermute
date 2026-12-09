@@ -4,13 +4,13 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { PATTERNS, REJECTION_CODES, SCHEMAS } from './eval-run-codes.mjs';
 
-// eval-run's gate (decision 6 of ncksol/ai_tools#163): validates the dispatch inputs and proves that the commit under
-// test and the pinned eval-run commit are each on main, or the head of an open ncksol/ai_tools PR, before the run job
+// eval-run's gate validates the dispatch inputs and proves that the commit under
+// test and the pinned eval-run commit are each on main, or the head of an open ncksol/wintermute PR, before the run job
 // gets a secret or the hidden files. It runs pinned code only and never runs or checks out the commit under test.
 // `recheck` repeats the proof at the start of each run job, and the pin's proof in the report job, so that a queued
 // job or a rerun never acts on a decision that has gone stale.
 
-export const REPO = 'ncksol/ai_tools';
+export const REPO = 'ncksol/wintermute';
 export const REPO_URL = `https://github.com/${REPO}`;
 const PR_NUMBER = /^[1-9][0-9]{0,8}$/;
 const MAX_TASKS = 10, MAX_PR_PAGES = 50;
@@ -113,7 +113,7 @@ async function openPrWithHead(api, git, sha) {
   throw new Error('Too many PRs to search');
 }
 
-// The pin's proof: the workflow runs from ncksol/ai_tools at a commit on main or at the confirmed head of an open PR
+// The pin's proof: the workflow runs from ncksol/wintermute at a commit on main or at the confirmed head of an open PR
 // of the repository. Returns { sha, onMain, pr }, with sha null when the pin isn't proven.
 async function provePin({ env, api, git }) {
   const sha = env.EVAL_PIN_SHA ?? '';
@@ -162,7 +162,7 @@ export async function decide({ env, api, git, trackingIssue = null }) {
   gate.pin = pin;
   if (!proven) return finish('pin_not_allowed');
 
-  // The comment goes to the PR named in `pr` whenever it exists in ncksol/ai_tools, even when the run is refused.
+  // The comment goes to the PR named in `pr` whenever it exists in ncksol/wintermute, even when the run is refused.
   const pull = prValid && inputs.pr !== null ? (await api(`/repos/${REPO}/pulls/${inputs.pr}`)).body : null;
   if (pull && pull.number !== inputs.pr) throw new Error('Unexpected PR response');
   gate.comment = commentTarget(pull, trackingIssue);

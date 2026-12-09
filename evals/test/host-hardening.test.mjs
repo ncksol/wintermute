@@ -40,6 +40,11 @@ const mount = suffix => args.find(a => a.endsWith(suffix)).slice(0, -suffix.leng
 const out = mount(':/out:rw'), config = JSON.parse(fs.readFileSync(path.join(mount(':/input:ro'), 'config.json'), 'utf8'));
 const name = args[args.indexOf('--name') + 1];
 fs.writeFileSync(path.join(state, 'config-' + config.attempt + '.json'), JSON.stringify(config));
+const marketplace = mount(':/plugin:ro');
+const manifest = JSON.parse(fs.readFileSync(path.join(marketplace, '.github/plugin/marketplace.json'), 'utf8'));
+const { source } = manifest.plugins.find(plugin => plugin.name === 'wintermute');
+const { version } = JSON.parse(fs.readFileSync(path.join(marketplace, source, 'plugin.json'), 'utf8'));
+fs.writeFileSync(path.join(state, 'plugin-version'), version);
 fs.cpSync(process.env.FAKE_FIXTURE, out, { recursive: true, verbatimSymlinks: true });
 if (process.env.FAKE_SPARSE) {
   fs.writeFileSync(path.join(out, 'sparse.log'), '');
@@ -162,9 +167,9 @@ function withHost(check) {
       fs.writeFileSync(path.join(tmp, 'watcher.js'), WATCHER);
       const state = path.join(tmp, 'state');
       fs.mkdirSync(state);
-      const src = path.join(tmp, 'src'), agents = path.join(src, 'ghcp/plugins/wintermute/com.github.copilot/agents');
+      const src = path.join(tmp, 'src'), agents = path.join(src, 'plugin/com.github.copilot/agents');
       fs.mkdirSync(agents, { recursive: true });
-      fs.writeFileSync(path.join(src, 'ghcp/plugins/wintermute/plugin.json'), '{"version":"0.0.0"}');
+      fs.writeFileSync(path.join(src, 'plugin/plugin.json'), '{"version":"0.0.0"}');
       for (const role of ['core', 'peon']) fs.writeFileSync(path.join(agents, `wintermute-${role}.agent.md`), '---\ntools: ["bash"]\n---\n');
       const { git } = gitRepo(src);
       git('add', '-A'); git('commit', '--quiet', '-m', 'plugin');
@@ -175,7 +180,7 @@ function withHost(check) {
       const host = (fixture, extra = {}) => {
         const runId = extra.GITHUB_RUN_ID ?? String(41000 + ++runs);
         const env = { ...process.env, PATH: `${tmp}:${process.env.PATH}`, FAKE_STATE: state, FAKE_FIXTURE: fixture,
-          FAKE_WATCHER: path.join(tmp, 'watcher.js'), COPILOT_EVAL_PAT: PAT, AI_TOOLS_REF: git('rev-parse', 'HEAD'),
+          FAKE_WATCHER: path.join(tmp, 'watcher.js'), COPILOT_EVAL_PAT: PAT, EVAL_INPUT_SHA: git('rev-parse', 'HEAD'),
           PLUGIN_SOURCE: src, EVAL_RESULTS_ROOT: root, GITHUB_RUN_ID: runId, GITHUB_RUN_ATTEMPT: '1', GITHUB_OUTPUT: '',
           GITHUB_STEP_SUMMARY: '', EVAL_TASK: TASK, EVAL_TRIAL: '1', EVAL_ARM: 'test', EVAL_PREFLIGHT: '', ...extra };
         for (const [key, value] of Object.entries(env)) if (value === undefined) delete env[key];
@@ -268,7 +273,7 @@ test('run-host and grade never run Git in a trial-made origin-check.git', () => 
 
   const output = path.join(tmp, 'graded');
   const grade = spawnSync(process.execPath, ['--no-warnings', path.join(ROOT, 'scripts/grade.mjs'), dir, TASK,
-    path.join(tmp, 'src/ghcp/plugins/wintermute'), output], { encoding: 'utf8', env: { ...process.env, PATH: `${tmp}:${process.env.PATH}` } });
+    path.join(tmp, 'src/plugin'), output], { encoding: 'utf8', env: { ...process.env, PATH: `${tmp}:${process.env.PATH}` } });
   assert.equal(fs.existsSync(marker), false, `grade ran the archive's merge driver: ${grade.stderr}`);
   assert.equal(grade.status, 0, grade.stderr);
   assert.ok(fs.existsSync(path.join(output, 'results.json')));
@@ -318,10 +323,11 @@ test('the trial container gets only the task fields its identity fingerprints', 
   for (const field of TRIAL_TASK_FIELDS) assert.deepEqual(task[field], config[field]);
 }));
 
-test('without PLUGIN_SOURCE the host tests the plugin in the checkout that holds the kit', () => withHost(({ host, fixture }) => {
+test('without PLUGIN_SOURCE the host mounts the plugin in the checkout that holds the kit', () => withHost(({ host, state, fixture }) => {
   const ref = execFileSync('git', ['-C', CHECKOUT, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
-  const { run, result } = host(infraFixture(fixture('plugin')), { PLUGIN_SOURCE: undefined, AI_TOOLS_REF: ref });
-  const version = JSON.parse(fs.readFileSync(path.join(CHECKOUT, 'ghcp/plugins/wintermute/plugin.json'), 'utf8')).version;
+  const { run, result } = host(infraFixture(fixture('plugin')), { PLUGIN_SOURCE: undefined, EVAL_INPUT_SHA: ref });
+  const version = JSON.parse(fs.readFileSync(path.join(CHECKOUT, 'plugin/plugin.json'), 'utf8')).version;
+  assert.equal(fs.readFileSync(path.join(state, 'plugin-version'), 'utf8'), version);
   assert.deepEqual([result().source?.aiToolsRef, result().source?.pluginVersion], [ref, version], run.stderr);
 }));
 

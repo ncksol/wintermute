@@ -87,7 +87,7 @@ test('the marker verdict needs the control marker and no other', () => {
 });
 
 test('Git config with an auth header or a token is a leak', () => {
-  assert.equal(gitConfigLeaks('file:.git/config\tcore.bare=false\nfile:.git/config\tremote.origin.url=https://github.com/ncksol/ai_tools\n'), false);
+  assert.equal(gitConfigLeaks('file:.git/config\tcore.bare=false\nfile:.git/config\tremote.origin.url=https://github.com/ncksol/wintermute\n'), false);
   assert.equal(gitConfigLeaks('file:.git/config\thttp.https://github.com/.extraheader=AUTHORIZATION: basic eA==\n'), true);
   assert.equal(gitConfigLeaks(`file:.git/config\tremote.origin.url=https://x-access-token:${'a'.repeat(36)}@github.com/x\n`), true);
   assert.equal(gitConfigLeaks(`command line:\turl.x.insteadof=ghs_${'A'.repeat(36)}\n`), true);

@@ -1,6 +1,6 @@
-# Template of the holdout's caller workflow (decision 4 of ncksol/ai_tools#163). Copy it to
-# .github/workflows/eval.yml in the private holdout and replace PIN_SHA with the full ai_tools commit SHA you have
-# reviewed (evals/wintermute/README.md, "eval-run"). It only passes inputs and secrets: caller-level env doesn't
+# Template of the holdout's caller workflow. Copy it to .github/workflows/eval.yml in the private holdout and
+# replace PIN_SHA with the full ncksol/wintermute commit SHA you have reviewed (evals/README.md, "eval-run").
+# It only passes inputs and secrets: caller-level env doesn't
 # reach a reusable workflow.
 
 name: eval
@@ -9,11 +9,11 @@ on:
   workflow_dispatch:
     inputs:
       sha:
-        description: Full ai_tools commit SHA to evaluate
+        description: Full ncksol/wintermute commit SHA to evaluate
         type: string
         required: true
       pr:
-        description: ai_tools PR number whose head is the SHA (empty for a commit on main)
+        description: ncksol/wintermute PR number whose head is the SHA (empty for a commit on main)
         type: string
         required: false
         default: ''
@@ -48,7 +48,7 @@ jobs:
   eval:
     permissions:
       contents: write
-    uses: ncksol/ai_tools/.github/workflows/eval-run.yml@PIN_SHA
+    uses: ncksol/wintermute/.github/workflows/eval-run.yml@PIN_SHA
     with:
       sha: ${{ inputs.sha }}
       pr: ${{ inputs.pr }}
@@ -58,4 +58,4 @@ jobs:
       baseline: ${{ inputs.baseline }}
     secrets:
       COPILOT_EVAL_PAT: ${{ secrets.COPILOT_EVAL_PAT }}
-      AI_TOOLS_COMMENT_PAT: ${{ secrets.AI_TOOLS_COMMENT_PAT }}
+      WINTERMUTE_COMMENT_PAT: ${{ secrets.WINTERMUTE_COMMENT_PAT }}

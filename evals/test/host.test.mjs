@@ -21,7 +21,7 @@ test('host setup failures retain scanned diagnostics outside the checkout and fa
     const root = path.join(tmp, 'results');
     const run = spawnSync(process.execPath, ['--no-warnings', path.join(ROOT, 'scripts/run-host.mjs')], {
       encoding: 'utf8', env: { ...process.env, PATH: `${tmp}:${process.env.PATH}`, COPILOT_EVAL_PAT: '',
-        AI_TOOLS_REF: '0'.repeat(40), PLUGIN_SOURCE: ROOT, EVAL_RESULTS_ROOT: root,
+        EVAL_INPUT_SHA: '0'.repeat(40), PLUGIN_SOURCE: ROOT, EVAL_RESULTS_ROOT: root,
         GITHUB_RUN_ID: '12345', GITHUB_RUN_ATTEMPT: '1', GITHUB_OUTPUT: '', GITHUB_STEP_SUMMARY: '',
         EVAL_TASK: 'smoke', EVAL_TRIAL: '1', EVAL_ARM: 'test' },
     });
@@ -56,11 +56,11 @@ fs.writeFileSync(path.join(out, '${RETIRED_PACK}'), process.env.FAKE_PACK);
 console.log('${CAPTURE_DONE}');
 `, { mode: 0o700 });
     const src = path.join(tmp, 'src');
-    fs.mkdirSync(path.join(src, 'ghcp/plugins/wintermute'), { recursive: true });
-    fs.writeFileSync(path.join(src, 'ghcp/plugins/wintermute/plugin.json'), '{"version":"0.0.0"}');
+    fs.mkdirSync(path.join(src, 'plugin'), { recursive: true });
+    fs.writeFileSync(path.join(src, 'plugin/plugin.json'), '{"version":"0.0.0"}');
     const agent = '---\ndescription: Test core\n---\nCore prompt snapshot.\n';
-    fs.mkdirSync(path.join(src, 'ghcp/plugins/wintermute/com.github.copilot/agents'), { recursive: true });
-    fs.writeFileSync(path.join(src, 'ghcp/plugins/wintermute/com.github.copilot/agents/wintermute-core.agent.md'), agent);
+    fs.mkdirSync(path.join(src, 'plugin/com.github.copilot/agents'), { recursive: true });
+    fs.writeFileSync(path.join(src, 'plugin/com.github.copilot/agents/wintermute-core.agent.md'), agent);
     const git = (...args) => execFileSync('git', ['-C', src, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid',
       '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8' }).trim();
     execFileSync('git', ['init', '-q', src]);
@@ -77,7 +77,7 @@ console.log('${CAPTURE_DONE}');
       const root = path.join(tmp, 'results');
       const run = spawnSync(process.execPath, ['--no-warnings', path.join(ROOT, 'scripts/run-host.mjs')], {
         encoding: 'utf8', env: { ...process.env, PATH: `${tmp}:${process.env.PATH}`, FAKE_WS: ws, FAKE_PACK: pack,
-          COPILOT_EVAL_PAT: 'github_pat_' + 'a'.repeat(75), AI_TOOLS_REF: git('rev-parse', 'HEAD'), PLUGIN_SOURCE: src,
+          COPILOT_EVAL_PAT: 'github_pat_' + 'a'.repeat(75), EVAL_INPUT_SHA: git('rev-parse', 'HEAD'), PLUGIN_SOURCE: src,
           EVAL_RESULTS_ROOT: root, GITHUB_RUN_ID: `2000${i}`, GITHUB_RUN_ATTEMPT: '1', GITHUB_OUTPUT: '', GITHUB_STEP_SUMMARY: '',
           EVAL_TASK: 'smoke', EVAL_TRIAL: '1', EVAL_ARM: 'test', EVAL_PREFLIGHT: '1' },
       });

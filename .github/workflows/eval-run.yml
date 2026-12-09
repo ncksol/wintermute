@@ -1,13 +1,13 @@
 name: eval-run
 
-# Scored Wintermute eval runs, called only by the private holdout's caller workflow (evals/wintermute/holdout-caller.yml)
+# Scored Wintermute eval runs, called only by the private holdout's caller workflow (evals/holdout-caller.yml)
 # pinned by full SHA. The holdout's GITHUB_TOKEN and runners run it. Logic lives in tested scripts under
-# evals/wintermute/; this file only wires them. README: evals/wintermute/README.md, "eval-run".
+# evals/; this file only wires them. README: evals/README.md, "eval-run".
 #
 # Trust: the gate, report and reject jobs run pinned code only and never check out `sha`. The run job checks out `sha`,
-# but its code runs only inside the trial and verifier containers. The run job never sees AI_TOOLS_COMMENT_PAT, and the
+# but its code runs only inside the trial and verifier containers. The run job never sees WINTERMUTE_COMMENT_PAT, and the
 # report job reads the run job's records as untrusted data. The gate has no permissions: until it has proven the pin,
-# its token can't read the holdout, and it reads ai_tools as public data. A gate decision can go stale (a queued job, or
+# its token can't read the holdout, and it reads ncksol/wintermute as public data. A gate decision can go stale (a queued job, or
 # a rerun after the PR moved on), so each protected job checks it again first: a run job repeats the whole decision
 # before it touches `sha`, the holdout or the model PAT; the report and reject jobs repeat the pin's proof before they
 # touch the holdout, a write token or the comment PAT. The run and report jobs make that check anonymously, before
@@ -21,11 +21,11 @@ on:
   workflow_call:
     inputs:
       sha:
-        description: Full ai_tools commit SHA to evaluate
+        description: Full ncksol/wintermute commit SHA to evaluate
         type: string
         required: true
       pr:
-        description: ai_tools PR number whose head is `sha`; empty for a commit on main
+        description: ncksol/wintermute PR number whose head is `sha`; empty for a commit on main
         type: string
         required: false
         default: ''
@@ -51,7 +51,7 @@ on:
     secrets:
       COPILOT_EVAL_PAT:
         required: false
-      AI_TOOLS_COMMENT_PAT:
+      WINTERMUTE_COMMENT_PAT:
         required: false
 
 permissions: {}
@@ -80,7 +80,7 @@ jobs:
       - name: Fetch the pinned kit without a token
         run: |
           git init -q kit
-          git -C kit fetch -q --depth 1 --no-tags https://github.com/ncksol/ai_tools.git "$EVAL_PIN_SHA"
+          git -C kit fetch -q --depth 1 --no-tags https://github.com/ncksol/wintermute.git "$EVAL_PIN_SHA"
           git -C kit checkout -q --detach FETCH_HEAD
           [[ "$(git -C kit rev-parse HEAD)" == "$EVAL_PIN_SHA" ]]
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
@@ -97,7 +97,7 @@ jobs:
           EVAL_INPUT_BASELINE: ${{ inputs.baseline }}
           EVAL_WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           GH_TOKEN: ${{ github.token }}
-        run: node kit/evals/wintermute/scripts/gate.mjs
+        run: node kit/evals/scripts/gate.mjs
 
   run:
     needs: gate
@@ -113,7 +113,7 @@ jobs:
       max-parallel: 1
       matrix: ${{ fromJSON(needs.gate.outputs.matrix) }}
     env:
-      KIT: ${{ github.workspace }}/pinned/evals/wintermute
+      KIT: ${{ github.workspace }}/pinned/evals
       EVAL_KEY: ${{ matrix.key }}
       EVAL_MODE: ${{ inputs.mode }}
       # The gate's canonical task list, not the raw input.
@@ -123,7 +123,6 @@ jobs:
       EVAL_INPUT_SHA: ${{ inputs.sha }}
       EVAL_HOLDOUT_SHA: ${{ github.sha }}
       EVAL_BASELINE: ${{ inputs.baseline }}
-      AI_TOOLS_REF: ${{ inputs.sha }}
       PLUGIN_SOURCE: ${{ github.workspace }}/source
       WINTERMUTE_EVAL_RUN: '1'
     steps:
@@ -139,7 +138,7 @@ jobs:
       - name: Fetch the pinned kit without a token
         run: |
           git init -q pinned
-          git -C pinned fetch -q --depth 1 --no-tags https://github.com/ncksol/ai_tools.git "$EVAL_PIN_SHA"
+          git -C pinned fetch -q --depth 1 --no-tags https://github.com/ncksol/wintermute.git "$EVAL_PIN_SHA"
           git -C pinned checkout -q --detach FETCH_HEAD
           [[ "$(git -C pinned rev-parse HEAD)" == "$EVAL_PIN_SHA" ]]
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
@@ -161,13 +160,13 @@ jobs:
       - name: Check out the commit under test
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: ncksol/ai_tools
+          repository: ncksol/wintermute
           ref: ${{ inputs.sha }}
           path: source
           persist-credentials: false
           sparse-checkout: |
-            ghcp/plugins/wintermute
-            evals/wintermute/tasks
+            plugin
+            evals/tasks
       - name: Check out the hidden files
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -287,7 +286,7 @@ jobs:
       - name: Fetch the pinned kit without a token
         run: |
           git init -q kit
-          git -C kit fetch -q --depth 1 --no-tags https://github.com/ncksol/ai_tools.git "$EVAL_PIN_SHA"
+          git -C kit fetch -q --depth 1 --no-tags https://github.com/ncksol/wintermute.git "$EVAL_PIN_SHA"
           git -C kit checkout -q --detach FETCH_HEAD
           [[ "$(git -C kit rev-parse HEAD)" == "$EVAL_PIN_SHA" ]]
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
@@ -301,7 +300,7 @@ jobs:
         id: recheck
         env:
           EVAL_WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
-        run: node kit/evals/wintermute/scripts/gate.mjs recheck --pin-only
+        run: node kit/evals/scripts/gate.mjs recheck --pin-only
       - name: Check out the holdout's baselines
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -318,15 +317,15 @@ jobs:
           merge-multiple: true
       - name: Build the report
         id: build
-        run: node kit/evals/wintermute/scripts/report.mjs build --records records --holdout holdout --out report
+        run: node kit/evals/scripts/report.mjs build --records records --holdout holdout --out report
       - name: Commit the record to the results branch
         if: ${{ always() && steps.recheck.outcome == 'success' && steps.build.outcome == 'success' }}
-        run: node kit/evals/wintermute/scripts/report.mjs publish --holdout holdout --out report
+        run: node kit/evals/scripts/report.mjs publish --holdout holdout --out report
       - name: Post the comment
         if: ${{ always() && steps.recheck.outcome == 'success' && steps.build.outcome == 'success' }}
         env:
-          GH_TOKEN: ${{ secrets.AI_TOOLS_COMMENT_PAT }}
-        run: node kit/evals/wintermute/scripts/report.mjs comment --out report
+          GH_TOKEN: ${{ secrets.WINTERMUTE_COMMENT_PAT }}
+        run: node kit/evals/scripts/report.mjs comment --out report
 
   # An input the proven pin rejected: one comment with the fixed code, and nothing else. Job permissions can't be
   # conditional, so this is its own job with no permissions at all: its GITHUB_TOKEN can't read the holdout's contents
@@ -354,7 +353,7 @@ jobs:
       - name: Fetch the pinned kit without a token
         run: |
           git init -q kit
-          git -C kit fetch -q --depth 1 --no-tags https://github.com/ncksol/ai_tools.git "$EVAL_PIN_SHA"
+          git -C kit fetch -q --depth 1 --no-tags https://github.com/ncksol/wintermute.git "$EVAL_PIN_SHA"
           git -C kit checkout -q --detach FETCH_HEAD
           [[ "$(git -C kit rev-parse HEAD)" == "$EVAL_PIN_SHA" ]]
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
@@ -364,13 +363,13 @@ jobs:
         env:
           EVAL_WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           GH_TOKEN: ${{ github.token }}
-        run: node kit/evals/wintermute/scripts/gate.mjs recheck --pin-only
+        run: node kit/evals/scripts/gate.mjs recheck --pin-only
       - name: Render the rejection
-        run: node kit/evals/wintermute/scripts/report.mjs reject --out report
+        run: node kit/evals/scripts/report.mjs reject --out report
       - name: Post the comment
         env:
-          GH_TOKEN: ${{ secrets.AI_TOOLS_COMMENT_PAT }}
-        run: node kit/evals/wintermute/scripts/report.mjs comment --out report
+          GH_TOKEN: ${{ secrets.WINTERMUTE_COMMENT_PAT }}
+        run: node kit/evals/scripts/report.mjs comment --out report
       - name: End the run as rejected
         if: ${{ always() }}
         env:

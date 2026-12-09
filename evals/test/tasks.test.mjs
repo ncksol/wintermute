@@ -66,11 +66,18 @@ test('hanging candidate code and output overflow are graded verifier failures, n
 
 test('a verifier image that cannot start is infrastructure, not a candidate failure', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'eval-verifier-start-'));
+  const savedPath = process.env.PATH;
   try {
     const tree = path.join(tmp, 'tree'), tests = path.join(tmp, 'tests');
     fs.mkdirSync(tree); fs.mkdirSync(tests);
     fs.writeFileSync(path.join(tests, 'hidden.mjs'), 'import test from "node:test"; test("real", () => {});');
-    // Docker rejects this name before any image pull or network access.
-    assert.throws(() => verifyTree(tree, tests, { expectedTests: 1, image: 'INVALID IMAGE' }), /reporter missing|could not start|ENOENT/i);
-  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+    fs.writeFileSync(path.join(tmp, 'docker'), '#!/bin/sh\ncase "$1" in\n' +
+      'run) echo "invalid reference format" >&2; exit 125 ;;\n' +
+      'rm) echo "No such container" >&2; exit 1 ;;\n*) exit 2 ;;\nesac\n', { mode: 0o700 });
+    process.env.PATH = tmp;
+    assert.throws(() => verifyTree(tree, tests, { expectedTests: 1, image: 'INVALID IMAGE' }), /reporter missing: invalid reference format/i);
+  } finally {
+    if (savedPath === undefined) delete process.env.PATH; else process.env.PATH = savedPath;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

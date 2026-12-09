@@ -1,13 +1,14 @@
 # Wintermute eval
 
-The eval kit for the Wintermute plugin in this repository (`ghcp/plugins/wintermute/`).
+The eval kit for the Wintermute plugin in this repository (`plugin/`).
 A trial runs the pinned Copilot App headless in an ephemeral container, gives the
 plugin's orchestrator a fixed task, and grades the swarm's trace, cost, time and
 the task's hidden tests. The task gets only a local git repository and a bare
 origin. The eval reads the plugin from the same checkout as the kit, so one PR
-can change both: `run-host` tests `ghcp/plugins/wintermute/` in the checkout
-that holds the kit, at the commit `AI_TOOLS_REF` names. `PLUGIN_SOURCE` names a
-different checkout instead.
+can change both: `run-host` tests `plugin/` in the checkout that holds the kit,
+at the commit `EVAL_INPUT_SHA` names. `PLUGIN_SOURCE` names a different checkout
+instead. The trial installs the copy from a local marketplace inside the
+container, not from either public marketplace.
 
 Hidden tests, reference solutions, baselines, results and transcripts are not in
 this repository. They are kept in a private holdout repository, and scored trials
@@ -106,6 +107,9 @@ pin: commit it as `image-pin.json` in a PR. The tag is only a label: a second
 dispatch on the same commit overwrites it. Runs pull only the digest in
 `image-pin.json`, never a tag, so an overwritten tag can't change what a run
 uses. The package must be public for the anonymous pull, which can't be undone.
+To publish from this repository, link the GHCR package to `ncksol/wintermute`
+and grant this repository write access under Manage Actions access. This does
+not change the active pin or require a rebuild while its digest is available.
 
 ## Model credential
 
@@ -294,25 +298,26 @@ task inputs come from the input `sha`. The workflow file only wires scripts unde
 ### Caller setup
 
 Copy `holdout-caller.yml` to `.github/workflows/eval.yml` in the holdout and
-replace `PIN_SHA` with the full `ai_tools` commit you have reviewed. It is
-`workflow_dispatch` only. Its inputs are `sha`, `pr` (the `ai_tools` PR whose
-head is `sha`, or empty for a commit on `main`), `mode` (`check` or `trials`),
+replace `PIN_SHA` with the full `ncksol/wintermute` commit you have reviewed.
+It is `workflow_dispatch` only. Its inputs are `sha`, `pr` (the
+`ncksol/wintermute` PR whose head is `sha`, or empty for a commit on `main`),
+`mode` (`check` or `trials`),
 `tasks`, `trials` (1-5) and `baseline`. It runs one eval at a time
 (concurrency group `wintermute-eval`). Store two holdout repository secrets.
 The caller passes them by name, because `secrets: inherit` doesn't cross
 accounts:
 
 - `COPILOT_EVAL_PAT`: see "Model credential".
-- `AI_TOOLS_COMMENT_PAT`: a fine-grained PAT from `ncksol` for `ncksol/ai_tools`
+- `WINTERMUTE_COMMENT_PAT`: a fine-grained PAT from `ncksol` for `ncksol/wintermute`
   only, with Issues: write and Pull requests: write. Pull requests: write is
   needed to comment on a PR, and also allows reviews.
 
 Caller-level `env` doesn't reach a reusable workflow, so everything goes in as
 inputs and secrets. In the holdout's Actions settings, allow only
-GitHub-authored actions and `ncksol/ai_tools` workflows. Every action
+GitHub-authored actions and `ncksol/wintermute` workflows. Every action
 `eval-run` and `eval-image` use is GitHub-authored and pinned by full SHA. To
 move the pin, read the hand-off (the new `main` SHA, the PRs since the old pin,
-and `git diff --name-only <old> <new> -- .github/workflows evals/wintermute`),
+and `git diff --name-only <old> <new> -- .github/workflows evals`),
 then edit `PIN_SHA` in the browser. To test a PR that changes host code, pin
 its head after reading its diff, and pin `main` again after it merges.
 
@@ -321,10 +326,10 @@ its head after reading its diff, and pin `main` again after it merges.
 - **gate** (`scripts/gate.mjs`, `permissions: {}`, no secret) validates the
   inputs and proves two commits, the pin first. Until the pin is proven, its
   token can't read the holdout: it fetches the pinned kit without a token and
-  reads `ncksol/ai_tools` as public data, falling back to anonymous API reads if
+  reads `ncksol/wintermute` as public data, falling back to anonymous API reads if
   GitHub refuses the empty token. Each commit must be on `main`
   or be the current head of an open PR whose head repository is
-  `ncksol/ai_tools`. For `sha`, that PR is the one in `pr`; with `pr` set, the
+  `ncksol/wintermute`. For `sha`, that PR is the one in `pr`; with `pr` set, the
   PR rules apply even to a commit on `main`. "On `main`" is checked in a fresh
   bare clone of `main`'s full history (`merge-base --is-ancestor`). It is not a
   partial clone, so a fork commit can't be fetched by its SHA. "Head of an open
@@ -336,12 +341,12 @@ its head after reading its diff, and pin `main` again after it merges.
   the gate's canonical list (its `tasks` output), not the raw input.
   `baseline` needs `mode=trials`, no `pr`, and both commits on `main`. A
   rejection comment, and the report of a run without `pr`, go to the
-  `trackingIssue` in `eval-run.json` at the pinned commit (currently
-  [#170](https://github.com/ncksol/ai_tools/issues/170)). If it is `null`,
-  those runs post no comment.
+  `trackingIssue` in `eval-run.json` at the pinned commit. Set it to an issue
+  number in `ncksol/wintermute` to receive those comments; leave it `null` to
+  skip them.
 - **run**: one matrix job per task and trial (`<task>_<trial>`), or one `check`
   job. It runs only when the gate accepts the inputs. It has `contents: read`
-  and `COPILOT_EVAL_PAT`; it never sees `AI_TOOLS_COMMENT_PAT`. Jobs run one at
+  and `COPILOT_EVAL_PAT`; it never sees `WINTERMUTE_COMMENT_PAT`. Jobs run one at
   a time and time out at 180 minutes, so a trial's worst case (two attempts
   that share one 45-minute cap, each with the host's 15-minute stop pad, plus
   setup) fits the 6-hour job limit. A rerun of a failed job uses the same
@@ -372,7 +377,7 @@ code in its summary: a run job's record then says `host_error` (trials) or
 `check_failed` (check), and the report and reject jobs post nothing.
 
 The report job's recheck refuses the pin only when it is neither on `main` nor
-the head of an open PR from `ncksol/ai_tools`. With a PR head as the pin, that
+the head of an open PR from `ncksol/wintermute`. With a PR head as the pin, that
 happens when a push moves the PR on, or the PR closes, before the report job
 ends, unless a merge put the pinned commit itself into `main`'s history (a merge
 commit does; a squash or rebase merge doesn't). The recheck then answers
@@ -386,7 +391,7 @@ The run job first fetches the pinned kit and repeats the gate's decision, all
 without its token: the fetch, the Node setup (`token: ''`) and the decision's
 API reads are anonymous reads of the public repository. Only then does it check
 out the input `sha` (only
-`ghcp/plugins/wintermute` and `evals/wintermute/tasks`) and the holdout's
+`plugin/` and `evals/tasks/`) and the holdout's
 `tasks/`, all without persisted credentials. Then:
 
 1. `scripts/stage.mjs` builds each requested task in the pinned kit. The task
@@ -593,8 +598,9 @@ instructions for the plugin that trial actually ran allow, a check passes when t
 it; it fails only on a proven breach, and an infrastructure stop never counts
 against the agent.
 
-Model policy. The host records `source.aiToolsRef`, `pluginVersion`
-and `pluginHash` in each `run-result.json`. It also retains
+Model policy. The host records the plugin checkout SHA as `source.aiToolsRef`
+in each `run-result.json`, alongside `pluginVersion` and `pluginHash`.
+The SHA field keeps its original name so older records still grade. The host also retains
 `wintermute-core.agent.md` from the same plugin copy that the container receives,
 with its SHA-256 in `source.coreAgentSha256`. The grader verifies that checksum
 before reading the file's `Pinned models:` list. This is host-side evidence;
