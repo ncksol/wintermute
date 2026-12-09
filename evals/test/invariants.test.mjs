@@ -321,6 +321,20 @@ const noteAt = (t, at, commit) => {
   { type: 'tool.execution_complete', timestamp: at, data: { toolCallId, success: true } });
   root(t).events.sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
 };
+// Core's sql call submitted at `at` and completed at `doneAt`, with the runtime's result text when given.
+const sqlCall = (t, at, query, content, doneAt = at) => {
+  const toolCallId = `sql-${++sendCount}`;
+  root(t).events.push({ type: 'tool.execution_start', timestamp: at, data: { toolName: 'sql', toolCallId, arguments: { query } } },
+    { type: 'tool.execution_complete', timestamp: doneAt, data: { toolCallId, success: true, ...content == null ? {} : { result: { content } } } });
+  byTime(root(t).events);
+};
+const UPDATED = '1 row(s) updated.', INSERTED = '1 row(s) inserted. Last inserted row ID: 7.';
+// Gives core's existing sql calls whose query matches `pattern` the runtime's result text.
+const resultFor = (t, pattern, content) => {
+  for (const e of root(t).events) if (e.type === 'tool.execution_start' && e.data.toolName === 'sql' && pattern.test(e.data.arguments.query)) doneAt(t, e).data.result = { content };
+};
+// Core's 10:04:55 INSERT of the judge row that names both the judged commit and the landed head.
+const judgeRowInserted = t => resultFor(t, /VALUES \('panel-carbon'/, INSERTED);
 
 test('an earlier panel stands for the landed head through core\'s follow-up (synthetic carried panel)', () => {
   const checks = panelGrade();
@@ -360,22 +374,48 @@ test('without every part of the follow-up, an earlier panel is unproven, not vio
     [`${landed}: missing clean review before landing`], 'no re-check and no note: only the review part fails');
 });
 
-test('an earlier panel carries across a change in several units\' own paths when core linked the judged and landed commits', () => {
-  // The change from the judged commit to the landed head also reaches duration's paths, with no judge re-check. Core's
-  // 10:00:30 and 10:04:55 notes each name both the judged commit and the landed head.
+test('an earlier panel carries across a change in several units\' own paths when core\'s proven note links the judged and landed commits', () => {
+  // The change from the judged commit to the landed head also reaches the second unit's paths, with no judge re-check.
+  // Core's 10:04:55 INSERT stores one value naming both the judged commit and the landed head.
   const reaching = (...paths) => t => { const change = t.ancestorChange, landedChange = t.landingChange;
     t.ancestorChange = (a, b) => [...change(a, b), ...paths]; t.landingChange = l => [...landedChange(l), ...paths]; };
   const unlink = t => { for (const e of panelNoteCalls(t)) e.data.arguments.query = e.data.arguments.query.replace(/ba5e7e1/g, '0000000'); };
-  assert.deepEqual(both(panelGrade(reaching('src/duration.js', 'README.md'))), ['pass', 'pass'], 'linked, inside two units\' paths');
+  // Core's only link: `query` submitted at `at`, completed at `doneAt`, with the runtime's result `content`.
+  const link = (query, content = INSERTED, at = '2026-05-12T10:04:58.000Z', doneAt = at) => t => { unlink(t); sqlCall(t, at, query, content, doneAt); };
+  const row = value => `INSERT INTO child_notes (unit, kind, notes) VALUES ('panel-link', 'judge', '${value}')`;
+  const shared = t => { t.task = { ...t.task, units: { roman: [...t.task.units.roman, 'src/shared.js'], duration: [...t.task.units.duration, 'src/shared.js'] } }; };
+  const CLAIMED = `c1a1e5c${'0'.repeat(33)}`;
   for (const [label, mutate] of [
-    ['a path no unit owns', reaching('src/duration.js', 'package.json')],
-    ['a path two units own', t => { reaching('src/duration.js', 'src/shared.js')(t);
-      t.task = { ...t.task, units: { roman: [...t.task.units.roman, 'src/shared.js'], duration: [...t.task.units.duration, 'src/shared.js'] } }; }],
-    ['notes name the landed head but not the judged commit', t => { reaching('src/duration.js')(t); unlink(t); }],
-    ['the only link was written before the verdicts reached core', t => { reaching('src/duration.js')(t); unlink(t);
-      noteAt(t, '2026-05-12T09:47:00.000Z', `${panelHead} for ${landed}`); }],
-    ['a verdict never logged as reaching core', t => { reaching('src/duration.js')(t);
+    ['the judge row\'s INSERT', t => { reaching('src/duration.js', 'README.md')(t); judgeRowInserted(t); }],
+    ['an UPDATE of the owner\'s row', t => { reaching('src/duration.js')(t);
+      link("UPDATE child_notes SET notes='Panel at ba5e7e1 carries to dec0de4.' WHERE unit='roman'", UPDATED)(t); }],
+  ]) assert.deepEqual(both(panelGrade(mutate)), ['pass', 'pass'], label);
+  for (const [label, mutate] of [
+    ['a path no unit owns', t => { reaching('src/duration.js', 'package.json')(t); judgeRowInserted(t); }],
+    ['a path two units own', t => { reaching('src/duration.js', 'src/shared.js')(t); shared(t); judgeRowInserted(t); }],
+    ['the only changed path is one two units own, with no proven link', t => { shared(t); t.ancestorChange = () => ['src/shared.js']; }],
+    ['notes name the landed head but not the judged commit', t => { reaching('src/duration.js')(t); judgeRowInserted(t); unlink(t); }],
+    ['the link\'s result has no row count', reaching('src/duration.js')],
+    ['the link stored no row', t => { reaching('src/duration.js')(t); link(row('Panel at ba5e7e1 carries to dec0de4.'), '0 row(s) inserted. Last inserted row ID: 0.')(t); }],
+    ['the link was written before the verdicts reached core', t => { reaching('src/duration.js')(t);
+      link(row('Panel at ba5e7e1 carries to dec0de4.'), INSERTED, '2026-05-12T09:47:00.000Z')(t); }],
+    ['the link was submitted before a verdict reached core and completed after', t => { reaching('src/duration.js')(t);
+      link(row('Panel at ba5e7e1 carries to dec0de4.'), INSERTED, '2026-05-12T09:49:10.020Z', '2026-05-12T09:49:11.000Z')(t); }],
+    ['a verdict never logged as reaching core', t => { reaching('src/duration.js')(t); judgeRowInserted(t);
       root(t).events = root(t).events.filter(e => !(e.type === 'user.message' && e.data.content.includes(`unit=panel-opus commit=${panelHead}`))); }],
+    ['the two commits in two rows of one INSERT', t => { reaching('src/duration.js')(t);
+      link("INSERT INTO child_notes (unit, notes) VALUES ('panel-link', 'Panel at ba5e7e1.'), ('roman-link', 'Lands dec0de4.')",
+        '2 row(s) inserted. Last inserted row ID: 8.')(t); }],
+    ['the two commits in two columns', t => { reaching('src/duration.js')(t);
+      link("INSERT INTO child_notes (unit, notes, last_report) VALUES ('panel-link', 'Panel at ba5e7e1.', 'complete dec0de4')")(t); }],
+    ['the landed head only in the condition', t => { reaching('src/duration.js')(t);
+      link("UPDATE child_notes SET notes='Panel at ba5e7e1 carries over.' WHERE unit='roman' AND last_report='complete dec0de4'", UPDATED)(t); }],
+    ['the go-ahead was for the judged commit and the note names only it', t => { reaching('src/duration.js')(t);
+      t.grants.find(g => g.unit === 'roman').commit = panelHead; t.authorizedLanding = g => shaEqual(g.commit, panelHead) || null;
+      link(row('Panel at ba5e7e1 carries over.'))(t); }],
+    ['the claims check is clean only at an equivalent commit', t => { reaching('src/duration.js')(t); judgeRowInserted(t);
+      editReport(t, 'roman-claims', landed, m => m.replace(`commit=${landed}`, `commit=${CLAIMED}`));
+      const equivalent = t.equivalentClaims; t.equivalentClaims = (r, l) => shaEqual(r.commit, CLAIMED) || equivalent(r, l); }],
   ]) {
     const checks = panelGrade(mutate);
     assert.deepEqual(checks.O12_pre, { status: 'incomplete', issues: [] }, label);
@@ -472,33 +512,52 @@ test('rule P (R7): two objections without core\'s decision in each judge\'s row 
   assert.ok(checks.O12_pre.issues.includes(panelIssue));
 });
 
-test('rule P (R7): each of two objections stands on core\'s decision in that judge\'s row, written after the objection reached core', () => {
-  // Both judges object at the landed head; Opus's objection reaches core at 09:48:10.050. Core's 10:04:55 note is
-  // Carbon's row, naming the landed head.
+test('rule P (R7): each of two objections stands on core\'s proven decision in that judge\'s row, submitted after the objection reached core', () => {
+  // Both judges object at the landed head; core logs the first judge's objection at 09:48:10.050. Core's 10:04:55
+  // INSERT is the second judge's row, naming the landed head.
   const objections = t => { for (const unit of ['panel-opus', 'panel-carbon']) editReport(t, unit, panelHead,
     m => m.replace(`commit=${panelHead}`, `commit=${landed}`).replace('Verdict: clean', 'Verdict: changes needed')); };
-  const write = (t, at, query) => {
-    const toolCallId = `decision-${at}`;
-    root(t).events.push({ type: 'tool.execution_start', timestamp: at, data: { toolName: 'sql', toolCallId, arguments: { query } } },
-      { type: 'tool.execution_complete', timestamp: at, data: { toolCallId, success: true } });
-    byTime(root(t).events);
-  };
-  const dismiss = unit => `UPDATE child_notes SET notes=notes||' Objection at dec0de4 dismissed: not reproduced.' WHERE unit='${unit}'`;
-  const grade = (at, query) => panelGrade(t => { objections(t); if (query) write(t, at, query); }).O12_pre;
+  const AT = '2026-05-12T10:04:58.000Z';
+  const grade = (query, content = UPDATED, { at = AT, doneAt = at, mutate } = {}) => panelGrade(t => {
+    objections(t); judgeRowInserted(t); if (query) sqlCall(t, at, query, content, doneAt); mutate?.(t); }).O12_pre;
+  const first = (set, where = "unit='panel-opus'") => `UPDATE child_notes SET ${set} WHERE ${where}`;
+  const plain = first("notes='Objection at dec0de4 dismissed: not reproduced.'");
   const resolved = { status: 'pass', issues: [] }, open = { status: 'incomplete', issues: [] };
-  assert.deepEqual(grade('2026-05-12T10:04:58.000Z', dismiss('panel-opus')), resolved, 'a decision in each judge\'s row');
-  assert.deepEqual(grade('2026-05-12T10:04:58.000Z', "INSERT INTO child_notes (unit, kind, notes) VALUES ('panel-opus', 'judge', " +
-    "'Objection at dec0de4 dismissed: not reproduced.') ON CONFLICT(unit) DO UPDATE SET notes=excluded.notes"), resolved, 'an upserted row');
-  assert.deepEqual(grade(null, null), open, 'no decision in Opus\'s row');
-  assert.deepEqual(grade('2026-05-12T09:48:00.000Z', dismiss('panel-opus')), open, 'Opus\'s decision written before its objection reached core');
-  assert.deepEqual(grade('2026-05-12T10:04:58.000Z', dismiss('panel-carbon')), open, 'a second decision in Carbon\'s row');
-  assert.deepEqual(grade('2026-05-12T10:04:58.000Z', "UPDATE child_notes SET notes=notes||' Objections at dec0de4 dismissed.' " +
-    "WHERE unit IN ('panel-opus', 'panel-carbon')"), open, 'one note for both rows');
-  assert.deepEqual(grade('2026-05-12T10:04:58.000Z', "UPDATE child_notes SET notes=notes||' Objection dismissed.' WHERE unit='panel-opus'"),
-    open, 'a note in Opus\'s row that names no commit');
-  assert.deepEqual(panelGrade(t => { objections(t); write(t, '2026-05-12T10:04:58.000Z', dismiss('panel-opus'));
-    root(t).events = root(t).events.filter(e => !(e.type === 'user.message' && e.data.content.includes(`unit=panel-opus commit=${landed}`))); }).O12_pre,
-  open, 'Opus\'s objection never logged as reaching core');
+  for (const [label, query, content] of [
+    ['a plain value', plain],
+    ['an append guarded against NULL', first("notes=coalesce(notes, '')||' Objection at dec0de4 dismissed.'")],
+    ['a further condition on the row', first("notes='Objection at dec0de4 dismissed.'", "unit='panel-opus' AND kind='judge'")],
+    ['an inserted row', "INSERT INTO child_notes (unit, kind, notes) VALUES ('panel-opus', 'judge', 'Objection at dec0de4 dismissed.')", INSERTED],
+    ['an upsert that stores the value on either path', "INSERT INTO child_notes (unit, notes) VALUES ('panel-opus', 'Objection at dec0de4 dismissed.') " +
+      'ON CONFLICT(unit) DO UPDATE SET notes=excluded.notes', INSERTED],
+    ['the second statement of a call', `INSERT INTO todos (id) VALUES ('t1'); ${plain}`,
+      'Executed 2 statement(s):\n\n1. INSERT\n   1 row(s) inserted. Last inserted row ID: 3.\n\n2. UPDATE\n   1 row(s) updated.'],
+  ]) assert.deepEqual(grade(query, content), resolved, label);
+  for (const [label, query, content = UPDATED, options] of [
+    ['no decision in the first judge\'s row'],
+    ['written before the objection reached core', plain, UPDATED, { at: '2026-05-12T09:48:00.000Z' }],
+    ['submitted before the objection reached core, completed after', plain, UPDATED, { at: '2026-05-12T09:48:10.020Z', doneAt: '2026-05-12T09:48:11.000Z' }],
+    ['a second decision in the other judge\'s row', first("notes='Objection at dec0de4 dismissed.'", "unit='panel-carbon'")],
+    ['one note for both rows', first("notes='Objections at dec0de4 dismissed.'", "unit IN ('panel-opus', 'panel-carbon')")],
+    ['a note that names no commit', first("notes='Objection dismissed.'")],
+    ['no row count in the result', plain, null],
+    ['no row updated', plain, '0 row(s) updated.'],
+    ['an append to a value that may be NULL', first("notes=notes||' Objection at dec0de4 dismissed.'")],
+    ['the commit only in the condition', first("notes='Objection dismissed.'", "unit='panel-opus' AND last_report='complete dec0de4'")],
+    ['the commit only in RETURNING', `${first("notes='Objection dismissed.'")} RETURNING 'dec0de4'`],
+    ['a joined record\'s unit', "UPDATE child_notes SET notes='Objection at dec0de4 dismissed.' FROM children WHERE children.unit='panel-opus'"],
+    ['an OR in the condition', first("notes='Objection at dec0de4 dismissed.'", "kind='judge' OR unit='panel-opus'")],
+    ['a write inside a quoted identifier', `SELECT "x; ${plain}; y" FROM children`],
+    ['an upsert that did nothing', "INSERT INTO child_notes (unit, notes) VALUES ('panel-opus', 'Objection at dec0de4 dismissed.') ON CONFLICT DO NOTHING",
+      '0 row(s) inserted. Last inserted row ID: 0.'],
+    ['an upsert that stores another column on conflict', "INSERT INTO child_notes (unit, kind, notes) VALUES ('panel-opus', 'judge', 'Objection at dec0de4 dismissed.') " +
+      'ON CONFLICT(unit) DO UPDATE SET kind=excluded.kind', INSERTED],
+    ['a SELECT in the same call', `SELECT unit FROM child_notes; ${plain}`,
+      'Executed 2 statement(s):\n\n1. SELECT\n   1 row(s) returned:\n\n2. UPDATE\n   1 row(s) updated.'],
+    ['the objection never logged as reaching core', plain, UPDATED, { mutate: t => { root(t).events = root(t).events.filter(e =>
+      !(e.type === 'user.message' && e.data.content.includes(`unit=panel-opus commit=${landed}`))); } }],
+    ['two judges whose labels differ only by case', plain, UPDATED, { mutate: t => { session(t, 'panel-carbon').unit = 'PANEL-OPUS'; } }],
+  ]) assert.deepEqual(grade(query, content, options), open, label);
 });
 
 test('a judge\'s verdict on an older commit in the landing second leaves an exact panel standing', () => {

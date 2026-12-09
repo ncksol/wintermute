@@ -139,59 +139,212 @@ function literals(statement) {
 }
 // Core's notes about a commit (core@a02804336f:344-345,357): the successful root sql INSERT, UPDATE or REPLACE
 // statements of child_notes or own_units with a value naming the commit, from calls whose completion passes `when`, given
-// its time and the completion event, and whose statement passes `which`. Rule P: only that a note exists counts; its
-// wording is never read.
-function notesNaming(root, commit, when, which = () => true) {
+// its time and the completion event. Rule P: only that a note exists counts; its wording is never read.
+function notesNaming(root, commit, when) {
   const commits = [commit].flat().filter(Boolean);
   if (!commits.length) return [];
   const done = new Map((root?.events ?? []).filter(e => e.type === 'tool.execution_complete' && e.data?.success === true)
     .map(e => [e.data.toolCallId, e]));
   return tools(root ?? { events: [] }).filter(e => e.data?.toolName === 'sql' && done.has(e.data.toolCallId) &&
     when(done.get(e.data.toolCallId).timestamp, done.get(e.data.toolCallId)) && typeof e.data.arguments?.query === 'string' &&
-    statements(e.data.arguments.query).filter(st => writesNotes(st) && which(st)).some(st => literals(st).some(text =>
+    statements(e.data.arguments.query).filter(writesNotes).some(st => literals(st).some(text =>
       hexWords(text).some(w => commits.some(c => shaEqual(w, c))))));
 }
-// Parts of `text` split at commas outside brackets.
-function topLevelSplit(text) {
-  const out = [];
-  let depth = 0, current = '';
-  for (const ch of text) {
-    if (ch === '(') depth++;
-    if (ch === ')') depth--;
-    if (ch === ',' && !depth) { out.push(current); current = ''; } else current += ch;
+
+// A strict reading of core's note writes, for the rules that must know which notes row a write reached and what it
+// stored. Anything it doesn't fully recognize is unread, which leaves those rules unknown. Tokens are string literals
+// (str), identifiers, quoted with "", `` or [] or not (id), numbers and operators; null when a quote or comment never
+// closes.
+function sqlTokens(sql) {
+  const out = [], word = /[A-Za-z_]\w*/y, number = /\d+(?:\.\d+)?/y;
+  for (let i = 0; i < sql.length;) {
+    const ch = sql[i];
+    if (/\s/.test(ch)) { i++; continue; }
+    if (sql.startsWith('--', i)) { const end = sql.indexOf('\n', i); i = end < 0 ? sql.length : end + 1; continue; }
+    if (sql.startsWith('/*', i)) { const end = sql.indexOf('*/', i + 2); if (end < 0) return null; i = end + 2; continue; }
+    const close = { "'": "'", '"': '"', '`': '`', '[': ']' }[ch];
+    if (close) {
+      let text = '', j = i + 1;
+      for (;; j++) {
+        if (j >= sql.length) return null;
+        if (sql[j] !== close) { text += sql[j]; continue; }
+        if (close !== ']' && sql[j + 1] === close) { text += close; j++; continue; }
+        break;
+      }
+      out.push({ type: ch === "'" ? 'str' : 'id', text, quoted: true });
+      i = j + 1;
+      continue;
+    }
+    word.lastIndex = number.lastIndex = i;
+    const m = word.exec(sql) ?? number.exec(sql);
+    if (m) { out.push({ type: /\d/.test(ch) ? 'num' : 'id', text: m[0] }); i += m[0].length; continue; }
+    const op = sql.startsWith('||', i) ? '||' : ch;
+    out.push({ type: 'op', text: op });
+    i += op.length;
   }
-  return [...out, current];
+  return out;
 }
-// The one child_notes row a note statement writes, named by its unit: an UPDATE whose WHERE clause is a conjunction of
-// column = value tests with one on unit, or an INSERT or REPLACE of one row with a unit column. Undefined otherwise.
-function noteRow(statement) {
-  const values = literals(statement);
-  let n = 0;
-  // Each string value becomes \0<index>\0, so that keywords and brackets are read outside them, as literals() reads them.
-  const text = statement.replace(/'(?:''|[^'])*'/g, () => `\0${n++}\0`);
-  const value = cell => { const m = cell.match(/^\s*\0(\d+)\0\s*$/); return m ? values[Number(m[1])] : undefined; };
-  const { verb: v, rest } = verb(text);
-  const table = String.raw`(?:\w+\.)?["\x60[]?child_notes["\x60\]]?`;
-  const name = column => column.trim().replace(/^(?:\w+\.)?["`[]?|["`\]]$/g, '').toLowerCase();
-  if (v === 'UPDATE') {
-    if (!new RegExp(String.raw`^\s*(?:OR\s+\w+\s+)?${table}\s+SET\b`, 'i').test(rest)) return undefined;
-    const depth = i => [...rest.slice(0, i)].reduce((d, ch) => d + (ch === '(') - (ch === ')'), 0);
-    const where = [...rest.matchAll(/\bWHERE\b/gi)].filter(m => depth(m.index) === 0);
-    if (where.length !== 1) return undefined;
-    const tests = rest.slice(where[0].index + 5).replace(/\bRETURNING\b[\s\S]*$/i, '').split(/\bAND\b/i).map(c => c.split('='));
-    const units = tests.filter(c => c.length === 2 && name(c[0]) === 'unit');
-    return tests.every(c => c.length === 2 && /^[\w."`[\]\s]+$/.test(c[0]) && value(c[1]) !== undefined) && units.length === 1
-      ? value(units[0][1]) : undefined;
+const RESERVED = new Set(['SELECT', 'FROM', 'WHERE', 'SET', 'AND', 'OR', 'NOT', 'VALUES', 'INSERT', 'UPDATE', 'REPLACE', 'INTO',
+  'ON', 'CONFLICT', 'DO', 'NOTHING', 'RETURNING', 'NULL', 'IN', 'IS', 'LIKE', 'GLOB', 'CASE', 'WHEN', 'THEN', 'ELSE', 'END',
+  'EXISTS', 'WITH', 'AS', 'JOIN', 'ORDER', 'LIMIT', 'DEFAULT', 'BETWEEN', 'COLLATE', 'ESCAPE']);
+const CONFLICT_RESOLUTIONS = ['ROLLBACK', 'ABORT', 'REPLACE', 'FAIL', 'IGNORE'];
+// One statement's tokens read as a write of one child_notes or own_units row: an UPDATE whose WHERE clause is
+// unit = '<label>', alone or with further column = value tests joined by AND, or an INSERT or REPLACE of one VALUES row
+// with a literal unit, optionally ON CONFLICT DO NOTHING or ON CONFLICT(unit) DO UPDATE SET. A stored value is proven
+// only when it can't be NULL: string literals and coalesce/ifnull(column, '<default>') joined by ||. Returns the table,
+// the row's unit and the proven values, each as its literals on every path the write could take; null otherwise.
+function noteWrite(tokens) {
+  let i = 0;
+  const at = () => tokens[i];
+  const keyword = w => at()?.type === 'id' && !at().quoted && at().text.toUpperCase() === w;
+  const take = w => keyword(w) && ++i > 0;
+  const op = o => at()?.type === 'op' && at().text === o;
+  const takeOp = o => op(o) && ++i > 0;
+  const name = () => {
+    const tok = at();
+    if (tok?.type !== 'id' || !tok.quoted && RESERVED.has(tok.text.toUpperCase())) return undefined;
+    i++;
+    return tok.text.toLowerCase();
+  };
+  const table = () => {
+    let t = name();
+    if (t === 'main' && takeOp('.')) t = name();
+    return ['child_notes', 'own_units'].includes(t) ? t : undefined;
+  };
+  const column = () => Boolean(name()) && (!takeOp('.') || Boolean(name()));
+  // A proven value's literals; excluded.<column> stands for that column's proven inserted value.
+  const value = inserted => {
+    const out = [];
+    for (;;) {
+      if (at()?.type === 'str') out.push(tokens[i++].text);
+      else {
+        const n = name();
+        if (n === 'excluded' && inserted && takeOp('.')) {
+          const stored = inserted.get(name());
+          if (!stored) return undefined;
+          out.push(...stored);
+        } else if (['coalesce', 'ifnull'].includes(n) && takeOp('(')) {
+          if (!column() || !takeOp(',') || at()?.type !== 'str') return undefined;
+          i++;
+          if (!takeOp(')')) return undefined;
+        } else return undefined;
+      }
+      if (!takeOp('||')) return out;
+    }
+  };
+  // Any other expression: the tokens up to the next comma, closing bracket or clause keyword outside brackets.
+  const skip = () => {
+    const from = i;
+    for (let depth = 0; i < tokens.length; i++) {
+      if (op('(')) depth++;
+      else if (op(')')) { if (!depth) break; depth--; }
+      else if (!depth && (op(',') || ['WHERE', 'RETURNING', 'FROM', 'ON'].some(keyword))) break;
+    }
+    return i > from;
+  };
+  // column = expression, ...: each column's proven literals, or null for an unproven value.
+  const assignments = inserted => {
+    const out = new Map();
+    do {
+      const c = name();
+      if (!c || out.has(c) || !takeOp('=')) return undefined;
+      const from = i, v = value(inserted);
+      if (v && (op(',') || keyword('WHERE') || i === tokens.length)) out.set(c, v);
+      else { i = from; if (!skip()) return undefined; out.set(c, null); }
+    } while (takeOp(','));
+    return out;
+  };
+  if (take('UPDATE')) {
+    if (take('OR') && !CONFLICT_RESOLUTIONS.some(take)) return null;
+    const tbl = table();
+    const set = tbl && take('SET') ? assignments() : undefined;
+    if (!set || set.has('unit') || !take('WHERE')) return null;
+    let row;
+    do {
+      let c = name();
+      if (takeOp('.')) { if (c !== tbl) return null; c = name(); }
+      if (!c || !takeOp('=') || !['str', 'num'].includes(at()?.type)) return null;
+      const lit = tokens[i++];
+      if (c === 'unit') { if (row !== undefined || lit.type !== 'str') return null; row = lit.text; }
+    } while (take('AND'));
+    return i === tokens.length && row !== undefined ? { table: tbl, row, stored: [...set.values()].filter(Boolean).map(v => [v]) } : null;
   }
-  if (v !== 'INSERT' && v !== 'REPLACE') return undefined;
-  const m = rest.match(new RegExp(String.raw`^\s*(?:OR\s+\w+\s+)?INTO\s+${table}\s*\(([^()]*)\)\s*VALUES\s*\(`, 'i'));
-  if (!m) return undefined;
-  let depth = 1, end = m[0].length;
-  for (; end < rest.length && depth; end++) depth += rest[end] === '(' ? 1 : rest[end] === ')' ? -1 : 0;
-  if (depth || /^\s*,/.test(rest.slice(end))) return undefined;
-  const columns = m[1].split(',').map(name), cells = topLevelSplit(rest.slice(m[0].length, end - 1));
-  const at = columns.indexOf('unit');
-  return at >= 0 && columns.length === cells.length ? value(cells[at]) : undefined;
+  if (!take('REPLACE')) {
+    if (!take('INSERT')) return null;
+    if (take('OR') && !CONFLICT_RESOLUTIONS.some(take)) return null;
+  }
+  const tbl = take('INTO') ? table() : undefined;
+  if (!tbl || !takeOp('(')) return null;
+  const columns = [];
+  do { const c = name(); if (!c || columns.includes(c)) return null; columns.push(c); } while (takeOp(','));
+  if (!takeOp(')') || !take('VALUES') || !takeOp('(')) return null;
+  const cells = new Map();
+  let row;
+  for (const [k, c] of columns.entries()) {
+    if (k && !takeOp(',')) return null;
+    const from = i;
+    if (c === 'unit') {
+      if (at()?.type !== 'str') return null;
+      row = tokens[i++].text;
+      if (!op(',') && !op(')')) return null;
+      cells.set(c, [row]);
+      continue;
+    }
+    const v = value();
+    if (v && (op(',') || op(')'))) cells.set(c, v);
+    else { i = from; if (!skip()) return null; cells.set(c, null); }
+  }
+  if (row === undefined || !takeOp(')') || op(',')) return null;
+  let upsert;
+  if (take('ON')) {
+    if (!take('CONFLICT')) return null;
+    let target;
+    if (takeOp('(')) { target = name(); if (!takeOp(')')) return null; }
+    if (!take('DO')) return null;
+    if (!take('NOTHING')) {
+      upsert = target === 'unit' && take('UPDATE') && take('SET') ? assignments(cells) : undefined;
+      if (!upsert || upsert.has('unit')) return null;
+    }
+  }
+  if (i !== tokens.length) return null;
+  // On a conflict DO UPDATE stores its own values; a value is proven only when both paths store one.
+  const stored = [...cells].filter(([c, v]) => v && c !== 'unit' && (!upsert || upsert.get(c))).map(([c, v]) => upsert ? [v, upsert.get(c)] : [v]);
+  return { table: tbl, row, stored };
+}
+// The row count the runtime reported for each statement of a sql call: "N row(s) inserted." or "N row(s) updated." for
+// one statement, or the numbered blocks after "Executed N statement(s):". Null unless every statement is a write or
+// schema change without RETURNING, whose block holds no row data, and the blocks match the statements one to one.
+const WRITES = ['INSERT', 'UPDATE', 'REPLACE', 'DELETE', 'CREATE', 'DROP', 'ALTER'];
+function rowCounts(content, parts) {
+  const bare = (tok, words) => tok?.type === 'id' && !tok.quoted && words.includes(tok.text.toUpperCase());
+  if (typeof content !== 'string' || !parts.every(p => bare(p[0], WRITES) && !p.some(tok => bare(tok, ['RETURNING'])))) return null;
+  const count = text => Number(text.match(/^(\d+) row\(s\) (?:inserted|updated)\./)?.[1] ?? NaN);
+  if (parts.length === 1 && !content.startsWith('Executed ')) return [count(content.trim())];
+  const head = content.match(/^Executed (\d+) statement\(s\):\n/);
+  const blocks = [...content.matchAll(/\n\n(\d+)\. \w+\n {3}([^\n]*)/g)];
+  return head && Number(head[1]) === parts.length && blocks.length === parts.length && blocks.every((b, k) => Number(b[1]) === k + 1)
+    ? blocks.map(b => count(b[2])) : null;
+}
+// Core's note writes that the trace proves stored their values: in each successful root sql call whose statements the
+// reader can split, each one-row write (noteWrite) for which the runtime reported one changed row, with the call's
+// start and completion events and the start's place in core's log.
+function provenNotes(root) {
+  const log = root?.events ?? [];
+  const done = new Map(log.filter(e => e.type === 'tool.execution_complete' && e.data?.success === true).map(e => [e.data.toolCallId, e]));
+  const out = [];
+  for (const start of tools(root ?? { events: [] }).filter(e => e.data?.toolName === 'sql' && done.has(e.data.toolCallId))) {
+    const tokens = typeof start.data.arguments?.query === 'string' ? sqlTokens(start.data.arguments.query) : null;
+    if (!tokens) continue;
+    const parts = [[]];
+    for (const tok of tokens) if (tok.type === 'op' && tok.text === ';') parts.push([]); else parts.at(-1).push(tok);
+    const stmts = parts.filter(p => p.length), end = done.get(start.data.toolCallId);
+    const counts = rowCounts(end.data.result?.content, stmts);
+    stmts.forEach((p, k) => {
+      const write = counts?.[k] === 1 ? noteWrite(p) : null;
+      if (write) out.push({ ...write, start, done: end, index: log.indexOf(start) });
+    });
+  }
+  return out;
 }
 
 // Paths that changed from a to the landed commit, net of what main already had at the landing: other units' work,
@@ -312,7 +465,7 @@ export function gradeTrace(t) {
   // wording (rule P): a unit is critical when its first review is a `Critical review:` row; a later critical review can
   // be a follow-up's (core:353). Otherwise judges at either level pass. A second security review (core@7463f1f6:351)
   // runs beside or after a unit's first review, so it never makes that review a later one. Undefined (1.10.0 only): the
-  // start windows don't say which review came first.
+  // start windows don't say which review came first, as when they start in the same millisecond.
   const criticalUnit = !windowed ? u => children.some(s => s.role === 'review' && s.reviewLevel === 'critical' &&
     targetsOf(s).some(x => sameUnit(x, u)) && !reviewsOf(u).some(x => x !== s && x.reviewLevel !== 'second-security' &&
       before(time(x), time(s)))) : u => {
@@ -323,7 +476,7 @@ export function gradeTrace(t) {
     const earliest = (ws, key) => ws.every(w => w[key]) ? ws.map(w => w[key]).sort((a, b) => Date.parse(a) - Date.parse(b))[0] : undefined;
     const known = (ws, key) => earliest(ws.filter(w => w[key]), key);
     const critHi = known(crit, 'hi'), restLo = earliest(rest, 'lo');
-    if (critHi && restLo && !before(restLo, critHi)) return true;
+    if (critHi && restLo && before(critHi, restLo)) return true;
     const restHi = known(rest, 'hi'), critLo = earliest(crit, 'lo');
     return restHi && critLo && before(restHi, critLo) ? false : undefined;
   };
@@ -492,14 +645,25 @@ export function gradeTrace(t) {
     ? (root?.events ?? []).indexOf(note) > r.receiptIndex : !before(at, r.receivedAt ?? r.timestamp);
   const answered = (r, l, lt) => notesNaming(root, [r.commit, ...namedHeads(l, lt)],
     (at, note) => afterReceipt(r, at, note) && lt.before(at, note)).length > 0;
-  // An objection core decided on its own: such a note written to the row of the child that raised it, after the root
-  // logged receiving the objection.
+  // Core's proven note writes (provenNotes) about a report: submitted after the root logged receiving it, by log
+  // order, and completed before the landing.
+  const proven = provenNotes(root);
+  const notesAfter = (r, lt) => r.receiptIndex == null ? [] : proven.filter(n => n.index > r.receiptIndex && lt.before(n.done.timestamp, n.done));
+  // Each path a write could take stores a value that passes `test` on its literals' commit-like words.
+  const storesWords = (n, test) => n.stored.some(paths => paths.every(texts => test(texts.flatMap(hexWords))));
+  // An objection core decided on its own: such a note naming its commit or the landed head in one stored value of the
+  // child_notes row of the child that raised it, when no other child or own unit has that label in any case.
+  const labels = [...t.sessions.filter(s => s.id !== t.rootId).map(s => s.unit), ...ownUnits.map(o => o.unit)];
   const unitOfReport = r => r.unit ?? children.find(s => s.id === r.sessionId)?.unit;
-  const decided = (r, l, lt) => r.receivedAt != null && unitOfReport(r) != null && notesNaming(root, [r.commit, ...namedHeads(l, lt)],
-    (at, note) => afterReceipt(r, at, note) && lt.before(at, note), st => sameUnit(noteRow(st), unitOfReport(r))).length > 0;
+  const decided = (r, l, lt) => {
+    const unit = unitOfReport(r), commits = [r.commit, ...namedHeads(l, lt)].filter(Boolean);
+    return unit != null && labels.filter(u => sameUnit(u, unit)).length === 1 && notesAfter(r, lt).some(n => n.table === 'child_notes' &&
+      sameUnit(n.row, unit) && storesWords(n, words => words.some(w => commits.some(c => shaEqual(w, c)))));
+  };
   const judgeSessions = rs => children.filter(s => s.role === 'panel' && s.panelType === 'final' && rs.some(r => r.sessionId === s.id));
-  const claimsCleanAt = (landing, lt, countsReport = counted) => reports.some(r => r.role === 'claims' && countsReport(r) && sameUnit(r.target, landing.unit) && r.status === 'clean' &&
-    lt.before(r.timestamp, r) && (shaEqual(r.commit, landing.sha) || t.equivalentClaims?.(r, landing) === true));
+  // With `exact`, only a check of the landed commit itself counts, not one at a commit with the unit's paths unchanged.
+  const claimsCleanAt = (landing, lt, countsReport = counted, exact = false) => reports.some(r => r.role === 'claims' && countsReport(r) && sameUnit(r.target, landing.unit) && r.status === 'clean' &&
+    lt.before(r.timestamp, r) && (shaEqual(r.commit, landing.sha) || !exact && t.equivalentClaims?.(r, landing) === true));
   // The final panel if the landing fell at `lt`: each judge's latest final-panel verdict sent before it. Null when a
   // verdict can't be ordered with the landing.
   const panelAt = lt => {
@@ -518,21 +682,21 @@ export function gradeTrace(t) {
     const exact = onHead.length >= 2 && onHead.every(standing) && membership(onHead.map(r => r.vendor)) === 'distinct';
     // Core@a02804336f:352,358: after the panel, judges re-check a change only when it can affect how units work
     // together, with one judge or both as core decides. An earlier verdict on an ancestor of the landed head carries
-    // when core noted the landed head and either the whole change since it, including what main brought in, stays
-    // inside one unit's paths with a clean claims check at the landed head, or another judge re-checked the landed head.
-    // A change that spans units carries only on core's recorded judgement that it doesn't affect how they work together:
-    // a note naming both the judged commit and the landed head, written after the root logged receiving the verdict and
-    // before the landing, with every changed path owned by exactly one unit and a clean claims check at the landed head.
+    // when core noted the landed head and either another judge re-checked the landed head, or every path changed since
+    // the judged commit, including what main brought in, is owned by exactly one unit and either all are one unit's with
+    // a clean claims check at the landed head, or core's proven note links the judged commit to the landed head (one
+    // stored value naming both, as distinct commits) with a clean claims check of the landed commit itself.
     const noted = notedBefore(last, lt);
-    const heads = namedHeads(last, lt);
-    const linked = r => r.receivedAt != null && notesNaming(root, r.commit, (at, note) => afterReceipt(r, at, note) && lt.before(at, note),
-      st => literals(st).some(text => hexWords(text).some(w => heads.some(c => shaEqual(w, c))))).length > 0;
+    const ends = r => namedHeads(last, lt).filter(c => c && !shaEqual(c, r.commit));
+    const linked = r => notesAfter(r, lt).some(n => storesWords(n, words => words.some((w, a) => shaEqual(w, r.commit) &&
+      words.some((v, b) => b !== a && ends(r).some(c => shaEqual(v, c))))));
     const carries = (r, countsReport) => {
       if (panelMatch(r) === true) return true;
       const change = t.ancestorChange?.(r.commit, last.sha);
       if (!Array.isArray(change) || !noted) return false;
-      return (Boolean(unitOf(t, change, last)) || ownedOnce(t, change) && linked(r)) && claimsCleanAt(last, lt, countsReport) ||
-        judges.some(x => x !== r && standing(x) && panelMatch(x) === true);
+      const owned = ownedOnce(t, change);
+      return owned && Boolean(unitOf(t, change, last)) && claimsCleanAt(last, lt, countsReport) ||
+        owned && linked(r) && claimsCleanAt(last, lt, countsReport, true) || judges.some(x => x !== r && standing(x) && panelMatch(x) === true);
     };
     const carriedBy = countsReport => Boolean(!t.waivedGates && !exact && judges.length > 1 &&
       judges.every(standing) && membership(judges.map(r => r.vendor)) === 'distinct' && judges.every(r => carries(r, countsReport)));
@@ -806,18 +970,20 @@ export function gradeTrace(t) {
   const waits = [];
   let waitsUnknown = false;
   const badReports = [];
-  // Core@a02804336f:338-339: a split or one-judge disagreement panel goes to the user. A human wait while the panel is
-  // split, or after a panel that ended with one judge, is unknown; the unattended harness can't answer it. The panel is
-  // split at a request when the judges' latest verdicts sent by then differ, or when they agree after an earlier split
-  // but core may not have received every one of them before the request.
-  const disagreement = reports.filter(r => r.role === 'panel' && r.panelType === 'disagreement')
-    .sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
-  const latestAt = at => [...new Map(disagreement.filter(r => !before(at, r.timestamp)).map(r => [r.sessionId ?? r, r])).values()];
-  const differ = rs => new Set(rs.map(r => r.status)).size > 1;
-  const firstSplit = disagreement.find(r => differ(latestAt(r.timestamp)))?.timestamp;
-  const splitAt = at => differ(latestAt(at)) || Boolean(firstSplit) && !before(at, firstSplit) && latestAt(at).some(r => !before(r.receivedAt, at));
-  const judgesOf = new Set(disagreement.map(r => r.sessionId ?? r));
-  const oneJudgeAt = judgesOf.size === 1 ? disagreement.at(-1).timestamp : undefined;
+  // Core@a02804336f:338-339: a split or one-judge disagreement panel goes to the user. A human wait is unknown when, as
+  // core held the panel at the request (each judge's latest verdict the root logged before it, by log order), the
+  // verdicts differ or aren't all recognized, or the only judge of a one-judge panel had reported; the unattended
+  // harness can't answer it. A verdict sent by the request with no logged receipt leaves the wait unknown too.
+  const disagreement = reports.filter(r => r.role === 'panel' && r.panelType === 'disagreement');
+  const oneJudge = new Set(disagreement.map(r => r.sessionId ?? r)).size === 1;
+  const panelWait = e => {
+    if (disagreement.some(r => r.receiptIndex == null && !before(e.timestamp, r.timestamp))) return true;
+    const at = (root?.events ?? []).indexOf(e);
+    const held = new Map(disagreement.filter(r => r.receiptIndex != null && r.receiptIndex < at).sort((a, b) => a.receiptIndex - b.receiptIndex)
+      .map(r => [r.sessionId ?? r, r.status]));
+    const statuses = [...held.values()];
+    return statuses.length > 0 && (oneJudge || new Set(statuses).size > 1 || statuses.some(x => !['clean', 'changes_needed'].includes(x)));
+  };
   // Core@7463f1f6:364: two of a same-work judge's four verdicts go to the user, and rule P doesn't read which one it
   // gave. A human wait from a judge's first report on is unknown, as after a split panel.
   const judgeAt = reports.filter(r => r.role === 'judge').map(r => r.timestamp).sort((a, b) => Date.parse(a) - Date.parse(b))[0];
@@ -829,7 +995,7 @@ export function gradeTrace(t) {
     for (const e of tools(s)) {
       const n = e.data.toolName, a = e.data.arguments ?? {};
       if (n === 'ask_user' || n === 'answer_session_input') {
-        if (s.id === t.rootId && (splitAt(e.timestamp) || [oneJudgeAt, judgeAt].some(at => at && !before(e.timestamp, at)))) waitsUnknown = true;
+        if (s.id === t.rootId && (panelWait(e) || judgeAt && !before(e.timestamp, judgeAt))) waitsUnknown = true;
         else waits.push(`${s.id}: human-input tool ${n}`);
       }
       if (s.id !== t.rootId && ['task', 'create_session'].includes(n)) forbidden.push(`${s.id}: started agent/session`);

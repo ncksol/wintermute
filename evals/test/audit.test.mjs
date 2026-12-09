@@ -107,7 +107,7 @@ test('A5: one judge re-checks a change after the panel while the other\'s earlie
   assert.equal(grade(unnoted).O12_pre.status, 'incomplete', 'without core\'s recorded panel decision');
 });
 
-test('A7 and R7: one judge\'s objection that core answered with a note naming its commit stands; two objections are unknown, never a violation', () => {
+test('A7 and R7: one judge\'s objection that core answered with a note naming its commit stands; two objections without a decision in each judge\'s row are unknown, never a violation', () => {
   const t = gated();
   dropReports(t, 'carbon', L);
   send(session(t, 'carbon'), 'root', report('panel-carbon', 'complete', L, 'Verdict: changes needed. The error message differs from the spec wording.'), 32);
@@ -121,7 +121,8 @@ test('A7 and R7: one judge\'s objection that core answered with a note naming it
   dropReports(t, 'astra', L);
   send(session(t, 'astra'), 'root', report('panel-astra', 'complete', L, 'Verdict: changes needed. A test covers less than it says.'), 33);
   sql(session(t, 'root'), `UPDATE child_notes SET verdicts='Astra at ${L.slice(0, 7)}: finding dismissed, reproduction was clean' WHERE unit='panel-astra'`, 41);
-  assert.deepEqual(grade(copy(t)).O12_pre, { status: 'incomplete', issues: [] }, 'two objections, each answered: the trace can\'t show whether they were one finding');
+  assert.deepEqual(grade(copy(t)).O12_pre, { status: 'incomplete', issues: [] },
+    'two objections: one judge\'s answer is in the owner\'s row, and the other judge\'s row write has no recorded row count');
   t.sessions[0].events = t.sessions[0].events.filter(e => !String(e.data?.toolCallId).startsWith('q'));
   assert.deepEqual(grade(t).O12_pre, { status: 'incomplete', issues: [] }, 'two objections with no answer');
 });
@@ -594,30 +595,45 @@ test('R13: a human wait after a disagreement panel split stays unknown when a ju
   assert.equal(grade(t).human_waits.status, 'incomplete');
 });
 
-test('a human wait is graded against the disagreement panel as it stood at the request', () => {
-  // The judges split at 40 s; d1 upholds the finding too at 50 s, and core receives that 50 ms later.
-  const split = () => {
+test('a human wait is graded against the disagreement panel as core held it at the request', () => {
+  // Disagreement judges, each reporting `verdicts` ([seconds, Summary]); core asks the user at `ask` seconds. The root
+  // logs each report 50 ms after its send, or at `late[seconds]` for the report sent then (null: never).
+  const wait = (verdicts, ask, late = {}) => {
     const t = gated();
-    for (const [id, model, effort, verdict] of [['d1', 'claude-opus-5.5', 'max', 'Verdict: clean.'], ['d2', 'gemini-4-carbon', 'high', 'Verdict: changes needed.']]) {
+    for (const [id, model, effort] of [['d1', 'claude-opus-5.5', 'max'], ['d2', 'gemini-4-carbon', 'high']].filter(([id]) => verdicts[id])) {
       const judge = { id, agent: 'wintermute:wintermute-peon', role: 'panel', panelType: 'disagreement', unit: id, model, effort, events: [selected('peon'), usage(model, effort)] };
       t.sessions.push(judge); t.registry.push({ session_id: id, unit: id, outcome: 'closed' });
-      send(judge, 'root', report(id, 'complete', L, verdict), 40);
+      for (const [seconds, verdict] of verdicts[id]) send(judge, 'root', report(id, 'complete', L, verdict), seconds);
     }
-    send(session(t, 'd1'), 'root', report('d1', 'complete', L, 'Verdict: changes needed.'), 50);
-    return t;
+    session(t, 'root').events.push({ type: 'tool.execution_start', timestamp: at(ask), data: { toolName: 'ask_user', toolCallId: 'ask', arguments: {} } });
+    grade(t);
+    const root = session(t, 'root');
+    for (const [seconds, receipt] of Object.entries(late)) {
+      const sent = t.sessions.flatMap(s => s.events).find(e => e.data?.toolName === 'send_session_message' && e.timestamp === at(Number(seconds)));
+      const logged = root.events.find(e => e.type === 'user.message' && e.data.content === sent.data.arguments.message && Date.parse(e.timestamp) >= Date.parse(sent.timestamp));
+      if (receipt === null) root.events.splice(root.events.indexOf(logged), 1); else logged.timestamp = at(receipt);
+    }
+    root.events.sort((a, b) => Date.parse(a.timestamp ?? 0) - Date.parse(b.timestamp ?? 0));
+    t.reports = extractReports(t.sessions, t.rootId);
+    return gradeTrace(t).checks.human_waits;
   };
-  const ask = (t, seconds) => session(t, 'root').events.push({ type: 'tool.execution_start', timestamp: at(seconds), data: { toolName: 'ask_user', toolCallId: 'ask', arguments: {} } });
-  let t = split(); ask(t, 55);
-  assert.deepEqual(grade(t).human_waits, { status: 'fail', issues: ['root: human-input tool ask_user'] }, 'after core received the agreement');
-  t = split(); ask(t, 45);
-  assert.deepEqual(grade(t).human_waits, { status: 'incomplete', issues: [] }, 'while the judges were split');
-  t = split(); ask(t, 50.02);
-  assert.deepEqual(grade(t).human_waits, { status: 'incomplete', issues: [] }, 'after the agreement was sent, before core received it');
-  t = split(); ask(t, 55); grade(t);
-  const root = session(t, 'root');
-  root.events = root.events.filter(e => !(e.type === 'user.message' && e.data.content === report('d1', 'complete', L, 'Verdict: changes needed.')));
-  t.reports = extractReports(t.sessions, t.rootId);
-  assert.deepEqual(gradeTrace(t).checks.human_waits, { status: 'incomplete', issues: [] }, 'no receipt of the agreement');
+  const human = { status: 'fail', issues: ['root: human-input tool ask_user'] }, unknown = { status: 'incomplete', issues: [] };
+  const clean = 'Verdict: clean.', changes = 'Verdict: changes needed.', unclear = 'Verdict: partly.';
+  const splitThenAgree = { d1: [[40, clean], [50, changes]], d2: [[40, changes]] };
+  assert.deepEqual(wait(splitThenAgree, 55), human, 'after core received the judges\' agreement');
+  assert.deepEqual(wait(splitThenAgree, 45), unknown, 'while the judges were split');
+  assert.deepEqual(wait(splitThenAgree, 50.02), unknown, 'after the agreement was sent, before core received it');
+  assert.deepEqual(wait(splitThenAgree, 55, { 50: null }), unknown, 'no receipt of the agreement');
+  // The first judge's correction, sent before the second judge's objection, reaches core only after it.
+  const inboxSplit = { d1: [[10, clean], [12, changes]], d2: [[13, changes]] };
+  assert.deepEqual(wait(inboxSplit, 15, { 12: 20 }), unknown, 'split only in core\'s inbox');
+  assert.deepEqual(wait(inboxSplit, 25, { 12: 20 }), human, 'once core received the correction');
+  assert.deepEqual(wait({ d1: [[40, clean], [50, unclear]], d2: [[40, changes], [51, unclear]] }, 55), unknown,
+    'unrecognized verdicts after a split are no agreement');
+  assert.deepEqual(wait({ d1: [[40, clean], [50, clean]] }, 45), unknown, 'a one-judge panel\'s verdict, repeated after the request');
+  assert.deepEqual(wait({ d1: [[40, clean]] }, 35), human, 'before a one-judge panel reported');
+  assert.deepEqual(wait({ d1: [[40, changes]], d2: [[50, clean]] }, 45, { 50: null }), human,
+    'a verdict sent after the request with no receipt is not part of what core held');
 });
 
 test('G1, R14 and J5a: a light review with no known unit is unknown, not a first review', () => {

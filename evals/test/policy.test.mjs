@@ -554,6 +554,12 @@ test('under 1.10.0 a unit core wrote itself sets the final panel\'s levels as a 
     report(critical, P.billing, 'clean', '01:27:10.000');
     report(critical, P.auth, 'clean', '01:33:10.000');
   }), { status: 'incomplete', issues: [] });
+  // The core-written unit's critical and regular reviewers created in the same millisecond: which started first is unknown.
+  assert.deepEqual(trial(true, ({ create, report }) => {
+    report(reviewer(create, '01:22:00.000', 'auth', 'critical', ['gpt-6.2-astra', 'xhigh']), P.auth, 'clean', '01:28:10.000');
+    report(reviewer(create, '01:22:00.000', 'auth', 'regular', ['gpt-6.2-astra', 'high']), P.auth, 'clean', '01:28:15.000');
+    report(reviewer(create, '01:22:05.000', 'billing', 'regular', ['claude-opus-5.5', 'xhigh']), P.billing, 'clean', '01:28:20.000');
+  }), { status: 'incomplete', issues: [] }, 'first reviews created in the same millisecond');
 });
 
 test('under 1.10.0 a Fable final judge fails the panel vendor rule', () => {
