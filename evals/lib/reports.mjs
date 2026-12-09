@@ -46,12 +46,10 @@ export function extractReports(sessions, rootId, rules = 'family', pins) {
     if (receipt) used.add(receipt);
     if (!header || header[1] !== 'complete' && s.role !== 'owner') continue;
     const summary = summaryOf(text);
-    const assignmentId = e.data.arguments.assignment_id;
     reports.push({ sessionId: s.id, unit: s.unit, role: s.role, target: s.target, panelType: s.panelType, reviewLevel: s.reviewLevel,
       vendor: vendor(s.model, rules, pins),
       status: reportStatus(s.role, summary, header[1]), commit: header[3], timestamp: e.timestamp,
-      receivedAt: receipt?.timestamp ?? null, receiptIndex: receipt ? root.events.indexOf(receipt) : null, summary,
-      ...(assignmentId ? { assignmentId } : {}) });
+      receivedAt: receipt?.timestamp ?? null, receiptIndex: receipt ? root.events.indexOf(receipt) : null, summary });
   }
   return reports;
 }

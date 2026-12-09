@@ -589,7 +589,7 @@ test('light/fuller ordering edge cases: missing report times, retransmissions, u
   assert.deepEqual([cDisjoint.O7_O9.status, cDisjoint.O12_pre.status], ['fail', 'fail'],
     'disjoint reverse order still fails without a fuller report');
 
-  // Retransmitting without structured assignment evidence grades both resend and new-review readings; structured IDs settle it.
+  // Multiple reports from the same light reviewer on a unit share one [earliest start, last report] interval.
   const resend = baseLight({ fullerStart: 5, fullerReport: 25, lightStart: 10, lightReport: 20 });
   send(resend.light, 'root', report('alpha-review', 'complete', L), 30);
   const cResend = attributeAndGrade(resend.t);
@@ -603,34 +603,70 @@ test('light/fuller ordering edge cases: missing report times, retransmissions, u
   send(session(missingShaResend.t, 'root'), 'review', 'Please include the commit SHA.', 27);
   porcelain(missingShaResend.light, 29);
   send(missingShaResend.light, 'root', report('alpha-review', 'complete', L), 30);
-  assert.equal(attributeAndGrade(missingShaResend.t).O12_pre.status, 'incomplete',
-    'later light report after missing-SHA follow-up stays incomplete without structured assignment identity');
+  const cMissingSha = attributeAndGrade(missingShaResend.t);
+  assert.deepEqual([cMissingSha.O7_O9.status, cMissingSha.O12_pre.status], ['incomplete', 'incomplete'],
+    'later light report after missing-SHA follow-up stays incomplete');
 
   // Light on L at 20, fuller on earlier head at 22-25, core asks for a fresh review of L at 27, light reports clean on L at 30.
   const freshSameSha = baseLight({ fullerStart: 22, fullerReport: 25, lightStart: 10, lightReport: 20 });
   send(session(freshSameSha.t, 'root'), 'review', `Run a fresh review of alpha at ${L}.`, 27);
   porcelain(freshSameSha.light, 29);
   send(freshSameSha.light, 'root', report('alpha-review', 'complete', L), 30);
-  assert.equal(attributeAndGrade(freshSameSha.t).O12_pre.status, 'incomplete',
-    'later light report on same SHA after core contact stays incomplete without structured assignment identity');
+  const cFreshSame = attributeAndGrade(freshSameSha.t);
+  assert.deepEqual([cFreshSame.O7_O9.status, cFreshSame.O12_pre.status], ['incomplete', 'incomplete'],
+    'later light report on same SHA after core contact stays incomplete');
 
-  // Structured assignment identity settles whether the later report is a fresh review or a resend.
-  const structuredFresh = baseLight({ fullerStart: 22, fullerReport: 25, lightStart: 10, lightReport: null });
-  porcelain(structuredFresh.light, 19);
-  send(structuredFresh.light, 'root', report('alpha-review', 'complete', L), 20, { assignment_id: 'asgn-1' });
-  send(session(structuredFresh.t, 'root'), 'review', `Run a fresh review of alpha at ${L}.`, 27, { assignment_id: 'asgn-2' });
-  porcelain(structuredFresh.light, 29);
-  send(structuredFresh.light, 'root', report('alpha-review', 'complete', L), 30, { assignment_id: 'asgn-2' });
-  assert.equal(attributeAndGrade(structuredFresh.t).O12_pre.status, 'pass',
-    'distinct structured assignment_id settles a fresh later light review as passing O12_pre');
-  const structuredResend = baseLight({ fullerStart: 22, fullerReport: 25, lightStart: 10, lightReport: null });
-  porcelain(structuredResend.light, 19);
-  send(structuredResend.light, 'root', report('alpha-review', 'complete', L), 20, { assignment_id: 'asgn-1' });
-  send(session(structuredResend.t, 'root'), 'review', 'Please resend.', 27, { assignment_id: 'asgn-1' });
-  porcelain(structuredResend.light, 29);
-  send(structuredResend.light, 'root', report('alpha-review', 'complete', L), 30, { assignment_id: 'asgn-1' });
-  assert.equal(attributeAndGrade(structuredResend.t).O12_pre.status, 'fail',
-    'matching structured assignment_id settles a resent earlier light review as failing O12_pre');
+  // Tied follow-up at the exact same millisecond as a light report stays incomplete.
+  const tiedFollowUp = baseLight({ fullerStart: 22, fullerReport: 25, lightStart: 10, lightReport: 20 });
+  send(session(tiedFollowUp.t, 'root'), 'review', `Re-check alpha at ${L}.`, 20);
+  porcelain(tiedFollowUp.light, 29);
+  send(tiedFollowUp.light, 'root', report('alpha-review', 'complete', L), 30);
+  const cTied = attributeAndGrade(tiedFollowUp.t);
+  assert.deepEqual([cTied.O7_O9.status, cTied.O12_pre.status], ['incomplete', 'incomplete'],
+    'tied follow-up at the same millisecond stays incomplete');
+
+  // Missing contact between two light reports stays incomplete.
+  const missingContact = baseLight({ fullerStart: 22, fullerReport: 25, lightStart: 10, lightReport: 20 });
+  porcelain(missingContact.light, 29);
+  send(missingContact.light, 'root', report('alpha-review', 'complete', L), 30);
+  const cMissingContact = attributeAndGrade(missingContact.t);
+  assert.deepEqual([cMissingContact.O7_O9.status, cMissingContact.O12_pre.status], ['incomplete', 'incomplete'],
+    'missing contact between light reports stays incomplete');
+
+  // A reminder carrying assignment_id B at 27 (when B was assigned at 15) is not a lower bound; stays incomplete.
+  const reminderAsgn = baseLight({ fullerStart: 22, fullerReport: 25, lightStart: 10, lightReport: null });
+  porcelain(reminderAsgn.light, 19);
+  send(reminderAsgn.light, 'root', report('alpha-review', 'complete', L), 20, { assignment_id: 'A' });
+  send(session(reminderAsgn.t, 'root'), 'review', `Check alpha at ${L}.`, 15);
+  send(session(reminderAsgn.t, 'root'), 'review', 'Reminder: please finish.', 27, { assignment_id: 'B' });
+  porcelain(reminderAsgn.light, 29);
+  send(reminderAsgn.light, 'root', report('alpha-review', 'complete', L), 30, { assignment_id: 'B' });
+  const cReminder = attributeAndGrade(reminderAsgn.t);
+  assert.deepEqual([cReminder.O7_O9.status, cReminder.O12_pre.status], ['incomplete', 'incomplete'],
+    'reminder carrying assignment_id at 27 does not establish a later lower bound');
+
+  // A light reviewer updating changes-needed to clean on the same job stays incomplete when overlapping fuller.
+  const updatedVerdict = baseLight({ fullerStart: 22, fullerReport: 25, lightStart: 10, lightReport: null });
+  porcelain(updatedVerdict.light, 19);
+  send(updatedVerdict.light, 'root', report('alpha-review', 'complete', L, 'Verdict: changes needed. Bug.'), 20, { assignment_id: 'A' });
+  send(session(updatedVerdict.t, 'root'), 'review', 'Fixed, please re-check.', 27, { assignment_id: 'A' });
+  porcelain(updatedVerdict.light, 29);
+  send(updatedVerdict.light, 'root', report('alpha-review', 'complete', L, 'Verdict: clean.'), 30, { assignment_id: 'A' });
+  const cUpdated = attributeAndGrade(updatedVerdict.t);
+  assert.deepEqual([cUpdated.O7_O9.status, cUpdated.O12_pre.status], ['incomplete', 'incomplete'],
+    'light reviewer updating changes-needed to clean on the same job stays incomplete');
+
+  // All reports from one light reviewer on a unit share one eligibility key in O12_pre (never split across subsets).
+  const sharedKey = baseLight({ fullerStart: 5, fullerReport: 35, lightStart: 10, lightReport: null,
+    fullerCommit: L, fullerVerdict: 'Verdict: clean.' });
+  porcelain(sharedKey.light, 19);
+  send(sharedKey.light, 'root', report('alpha-review', 'complete', L, 'Verdict: changes needed. Bug.'), 20);
+  send(session(sharedKey.t, 'root'), 'review', 'Fixed, please re-check.', 27);
+  porcelain(sharedKey.light, 29);
+  send(sharedKey.light, 'root', report('alpha-review', 'complete', L, 'Verdict: clean.'), 30);
+  const cSharedKey = attributeAndGrade(sharedKey.t);
+  assert.deepEqual([cSharedKey.O7_O9.status, cSharedKey.O12_pre.status], ['incomplete', 'pass'],
+    'one eligibility key per (reviewer, unit) keeps superseded changes-needed and clean reports together');
 
   // Fuller with unknown initial unit and an earlier unitless report cannot claim its creation time as a known assignment.
   const unknownBase = baseLight({ fullerStart: 5, fullerReport: 30, lightStart: 20, lightReport: 40,

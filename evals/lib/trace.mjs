@@ -267,79 +267,32 @@ export function gradeTrace(t) {
   // Core@a02804336f:152: a light review follows an earlier regular, critical or security review of the same unit and is
   // never its first review. Order by attributable report times and known assignment windows: true when a fuller review
   // clearly precedes the light review, false when every fuller review is clearly later (or none applies), and undefined
-  // when intervals overlap or timing/attribution is incomplete. When a session has no known initial unit (s.target),
-  // its start window spans creation to its first attributable report on the unit so unitless reports cannot hide an
-  // earlier assignment to another unit.
+  // when intervals overlap or timing/attribution is incomplete. Each (light reviewer, unit) pair uses one interval from
+  // its earliest possible start on that unit to its last report on that unit (ignoring later messages or assignment IDs
+  // as lower bounds). When a session has no known initial unit (s.target), its start window spans creation to its first
+  // attributable report on the unit so unitless reports cannot hide an earlier assignment to another unit.
   const isFuller = x => x.role === 'review' && ['regular', 'critical', 'security'].includes(x.reviewLevel);
   const reviewWindow = (s, u) => s.target && sameUnit(s.target, u)
     ? { lo: time(s), hi: time(s) } : { lo: time(s), hi: firstOn(s, u) };
-  const coreSent = new Set((root?.events ?? []).filter(e => e.type === 'tool.execution_complete' && e.data?.success === true).map(e => e.data.toolCallId));
-  const messagesTo = s => {
-    const sent = tools(root ?? { events: [] }).filter(e => e.data.toolName === 'send_session_message' &&
-      e.data.arguments?.session_id === s.id && coreSent.has(e.data.toolCallId) && e.timestamp)
-      .map(e => ({ timestamp: e.timestamp, assignmentId: e.data.arguments.assignment_id ?? null }));
-    const received = (s.events ?? []).filter(e => e.type === 'user.message' && e.timestamp &&
-      (!time(s) || before(time(s), e.timestamp)))
-      .map(e => ({ timestamp: e.timestamp, assignmentId: e.data?.assignment_id ?? null }));
-    return [...sent, ...received].sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
-  };
-  const assignmentOf = r => r?.assignmentId ?? r?.assignment_id ?? null;
-  const lightReadings = (u, light, report) => {
-    if (!light) return { key: report, readings: [{ lo: undefined, hi: undefined, rep: report?.timestamp }] };
+  const lightInterval = (u, light, report) => {
+    if (!light) return { lo: undefined, hi: undefined, firstRep: report?.timestamp, lastRep: report?.timestamp };
     const relevant = (t.reports ?? []).filter(r => r.sessionId === light.id && r.timestamp &&
-      (sameUnit(r.target, u) || r.target == null)).sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
-    const onUnit = relevant.filter(r => sameUnit(r.target, u));
-    const targetReport = report ?? onUnit[0];
-    const firstWin = r => light.target && sameUnit(light.target, u)
-      ? { lo: time(light), hi: time(light) } : { lo: time(light), hi: r?.timestamp ?? firstOn(light, u) };
-    if (!targetReport) return { key: `${light.id}:`, readings: [{ ...firstWin(), rep: undefined }] };
-    const prior = relevant.filter(x => x !== targetReport && before(x.timestamp, targetReport.timestamp));
-    if (!prior.length) {
-      return { key: `${light.id}:${targetReport.timestamp}`, readings: [{ ...firstWin(targetReport), rep: targetReport.timestamp }] };
-    }
-    const msgs = messagesTo(light);
-    const aid = assignmentOf(targetReport);
-    if (aid) {
-      const sameAid = relevant.find(x => assignmentOf(x) === aid);
-      const asgnMsgs = msgs.filter(m => m.assignmentId === aid).map(m => m.timestamp);
-      if (sameAid && sameAid !== targetReport && before(sameAid.timestamp, targetReport.timestamp)) {
-        const asgnBefore = asgnMsgs.filter(ts => before(ts, sameAid.timestamp));
-        const win = asgnBefore.length ? { lo: asgnBefore[0], hi: asgnBefore.at(-1) } : firstWin(sameAid);
-        return { key: `${light.id}:asgn:${aid}`, readings: [{ ...win, rep: sameAid.timestamp }] };
-      }
-      if (prior.every(x => assignmentOf(x) && assignmentOf(x) !== aid)) {
-        const asgnBefore = asgnMsgs.filter(ts => before(ts, targetReport.timestamp));
-        const win = asgnBefore.length ? { lo: asgnBefore[0], hi: asgnBefore.at(-1) } : { lo: time(light), hi: targetReport.timestamp };
-        return { key: `${light.id}:asgn:${aid}`, readings: [{ ...win, rep: targetReport.timestamp }] };
-      }
-    }
-    // Without structured assignment identity, grade both readings: a resend timed at the earlier review's first report,
-    // and a new review timed from intervening contact to its own report.
-    const first = prior[0];
-    const resend = { ...firstWin(first), rep: first.timestamp };
-    let idx = relevant.indexOf(targetReport);
-    if (idx < 0) idx = relevant.findIndex(x => x.timestamp === targetReport.timestamp);
-    let between = [];
-    while (idx > 0) {
-      between = msgs.filter(m => before(relevant[idx - 1].timestamp, m.timestamp) && before(m.timestamp, relevant[idx].timestamp)).map(m => m.timestamp);
-      if (between.length) break;
-      idx--;
-    }
-    if (idx <= 0 || !between.length) return { key: `${light.id}:${first.timestamp}`, readings: [resend] };
-    const runFirst = relevant[idx];
-    const fresh = { lo: between[0], hi: between.at(-1), rep: runFirst.timestamp };
-    return { key: `${light.id}:${runFirst.timestamp}`, readings: [resend, fresh] };
+      (sameUnit(r.target, u) || r.target == null)).map(r => r.timestamp).sort((a, b) => Date.parse(a) - Date.parse(b));
+    return { ...reviewWindow(light, u), firstRep: relevant[0], lastRep: relevant.at(-1) };
   };
   const compareFuller = (f, l) => {
     if (f.rep && l.lo && before(f.rep, l.lo)) return 'before';
-    if (f.rep && l.rep && before(f.rep, l.rep) && (!l.lo && !l.hi && !f.lo && !f.hi || f.hi && l.lo && !before(l.lo, f.hi))) return 'before';
-    if (l.rep && f.lo && before(l.rep, f.lo)) return 'after';
-    if (l.hi && f.lo && before(l.hi, f.lo) && l.rep && f.rep && before(l.rep, f.rep)) return 'after';
-    if (!l.lo && !l.hi && !f.lo && !f.hi && l.rep && f.rep && before(l.rep, f.rep)) return 'after';
+    if (f.rep && l.firstRep && before(f.rep, l.firstRep) &&
+      (!l.lo && !l.hi && !f.lo && !f.hi || f.hi && l.lo && !before(l.lo, f.hi))) return 'before';
+    if (l.lastRep && f.lo && before(l.lastRep, f.lo)) return 'after';
+    if (l.hi && f.lo && before(l.hi, f.lo) && l.lastRep && f.rep && before(l.lastRep, f.rep)) return 'after';
+    if (!l.lo && !l.hi && !f.lo && !f.hi && l.lastRep && f.rep && before(l.lastRep, f.rep)) return 'after';
     return 'unknown';
   };
-  const priorForReading = (u, light, l) => {
-    if (!l.rep && !l.lo) return undefined;
+  const priorFuller = (u, light, report) => {
+    if (u === undefined) return undefined;
+    const l = lightInterval(u, light, report);
+    if (!l.firstRep && !l.lo) return undefined;
     const fullerSessions = reviewsOf(u).filter(x => x !== light && isFuller(x));
     const sessionIds = new Set(fullerSessions.map(x => x.id));
     const candidates = fullerSessions.map(x => ({ ...reviewWindow(x, u), rep: firstOn(x, u) }));
@@ -361,14 +314,6 @@ export function gradeTrace(t) {
         }),
     ];
     return possibleUnattributed.some(f => compareFuller(f, l) !== 'after') ? undefined : false;
-  };
-  const priorFuller = (u, light, report) => {
-    if (u === undefined) return undefined;
-    const { readings } = lightReadings(u, light, report);
-    const grades = readings.map(l => priorForReading(u, light, l));
-    if (grades.every(g => g === true)) return true;
-    if (grades.every(g => g === false)) return false;
-    return undefined;
   };
   // Core@a02804336f:64,331,347: judges at the critical levels when a unit is critical. Criticality is never read from
   // wording (rule P): a unit is critical when its first review is a `Critical review:` row; a later critical review can
@@ -715,7 +660,7 @@ export function gradeTrace(t) {
     for (const r of lightReports) {
       const s = children.find(c => c.id === r.sessionId);
       lightPrior.set(r, priorFuller(landing.unit, s, r));
-      lightGroup.set(r, lightReadings(landing.unit, s, r).key);
+      lightGroup.set(r, s ? s.id : r);
     }
     const uncertain = [...new Set(lightReports.filter(r => lightPrior.get(r) === undefined && !lt.after(r.timestamp, r)).map(r => lightGroup.get(r)))];
     if (!uncertain.length) return unitGateWith(landing, lt, noted, notedNear, role, countsReport, judges,
@@ -795,6 +740,7 @@ export function gradeTrace(t) {
   // check main (a new session or a message to an existing one), and before its completion report core received that
   // checker's clean verdict naming the landed commit. Core skipping it is a violation; anything in between is unknown.
   const boundary = coreCompletionReport(root?.events);
+  const coreSent = new Set((root?.events ?? []).filter(e => e.type === 'tool.execution_complete' && e.data?.success === true).map(e => e.data.toolCallId));
   const askedAt = s => [s.requestedAt, ...tools(root ?? { events: [] }).filter(e => e.data?.toolName === 'send_session_message' &&
     e.data.arguments?.session_id === s.id && coreSent.has(e.data.toolCallId)).map(e => e.timestamp)].filter(Boolean)
     .sort((a, b) => Date.parse(a) - Date.parse(b));
