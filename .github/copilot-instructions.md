@@ -16,7 +16,7 @@ Until release 1.10.0 the plugin lived in `ghcp/plugins/wintermute/` of `ncksol/a
 - `plugin/`: the plugin, an Agent Plugins 1.0 bundle with its own `plugin.json`, `package.json`, tests, scripts, LICENSE, README and CHANGELOG.
 - `.github/plugin/marketplace.json`: the marketplace manifest. It has one entry, `wintermute`, with `"source": "./plugin"`.
 - `evals/`: the plugin's eval kit, with its own `package.json`, scripts, tests and runbook (`evals/README.md`).
-- `.github/workflows/`: the eval kit's workflows.
+- `.github/workflows/`: `plugin-validate`, which checks the plugin, and the eval kit's workflows.
 - `docs/specs/` and `docs/plans/`: design specs and implementation plans for past features. They are history: their paths and links describe the repository at the time.
 - `index.html`, `assets/`, `favicon.svg`, `site.webmanifest` and `.nojekyll`: the one-page site, published with GitHub Pages. The root `README.md` describes it. It has no build step.
 
@@ -64,6 +64,7 @@ The grader encodes the rules of each plugin release (`RELEASES` and `KNOWN_REFS`
   npm test && npm run validate
   ```
 
+  The `plugin-validate` workflow runs the same checks on every PR, forks included, and on every push to `main`, with a read-only token and no secrets: `npm run validate` on Node.js 18, 22 and 24, and `npm test` only on Node.js 24. On Node.js 18 to 22 the test runner cancels the tests in `tests/hub.test.mjs` and `tests/project-roots.test.mjs` that wait only on an unref'd timer, so run `npm test` locally on Node.js 24.
 - After any change under `plugin/ui/`, also run `npm run check:layout` from `plugin/`. It needs a local Chrome, Chromium or Edge (set `CHROME_PATH` to choose one), and every view and state it checks must report 0 issues.
 - After any change under `evals/`, run from `evals/` (Node.js 22.16 or later):
 

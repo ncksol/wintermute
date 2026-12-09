@@ -1,0 +1,48 @@
+# Plugin checks for plugin/ on every pull request, forks included, and on every push to main, with a
+# read-only token and no secrets. The validator runs on Node.js 18, the plugin's minimum, and on 22 and
+# 24. The unit tests run only on Node.js 24: on 18, 20 and 22 the test runner cancels the tests in
+# tests/hub.test.mjs and tests/project-roots.test.mjs that wait only on an unref'd timer.
+name: plugin-validate
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: plugin-validate-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: validate (Node.js ${{ matrix.node }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - node: '18'
+            tests: false
+          - node: '22'
+            tests: false
+          - node: '24'
+            tests: true
+    defaults:
+      run:
+        working-directory: plugin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Unit tests
+        if: matrix.tests
+        run: npm test
+      - name: Validate
+        run: npm run validate
