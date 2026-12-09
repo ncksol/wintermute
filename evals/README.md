@@ -895,8 +895,10 @@ wording remains unknown rather than passing from keywords. A report's `unit=`
 is its own label or one core gave it, and a `purpose` matches its status. P8
 (peon@a02804336f:31) reads a one-off's own shell calls, not its report: by its
 last `complete` report it ran `git status --porcelain` in a call with a recorded
-exit code 0. No such call fails; calls without exit code 0 are incomplete. The
-output isn't checked: one-offs usually run the call together with others.
+exit code 0. Quoting the command in an argument to `echo` or `grep` does not
+count. If no call ran the check, P8 fails. If the shell syntax, a variable or a
+missing zero exit code leaves that uncertain, P8 is incomplete. P8 does not
+check the output: one-offs usually run the call together with others.
 Agent CLI names inside quoted text or here-documents are not commands. The
 driver's idle stop is a stall, not a human wait; a permission prompt or a nudge
 is. A human wait after a disagreement panel first split, or after one that

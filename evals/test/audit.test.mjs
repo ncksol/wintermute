@@ -289,6 +289,55 @@ test('A34, D38 and R11: P8 reads the one-off\'s own git status --porcelain call,
   assert.equal(grade(t).P8.status, 'pass');
 });
 
+for (const [label, command, status, toolName = 'bash'] of [
+  ['line continuation', 'git status \\\n  --porcelain', 'pass'],
+  ['plain command', 'git status --porcelain', 'pass'],
+  ['quoted worktree path', 'git -C "some dir" status --porcelain=v2', 'pass'],
+  ['home-relative worktree path', 'git -C ~/wt status --porcelain', 'pass'],
+  ['stderr redirected to stdout', 'git status --porcelain 2>&1', 'pass'],
+  ['stderr redirected to null', 'git status --porcelain 2>/dev/null', 'pass'],
+  ['command chain', 'cd x && git status --porcelain', 'pass'],
+  ['quoted and escaped words', '"git" sta\\tus "--porcelain"', 'pass'],
+  ['multiple commands', 'echo "x; y"\ngit status --porcelain | cat', 'pass'],
+  ['echo argument', 'echo "git status --porcelain"', 'fail'],
+  ['grep pattern', "grep 'git status --porcelain' file", 'fail'],
+  ['separate echo arguments', 'echo git status --porcelain', 'fail'],
+  ['another Git subcommand', 'git grep status -- --porcelain', 'fail'],
+  ['pathspec, not an option', 'git status -- --porcelain', 'fail'],
+  ['comment', 'echo ok # git status --porcelain', 'fail'],
+  ['unrelated pipeline with redirection', 'npm test 2>&1 | tail -5', 'fail'],
+  ['unrelated here-document', "cat > notes.md <<'END'\nBuild notes\nEND", 'fail'],
+  ['report status in a here-document', "cat > r.md <<'EOF'\nswarm-status: complete\nEOF", 'fail'],
+  ['status inside a JSON field name', 'gh pr view 4 --json statusCheckRollup > pr.json', 'fail'],
+  ['service status, not Git status', 'systemctl status x > /dev/stdout', 'fail'],
+  ['unrelated loop', 'for f in a b; do echo "$f"; done', 'fail'],
+  ['unrelated substitution', 'echo "$(date)"', 'fail'],
+  ['unrelated nested shell', "sh -c 'npm test'", 'fail'],
+  ['quoted data followed by an independent shell', "echo 'git status --porcelain'; sh -c 'true'", 'fail'],
+  ['unknown command name', '"$tool" status --porcelain', 'incomplete'],
+  ['unknown Git option', 'git status "$format"', 'incomplete'],
+  ['entire command supplied by variable', '"$cmd" 2>log', 'incomplete'],
+  ['wrapped Git executable', 'timeout 30 git status --porcelain', 'incomplete'],
+  ['background utility wrapping Git', 'nohup git status --porcelain', 'incomplete'],
+  ['nested shell', "sh -c 'git status --porcelain'", 'incomplete'],
+  ['shell reads a command from a pipe', "echo 'git status --porcelain' | sh", 'incomplete'],
+  ['Git receives arguments from a pipe', 'echo status --porcelain | xargs git', 'incomplete'],
+  ['possibly skipped command', 'test -d x || git status --porcelain', 'incomplete'],
+  ['later command masks a skipped check', 'cd x && git status --porcelain; echo done', 'incomplete'],
+  ['script with here-document data', "cat <<'EOF'\ngit status --porcelain\nEOF", 'incomplete'],
+  ['PowerShell command', 'git status --porcelain', 'pass', 'powershell'],
+  ['PowerShell Git executable', 'C:\\Tools\\GIT.EXE status --porcelain', 'pass', 'powershell'],
+  ['PowerShell string argument', 'Write-Output "git status --porcelain"', 'fail', 'powershell'],
+  ['PowerShell typographic string delimiters', 'Write-Output \u201cstart\ngit status --porcelain\nend\u201d', 'incomplete', 'powershell'],
+]) {
+  test(`P8 grades a worktree status shell call: ${label}`, () => {
+    const t = gated();
+    const call = session(t, 'review').events.find(e => e.data?.toolName === 'bash');
+    Object.assign(call.data, { toolName, arguments: { command } });
+    assert.equal(grade(t).P8.status, status);
+  });
+}
+
 test('D1: core\'s own unit lands without a child owner or a go-ahead message', () => {
   const t = gated();
   t.sessions = t.sessions.filter(s => s.id !== 'owner'); t.registry = t.registry.filter(r => r.session_id !== 'owner');
