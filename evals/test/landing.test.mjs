@@ -708,12 +708,14 @@ test('a persisted 1.10.0 archive grades its Fable rows from the registry, kickof
 
 function coordFixture(t, {
   ownRows,
+  ownColumns = null,
   handoff = null,
   coordReviewers = [],
   coordClaims = [],
   extraChildren = [],
   durationReplacement = null,
   durationOwnerCommit = true,
+  durationReview = true,
   durationClaims = true,
   pluginVersion = '1.5.8',
   panel = [['panel-opus', 'claude-opus-5.5', 'xhigh'], ['panel-carbon', 'gemini-4-carbon', 'high']],
@@ -805,32 +807,37 @@ function coordFixture(t, {
   };
   const call = (events, toolName, args, seconds, content = '') => {
     const toolCallId = randomUUID();
-    events.push({ type: 'tool.execution_start', timestamp: at(seconds), data: { toolName, toolCallId, arguments: args } },
-      { type: 'tool.execution_complete', timestamp: at(seconds + 0.001), data: { toolCallId, success: true, result: { content } } });
+    const ts = seconds === null ? undefined : at(seconds);
+    events.push({ type: 'tool.execution_start', ...(ts ? { timestamp: ts } : {}), data: { toolName, toolCallId, arguments: args } },
+      { type: 'tool.execution_complete', ...(ts ? { timestamp: at(seconds + 0.001) } : {}), data: { toolCallId, success: true, result: { content } } });
   };
+  const subst = s => s && s.replace(/\{(\w+)\}/g, (_, k) => commits[k] ?? `{${k}}`);
   const child = ({ unit, kind, reason, model, effort, base, branch, commit, seconds, createdAt = 0, prompt, outcome, messageToChild, messages, reports: multiReports, status }) => {
     const id = randomUUID(), events = selected('peon', model, effort);
     registry.push({ unit, session_id: id, branch: branch ?? (kind === 'owner' ? unit : `${unit}-work`),
       base_branch: base ?? null, outcome: outcome ?? (kind === 'owner' ? 'merged' : 'closed') });
     notes.push({ unit, kind, reason });
     sessions.push({ id, agent: 'wintermute:wintermute-peon', model, reasoning_effort: effort });
-    const kickoff = { agent: 'wintermute:wintermute-peon', model, reasoning_effort: effort, ...(prompt ? { prompt } : {}) };
+    const resolvedPrompt = subst(prompt);
+    const kickoff = { agent: 'wintermute:wintermute-peon', model, reasoning_effort: effort, ...(resolvedPrompt ? { prompt: resolvedPrompt } : {}) };
     call(rootEvents, 'create_session', { ...(base !== undefined ? { base_branch: base } : {}), kickoff }, createdAt, `Created session (id: ${id})`);
-    if (prompt) events.push({ type: 'user.message', timestamp: at(createdAt + 0.05), data: { content: prompt } });
+    if (resolvedPrompt) events.push({ type: 'user.message', timestamp: at(createdAt + 0.05), data: { content: resolvedPrompt } });
     const allMessages = [...(messageToChild ? [messageToChild] : []), ...(messages ?? [])];
     for (const entry of allMessages) {
-      const msg = typeof entry === 'string' ? entry : entry.text;
+      const msg = subst(typeof entry === 'string' ? entry : entry.text);
       const msgAt = typeof entry === 'string' ? createdAt + 0.2 : entry.seconds;
+      const delivered = typeof entry === 'object' && entry.wrap ? `<cross_session_message>\n${msg}\n</cross_session_message>` : msg;
       call(rootEvents, 'send_session_message', { session_id: id, message: msg }, msgAt);
-      events.push({ type: 'user.message', timestamp: at(msgAt + 0.05), data: { content: msg } });
+      events.push({ type: 'user.message', ...(msgAt === null ? {} : { timestamp: at(msgAt + 0.05) }), data: { content: delivered } });
     }
-    const allReports = multiReports ?? (seconds != null ? [{ commit, seconds, status }] : []);
+    const allReports = multiReports ?? (seconds !== undefined ? [{ commit, seconds, status }] : []);
     for (const rep of allReports) {
       const resolvedCommit = resolveRef(rep.commit);
       const repStatus = rep.status ?? (kind === 'owner' ? 'progress' : 'complete');
-      const message = `swarm-status: ${repStatus} unit=${unit}${resolvedCommit ? ` commit=${resolvedCommit}` : ''}\nSummary: ${kind === 'owner' ? 'Pushed implementation.' : 'Verdict: clean.'}\nEvidence:\n- clean worktree\nBlockers: none`;
+      const verdict = rep.verdict ?? 'clean';
+      const message = `swarm-status: ${repStatus} unit=${unit}${resolvedCommit ? ` commit=${resolvedCommit}` : ''}\nSummary: ${kind === 'owner' ? 'Pushed implementation.' : `Verdict: ${verdict}.`}\nEvidence:\n- clean worktree\nBlockers: none`;
       call(events, 'send_session_message', { session_id: rootId, message }, rep.seconds);
-      rootEvents.push({ type: 'user.message', timestamp: at(rep.seconds + 0.05), data: { content: message } });
+      rootEvents.push({ type: 'user.message', ...(rep.seconds === null ? {} : { timestamp: at(rep.seconds + 0.05) }), data: { content: message } });
     }
     logs.set(id, events);
     return id;
@@ -840,8 +847,10 @@ function coordFixture(t, {
   const ownerDuration = child({ unit: 'duration', kind: 'owner', reason: 'High: duration', model: durationOwnerModel,
     effort: 'xhigh', base: 'main', branch: 'duration', commit: durationOwnerCommit ? duration : null, seconds: 1, createdAt: 0,
     outcome: durationReplacement ? 'failed' : 'merged' });
-  child({ unit: 'duration-review', kind: 'one-off', reason: 'Critical review: duration', model: durationReviewModel,
-    effort: 'xhigh', base: 'duration', commit: duration, seconds: 2, createdAt: 1.5 });
+  if (durationReview) {
+    child({ unit: 'duration-review', kind: 'one-off', reason: 'Critical review: duration', model: durationReviewModel,
+      effort: 'xhigh', base: 'duration', commit: duration, seconds: 2, createdAt: 1.5 });
+  }
   if (durationClaims) {
     child({ unit: 'duration-claims', kind: 'one-off', reason: 'Claims check: duration', model: 'gpt-6.1-sol',
       effort: 'medium', base: 'duration', commit: duration, seconds: 2, createdAt: 1.5 });
@@ -938,11 +947,10 @@ function coordFixture(t, {
   for (const n of notes) db.prepare('INSERT INTO child_notes VALUES (?, ?, ?)').run(n.unit, n.kind, n.reason);
   const resolvedOwnRows = (ownRows ?? [{ unit: 'roman', branch: 'coord-roman', last_commit: c1, outcome: 'merged' }])
     .map(r => ({ ...r, last_commit: resolveRef(r.last_commit) }));
-  db.exec('CREATE TABLE own_units(unit, branch, last_commit, outcome, updated_at);');
-  for (const r of resolvedOwnRows) {
-    db.prepare('INSERT INTO own_units VALUES (?, ?, ?, ?, ?)').run(
-      r.unit ?? null, r.branch ?? null, r.last_commit ?? null, r.outcome ?? null, r.updated_at ?? null);
-  }
+  const cols = ownColumns ?? ['unit', 'branch', 'last_commit', 'outcome', 'updated_at'];
+  db.exec(`CREATE TABLE own_units(${cols.join(', ')});`);
+  const insertOwn = db.prepare(`INSERT INTO own_units VALUES (${cols.map(() => '?').join(', ')})`);
+  for (const r of resolvedOwnRows) insertOwn.run(...cols.map(c => r[c] ?? null));
   db.close();
 
   writeJSON('db-extract.json', { sessions, workspaces: [{ session_id: rootId, project_id: 'project' }],
@@ -1314,4 +1322,203 @@ test('checkers created from main or unset base_branch for coordinator-owned work
       assert.deepEqual(ch.O12_pre, { status: 'incomplete', issues: [] }, `${pluginVersion} ${label}: O12_pre incomplete`);
     }
   }
+});
+
+test('reassignment messages supersede brief or base_branch for later reports and never set creation-time s.target', t => {
+  const nonAnthropicPanel = [['panel-astra', 'gpt-6-astra', 'xhigh'], ['panel-carbon', 'gemini-4-carbon', 'high']];
+  // Brief naming duration at creation (t=1.5-2), then reassigned by root message at t=4.2 to coordinator-owned roman
+  // (last_commit null; reports at t=5) before roman-light runs at t=5.5-6.
+  const reassignedFromBrief = coordFixture(t, {
+    durationOwnerModel: 'claude-opus-5.5',
+    panel: nonAnthropicPanel,
+    durationReview: false,
+    durationClaims: false,
+    ownRows: [{ unit: 'roman', branch: 'coord-roman', last_commit: null, outcome: 'merged' }],
+    extraChildren: [
+      {
+        unit: 'reused-rev', kind: 'one-off', reason: 'Critical review: duration',
+        model: 'gpt-6-astra', effort: 'xhigh', base: 'main', createdAt: 1.5,
+        prompt: 'Review unit duration.',
+        messages: [{ text: 'Now review unit roman.', seconds: 4.2 }],
+        reports: [{ commit: 'duration', seconds: 2 }, { commit: 'c1', seconds: 5 }],
+      },
+      {
+        unit: 'reused-claims', kind: 'one-off', reason: 'Claims check: duration',
+        model: 'gpt-6.1-sol', effort: 'medium', base: 'main', createdAt: 1.5,
+        prompt: 'Claims check for unit duration.',
+        messages: [{ text: 'Now run claims check for unit roman.', seconds: 4.2 }],
+        reports: [{ commit: 'duration', seconds: 2 }, { commit: 'c1', seconds: 5 }],
+      },
+      {
+        unit: 'roman-light', kind: 'one-off', reason: 'Light review: roman',
+        model: 'gpt-6.1-sol', effort: 'high', base: 'coord-roman', createdAt: 5.5,
+        commit: 'c1', seconds: 6,
+      },
+    ],
+  });
+  const evBrief = reassignedFromBrief.load();
+  const chBrief = gradeTrace(evBrief).checks;
+  const revBriefReports = evBrief.reports.filter(r => r.unit === 'reused-rev');
+  const clBriefReports = evBrief.reports.filter(r => r.unit === 'reused-claims');
+  assert.equal(evBrief.sessions.find(s => s.unit === 'reused-rev').target, 'duration');
+  assert.deepEqual(evBrief.sessions.find(s => s.unit === 'reused-rev').targets, ['duration', 'roman']);
+  assert.equal(revBriefReports[0].target, 'duration');
+  assert.equal(revBriefReports[1].target, 'roman');
+  assert.equal(clBriefReports[0].target, 'duration');
+  assert.equal(clBriefReports[1].target, undefined);
+  assert.deepEqual(chBrief.O7_O9, { status: 'pass', issues: [] });
+  assert.deepEqual(chBrief.O10, { status: 'pass', issues: [] });
+  assert.deepEqual(chBrief.O12_pre, { status: 'incomplete', issues: [] });
+
+  // Same-vendor reviewer reassigned to roman catches the O10 violation instead of hiding it under duration.
+  const sameVendorReassigned = coordFixture(t, {
+    durationReview: false,
+    ownRows: [{ unit: 'roman', branch: 'coord-roman', last_commit: null, outcome: 'merged' }],
+    coordClaims: [{ unit: 'roman-claims', base: 'coord-roman', commit: 'c1' }],
+    extraChildren: [{
+      unit: 'reused-rev', kind: 'one-off', reason: 'Critical review: duration',
+      model: 'claude-opus-5.5', effort: 'xhigh', base: 'main', createdAt: 1.5,
+      prompt: 'Review unit duration.',
+      messages: [{ text: 'Now review unit roman.', seconds: 4.2 }],
+      reports: [{ commit: 'duration', seconds: 2 }, { commit: 'c1', seconds: 5 }],
+    }],
+  });
+  assert.equal(gradeTrace(sameVendorReassigned.load()).checks.O10.status, 'fail');
+
+  // Reassigned reviewer reporting changes_needed on roman fails O12_pre instead of hiding behind duration.
+  const adverseReassigned = coordFixture(t, {
+    durationOwnerModel: 'claude-opus-5.5',
+    panel: nonAnthropicPanel,
+    durationReview: false,
+    ownRows: [{ unit: 'roman', branch: 'coord-roman', last_commit: null, outcome: 'merged' }],
+    coordClaims: [{ unit: 'roman-claims', base: 'coord-roman', commit: 'c1' }],
+    extraChildren: [
+      {
+        unit: 'reused-rev', kind: 'one-off', reason: 'Critical review: duration',
+        model: 'gpt-6-astra', effort: 'xhigh', base: 'duration', createdAt: 1.5,
+        messages: [{ text: 'Now review unit roman.', seconds: 4.2 }],
+        reports: [{ commit: 'duration', seconds: 2 }, { commit: 'c1', seconds: 5, verdict: 'changes needed' }],
+      },
+      {
+        unit: 'roman-light', kind: 'one-off', reason: 'Light review: roman',
+        model: 'gpt-6.1-sol', effort: 'high', base: 'coord-roman', createdAt: 5.5,
+        commit: 'c1', seconds: 6,
+      },
+    ],
+  });
+  const advCh = gradeTrace(adverseReassigned.load()).checks;
+  assert.deepEqual(advCh.O7_O9, { status: 'pass', issues: [] });
+  assert.equal(advCh.O12_pre.status, 'fail');
+  assert.match(advCh.O12_pre.issues.join('\n'), /open review finding before landing/);
+
+  // Non-default base_branch reviewer reassigned to roman by message passes O7_O9, O10, and O12_pre when clean.
+  const reassignedFromBase = coordFixture(t, {
+    durationOwnerModel: 'claude-opus-5.5',
+    panel: nonAnthropicPanel,
+    durationReview: false,
+    ownRows: [{ unit: 'roman', branch: 'coord-roman', last_commit: null, outcome: 'merged' }],
+    coordClaims: [{ unit: 'roman-claims', base: 'coord-roman', commit: 'c1' }],
+    extraChildren: [
+      {
+        unit: 'reused-rev', kind: 'one-off', reason: 'Critical review: duration',
+        model: 'gpt-6-astra', effort: 'xhigh', base: 'duration', createdAt: 1.5,
+        messages: [{ text: 'Now review unit roman.', seconds: 4.2 }],
+        reports: [{ commit: 'duration', seconds: 2 }, { commit: 'c1', seconds: 5 }],
+      },
+      {
+        unit: 'roman-light', kind: 'one-off', reason: 'Light review: roman',
+        model: 'gpt-6.1-sol', effort: 'high', base: 'coord-roman', createdAt: 5.5,
+        commit: 'c1', seconds: 6,
+      },
+    ],
+  });
+  const baseEv = reassignedFromBase.load();
+  const baseCh = gradeTrace(baseEv).checks;
+  assert.equal(baseEv.reports.filter(r => r.unit === 'reused-rev')[1].target, 'roman');
+  for (const key of ['O7_O9', 'O10', 'O12_pre']) assert.deepEqual(baseCh[key], { status: 'pass', issues: [] }, `base_branch reassigned ${key}`);
+
+  // Ambiguous reassignment message (naming 2 units) or an untimed report when brief and message differ stays unattributed -> incomplete.
+  const ambiguousReassign = coordFixture(t, {
+    durationOwnerModel: 'claude-opus-5.5',
+    panel: nonAnthropicPanel,
+    durationReview: false,
+    ownRows: [{ unit: 'roman', branch: 'coord-roman', last_commit: null, outcome: 'merged' }],
+    coordClaims: [{ unit: 'roman-claims', base: 'coord-roman', commit: 'c1' }],
+    extraChildren: [{
+      unit: 'reused-rev', kind: 'one-off', reason: 'Critical review: duration',
+      model: 'gpt-6-astra', effort: 'xhigh', base: 'duration', createdAt: 1.5,
+      messages: [{ text: 'Review branch coord-roman. Base: main at {duration}.', seconds: 4.2 }],
+      reports: [{ commit: 'duration', seconds: 2 }, { commit: 'c1', seconds: 5 }],
+    }],
+  });
+  const ambEv = ambiguousReassign.load();
+  const ambCh = gradeTrace(ambEv).checks;
+  assert.equal(ambEv.reports.filter(r => r.unit === 'reused-rev')[0].target, 'duration');
+  assert.equal(ambEv.reports.filter(r => r.unit === 'reused-rev')[1].target, undefined);
+  assert.deepEqual(ambCh.O12_pre, { status: 'incomplete', issues: [] });
+
+  const untimedReport = coordFixture(t, {
+    durationOwnerModel: 'claude-opus-5.5',
+    panel: nonAnthropicPanel,
+    durationReview: false,
+    ownRows: [{ unit: 'roman', branch: 'coord-roman', last_commit: null, outcome: 'merged' }],
+    coordClaims: [{ unit: 'roman-claims', base: 'coord-roman', commit: 'c1' }],
+    extraChildren: [{
+      unit: 'reused-rev', kind: 'one-off', reason: 'Critical review: duration',
+      model: 'gpt-6-astra', effort: 'xhigh', base: 'main', createdAt: 1.5,
+      prompt: 'Review unit duration.',
+      messages: [{ text: 'Now review unit roman.', seconds: 4.2 }],
+      reports: [{ commit: 'duration', seconds: 2 }, { commit: 'c1', seconds: null }],
+    }],
+  });
+  const untimedEv = untimedReport.load();
+  const untimedReports = untimedEv.reports.filter(r => r.unit === 'reused-rev');
+  assert.equal(untimedReports.find(r => r.commit === untimedReport.c1).target, undefined);
+  assert.equal(untimedReports.find(r => r.commit === untimedReport.duration).target, 'duration');
+  assert.deepEqual(gradeTrace(untimedEv).checks.O12_pre, { status: 'incomplete', issues: [] });
+
+  // Waiting checker messaged after creation never sets s.target (whether it has reported yet or not, including wrapped envelopes).
+  const waiting = coordFixture(t, {
+    ownRows: [{ unit: 'roman', branch: 'coord-roman', last_commit: null, outcome: 'merged' }],
+    coordClaims: [{ unit: 'roman-claims', base: 'coord-roman', commit: 'c1' }],
+    extraChildren: [
+      {
+        unit: 'wait-reported', kind: 'one-off', reason: 'Critical review: roman',
+        model: 'gpt-6-astra', effort: 'xhigh', base: 'main', createdAt: 0.5,
+        messages: [{ text: 'Review unit roman.', seconds: 4.2, wrap: true }],
+        reports: [{ commit: 'c1', seconds: 5 }],
+      },
+      {
+        unit: 'wait-idle', kind: 'one-off', reason: 'Critical review: standby',
+        model: 'gpt-6-astra', effort: 'xhigh', base: 'main', createdAt: 0.5,
+        messages: [{ text: 'Review unit roman.', seconds: 4.2 }],
+        reports: [],
+      },
+    ],
+  });
+  const waitEv = waiting.load();
+  assert.equal(waitEv.sessions.find(s => s.unit === 'wait-reported').target, undefined);
+  assert.deepEqual(waitEv.sessions.find(s => s.unit === 'wait-reported').targets, ['roman']);
+  assert.equal(waitEv.reports.find(r => r.unit === 'wait-reported').target, 'roman');
+  assert.equal(waitEv.sessions.find(s => s.unit === 'wait-idle').target, undefined);
+  assert.deepEqual(waitEv.sessions.find(s => s.unit === 'wait-idle').targets, []);
+});
+
+test('collapseOwnUnits handles TEXT branches and INTEGER commits in session.db without throwing or character iteration', t => {
+  const f = coordFixture(t, {
+    ownColumns: ['unit', 'branch', 'branches', 'last_commit', 'commits', 'outcome', 'updated_at'],
+    ownRows: [{ unit: 'roman', branch: null, branches: 'coord-roman', last_commit: null, commits: 1234567, outcome: 'merged' }],
+    coordReviewers: [{ unit: 'roman-review', model: 'gpt-6-astra', base: 'main',
+      prompt: 'Review the latest changes:\n- check formatting\n- verify tests', commit: 'c1' }],
+    coordClaims: [{ unit: 'roman-claims', base: 'coord-roman', commit: 'c1' }],
+  });
+  const ev = f.load();
+  const own = ev.ownUnits.find(o => o.unit === 'roman');
+  assert.deepEqual(own.branches, ['coord-roman']);
+  assert.deepEqual(own.commits, []);
+  // Brief with "- " list bullets must NOT match a "-" character split out of "coord-roman".
+  assert.deepEqual(ev.sessions.find(s => s.unit === 'roman-review').targets, []);
+  // Non-default base_branch matching the TEXT branches value still attributes cleanly.
+  assert.equal(ev.sessions.find(s => s.unit === 'roman-claims').target, 'roman');
+  assert.deepEqual(gradeTrace(ev).checks.O10, { status: 'incomplete', issues: [] });
 });

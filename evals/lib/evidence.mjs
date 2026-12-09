@@ -215,17 +215,18 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
     ...a,
     commits: [...new Set(reports.filter(r => r.sessionId === a.authorId && r.commit).map(r => r.commit.toLowerCase()))],
   });
-  const matchText = (text, at) => {
-    if (!text) return null;
+  const analyzeText = (text, at) => {
+    if (!text) return { units: [], resolved: null };
     const words = hexWords(text);
     const commitMatches = words.length ? authorEntries.filter(a => a.commits.some(c => words.some(w => shaEqual(c, w)))) : [];
     const branchMatches = authorEntries.filter(a => a.branches.some(b => namesBranch(text, b)));
     const unitMatches = authorEntries.filter(a => namesUnit(text, a.unit));
-    const allUnits = [...new Map([...commitMatches, ...branchMatches, ...unitMatches].map(m => [lower(m.unit), m.unit])).values()];
-    if (allUnits.length !== 1) return null;
-    if (commitMatches.length) return resolveAuthorMatches(commitMatches, at);
-    if (branchMatches.length) return resolveAuthorMatches(branchMatches, at, { preferLive: true });
-    return resolveAuthorMatches(unitMatches, at);
+    const units = [...new Map([...commitMatches, ...branchMatches, ...unitMatches].map(m => [lower(m.unit), m.unit])).values()];
+    if (units.length !== 1) return { units, resolved: null };
+    const resolved = commitMatches.length ? resolveAuthorMatches(commitMatches, at)
+      : branchMatches.length ? resolveAuthorMatches(branchMatches, at, { preferLive: true })
+      : resolveAuthorMatches(unitMatches, at);
+    return { units, resolved };
   };
   const rootMessagesTo = new Map();
   for (const e of starts.filter(e => e.data.toolName === 'send_session_message' && e.data.arguments?.session_id && e.data.arguments?.message)) {
@@ -235,40 +236,75 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
   }
   const targetFromText = new Set();
   const reportFromText = new Set();
-  // Checkers started from main or without a matching base_branch are attributed only when their brief or messages
-  // uniquely name a recorded commit, non-default branch, or explicit unit label.
+  // Creation-time target from kickoff brief (never post-creation messages, which attribute reports per report only so
+  // start windows stay [time(s), firstOn(s, u)]).
   for (const s of sessions.filter(s => checkerRoles.includes(s.role) && !s.target)) {
+    const sentMsgs = (rootMessagesTo.get(s.id) ?? []).map(m => m.message);
+    const firstUser = s.events.find(e => e.type === 'user.message')?.data?.content;
+    const isSentMessage = Boolean(firstUser && (/<cross_session_message\b/i.test(firstUser) ||
+      sentMsgs.some(msg => firstUser === msg || firstUser.includes(msg))));
     const briefTexts = [...new Set([s.request?.kickoff?.prompt ?? s.request?.prompt,
-      s.events.find(e => e.type === 'user.message')?.data?.content].filter(Boolean))];
-    const briefHits = briefTexts.map(text => matchText(text, s.requestedAt)).filter(Boolean);
+      firstUser && !isSentMessage ? firstUser : null].filter(Boolean))];
+    const briefAnalyses = briefTexts.map(text => analyzeText(text, s.requestedAt));
+    if (briefAnalyses.some(a => a.units.length > 1)) continue;
+    const briefHits = briefAnalyses.map(a => a.resolved).filter(Boolean);
     const briefUnits = [...new Map(briefHits.map(h => [lower(h.unit), h.unit])).values()];
     if (briefUnits.length === 1) {
       const briefAuthors = [...new Set(briefHits.map(h => h.authorId).filter(Boolean))];
       s.target = briefUnits[0];
       s.targetAuthor = briefAuthors.length === 1 ? briefAuthors[0] : undefined;
       targetFromText.add(s.id);
-      for (const r of reports.filter(r => r.sessionId === s.id && !r.target)) {
-        r.target = s.target;
-        r.targetAuthor = s.targetAuthor;
-        reportFromText.add(r);
-      }
     }
-    const msgs = rootMessagesTo.get(s.id) ?? [];
-    if (msgs.length) {
-      for (const r of reports.filter(r => r.sessionId === s.id && !r.target)) {
-        const prior = msgs.filter(m => !r.timestamp || !m.timestamp || Date.parse(m.timestamp) <= Date.parse(r.timestamp));
-        const hit = prior.map(m => matchText(m.message, m.timestamp ?? r.timestamp)).filter(Boolean).at(-1);
-        if (hit) { r.target = hit.unit; r.targetAuthor = hit.authorId; reportFromText.add(r); }
-      }
-      if (!s.target && !reports.some(r => r.sessionId === s.id && r.target)) {
-        const msgHits = msgs.map(m => matchText(m.message, m.timestamp ?? s.requestedAt)).filter(Boolean);
-        const msgUnits = [...new Map(msgHits.map(h => [lower(h.unit), h.unit])).values()];
-        if (msgUnits.length === 1) {
-          const msgAuthors = [...new Set(msgHits.map(h => h.authorId).filter(Boolean))];
-          s.target = msgUnits[0];
-          s.targetAuthor = msgAuthors.length === 1 ? msgAuthors[0] : undefined;
-          targetFromText.add(s.id);
+  }
+  // Stamp the creation-time base_branch/brief target only on reports before the first later root message that names a
+  // different unit. Reports after such a message take that message's unit when unique, else stay unattributed; reports
+  // that cannot be ordered with a differing message also stay unattributed.
+  for (const s of sessions.filter(s => checkerRoles.includes(s.role))) {
+    const initial = s.target ? { unit: s.target, authorId: s.targetAuthor, fromText: targetFromText.has(s.id) } : null;
+    const unitMsgs = (rootMessagesTo.get(s.id) ?? [])
+      .map((m, index) => ({ ...m, index, ts: Date.parse(m.timestamp), ...analyzeText(m.message, m.timestamp ?? s.requestedAt) }))
+      .filter(m => m.units.length > 0);
+    if (unitMsgs.every(m => Number.isFinite(m.ts))) unitMsgs.sort((a, b) => a.ts - b.ts || a.index - b.index);
+    const diffMsgs = initial ? unitMsgs.filter(m => m.units.some(u => lower(u) !== lower(initial.unit))) : unitMsgs;
+    const hasUntimed = unitMsgs.some(m => !Number.isFinite(m.ts));
+    for (const r of reports.filter(r => r.sessionId === s.id)) {
+      if (!diffMsgs.length) {
+        if (initial) {
+          r.target = initial.unit;
+          r.targetAuthor = initial.authorId;
+          if (initial.fromText) reportFromText.add(r);
+        } else {
+          r.target = undefined;
+          r.targetAuthor = undefined;
         }
+        continue;
+      }
+      const rTs = Date.parse(r.timestamp);
+      if (!Number.isFinite(rTs) || hasUntimed || unitMsgs.some(m => m.ts === rTs)) {
+        r.target = undefined;
+        r.targetAuthor = undefined;
+        continue;
+      }
+      const prior = unitMsgs.filter(m => m.ts < rTs);
+      if (!prior.some(m => diffMsgs.includes(m))) {
+        if (initial) {
+          r.target = initial.unit;
+          r.targetAuthor = initial.authorId;
+          if (initial.fromText) reportFromText.add(r);
+        } else {
+          r.target = undefined;
+          r.targetAuthor = undefined;
+        }
+        continue;
+      }
+      const last = prior.at(-1);
+      if (last.resolved) {
+        r.target = last.resolved.unit;
+        r.targetAuthor = last.resolved.authorId;
+        reportFromText.add(r);
+      } else {
+        r.target = undefined;
+        r.targetAuthor = undefined;
       }
     }
   }
