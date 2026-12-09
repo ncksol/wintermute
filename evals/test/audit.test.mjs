@@ -159,10 +159,19 @@ test('A35: a finding answered in a note whose commit core selected from a table 
   send(second, 'root', report('alpha-review-2', 'complete', L), 35);
   sql(session(t, 'root'), SELECTED_ANSWER('alpha-review', 'overflow finding'), 40, { result: { content: '1 row(s) updated.' } });
   assert.deepEqual(grade(copy(t)).O12_pre, { status: 'incomplete', issues: [] }, 'no read shows the commit');
+  const heading = copy(t);
+  sql(session(heading, 'root'), `SELECT verdicts AS ${L.slice(0, 7)} FROM child_notes WHERE unit = 'alpha-review'`, 41,
+    { result: { content: rowsOf([L.slice(0, 7)], ['alpha-review: overflow finding dismissed']) } });
+  assert.deepEqual(grade(heading).O12_pre, { status: 'fail', issues: [`${L}: open review finding before landing`] },
+    'a heading that looks like the commit is not a value, and the value the answer set names no commit');
+  const other = copy(t);
+  sql(session(other, 'root'), `UPDATE child_notes SET status = 'review ' || '${L.slice(0, 6)}' || '${L.slice(6)}' WHERE unit = 'beta'`, 25);
+  sql(session(other, 'root'), "SELECT status FROM child_notes WHERE unit = 'beta'", 41, { result: { content: rowsOf(['status'], [`review ${L}`]) } });
+  assert.deepEqual(grade(other).O12_pre, { status: 'incomplete', issues: [] }, 'another unit\'s row, written before the finding');
   readAnswer(session(t, 'root'), 'alpha-review', 'overflow finding', 41);
   assert.deepEqual(grade(copy(t)).O12_pre, { status: 'pass', issues: [] }, 'a later read shows the commit in the row');
   sql(session(t, 'root'), `UPDATE child_notes SET status = 'review ${L}' WHERE unit = 'alpha-review'`, 25);
-  assert.deepEqual(grade(t).O12_pre, { status: 'incomplete', issues: [] }, 'the commit may come from a note written before the finding');
+  assert.deepEqual(grade(t).O12_pre, { status: 'pass', issues: [] }, 'an earlier note in another column: the read shows the column the answer set');
 });
 
 test('A35: a judge\'s objection answered in a note with a selected commit leaves the panel\'s make-up unknown until a read shows the commit', () => {
@@ -483,80 +492,116 @@ test('A4: without a note naming the landed head, an earlier panel is unproven, n
 
 // Core's follow-up note on 5eed5a1 with the commit selected from another table: the statement names no commit, and the
 // sql tool prints only a row count for it.
-const SELECTED_INSERT = "INSERT INTO child_notes (unit, kind, notes) SELECT c.unit, 'decision', 'Follow-up ' || c.head || " +
+const SELECTED_INSERT = "INSERT INTO child_notes (unit, kind, notes) SELECT 'roman', 'decision', 'Follow-up ' || c.head || " +
   "': mechanical test-helper rename, no reviewer re-check' FROM children c WHERE c.unit = 'roman'";
-const SELECTED_UPDATE = "UPDATE child_notes SET notes = notes || ' Follow-up ' || (SELECT sha FROM heads WHERE unit = 'roman' " +
+const SELECTED_SET = "UPDATE child_notes SET decision = (SELECT 'Follow-up ' || sha || ': mechanical test-helper rename, no reviewer re-check' " +
+  "FROM heads WHERE unit = 'roman') WHERE unit = 'roman'";
+const SELECTED_APPEND = "UPDATE child_notes SET notes = notes || ' Follow-up ' || (SELECT sha FROM heads WHERE unit = 'roman' " +
   "ORDER BY at DESC LIMIT 1) || ': no reviewer re-check' WHERE unit = 'roman'";
-const ROW5 = `Follow-up ${L5}: mechanical test-helper rename, no reviewer re-check`;
+const ROW5 = `Follow-up ${L5}: mechanical test-helper rename, no reviewer re-check`, OWNER = 'Owner: Opus at xhigh.';
+const INSERTED = '1 row(s) inserted. Last inserted row ID: 3.', UPDATED = '1 row(s) updated.';
 const doneOf = (t, e) => rootOf(t).events.find(c => c.type === 'tool.execution_complete' && c.data.toolCallId === e.data.toolCallId);
-// The follow-up note written as `query`, printing `content`, and no other note naming 5eed5a1.
-const selectedNote5 = (query, content) => t => {
+// The sql tool's record of a call: its result text, or the error of a batch that failed at a statement.
+const outcome = (content, error) => error ? { success: false, result: null, error: { message: error, code: 'failure' } }
+  : { success: true, ...content === undefined ? {} : { result: { content } } };
+// The follow-up note written as `query`, with its record, and no other note naming 5eed5a1.
+const selectedNote5 = (query, content, error) => t => {
   const e = followUp5(t);
   dropNotes5(t);
   e.data.arguments.query = query;
-  if (content !== undefined) doneOf(t, e).data.result = { content };
+  Object.assign(doneOf(t, e).data, outcome(content, error));
 };
-// Another sql call of core's, at `time` on the trial's day.
+// Another sql call of core's, at `time` on the trial's day, taking `ms`.
 let coreCalls = 0;
-const coreSql = (t, time, query, content, success = true) => {
-  const toolCallId = `core-sql-${++coreCalls}`;
-  rootOf(t).events.push({ type: 'tool.execution_start', timestamp: `2026-05-13T${time}.000Z`, data: { toolName: 'sql', toolCallId, arguments: { query } } },
-    { type: 'tool.execution_complete', timestamp: `2026-05-13T${time}.010Z`, data: { toolCallId, success, ...content === undefined ? {} : { result: { content } } } });
+const coreSql = (t, time, query, content, error, ms = 10) => {
+  const toolCallId = `core-sql-${++coreCalls}`, start = `2026-05-13T${time}Z`;
+  rootOf(t).events.push({ type: 'tool.execution_start', timestamp: start, data: { toolName: 'sql', toolCallId, arguments: { query } } },
+    { type: 'tool.execution_complete', timestamp: new Date(Date.parse(start) + ms).toISOString(), data: { toolCallId, ...outcome(content, error) } });
   rootOf(t).events.sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
 };
-const readRoman = (t, time, content, success) => coreSql(t, time, "SELECT notes FROM child_notes WHERE unit = 'roman'", content, success);
-const INSERTED = '1 row(s) inserted. Last inserted row ID: 3.';
+const readRoman = (t, time, value, column = 'notes') => coreSql(t, time, `SELECT ${column} FROM child_notes WHERE unit = 'roman'`, rowsOf([column], [value]));
+const readDecision = (t, time, value = ROW5) => coreSql(t, time, "SELECT notes FROM child_notes WHERE unit = 'roman' AND kind = 'decision'", rowsOf(['notes'], [value]));
+// Core's later note on roman at 08:09, which writes the notes between the follow-up and any read after it.
+const dropClaimsNote = t => { const e = rootOf(t).events.find(n => /Claims clean/.test(n.data?.arguments?.query ?? ''));
+  rootOf(t).events = rootOf(t).events.filter(x => x.data?.toolCallId !== e.data.toolCallId); };
+const failedAt = (k, verb) => `SQL Error after statement ${k} (${verb}): Error: no such table: heads`;
 
-test('A35: a follow-up note whose commit core selected from a table counts when a later read of the notes shows that commit', () => {
+test('A35: a note whose commit core selected from a table counts when a later read of the rows it wrote shows that commit', () => {
   for (const [label, mutate] of [
-    ['a read in the same call', selectedNote5(`${SELECTED_INSERT}; SELECT notes FROM child_notes WHERE unit = 'roman' AND kind = 'decision'`,
+    ['INSERT … SELECT, read by its key in the same call', selectedNote5(`${SELECTED_INSERT}; SELECT notes FROM child_notes WHERE unit = 'roman' AND kind = 'decision'`,
       sqlResult(['INSERT', INSERTED], ['SELECT', rowsOf(['notes'], [ROW5])]))],
-    ['a read in a later call', t => { selectedNote5(SELECTED_UPDATE, '1 row(s) updated.')(t);
-      readRoman(t, '08:05:30', rowsOf(['notes'], [`Owner: Opus at xhigh. Follow-up ${L5}: no reviewer re-check`])); }],
     ['every column of the row, through an alias', t => { selectedNote5(SELECTED_INSERT, INSERTED)(t);
-      coreSql(t, '08:05:30', "SELECT n.* FROM child_notes AS n WHERE n.unit = 'roman' ORDER BY n.rowid", rowsOf(['unit', 'kind', 'notes'], ['roman', 'decision', ROW5])); }],
-    ['a read after the landing', t => { selectedNote5(SELECTED_INSERT, INSERTED)(t); readRoman(t, '08:12:30', rowsOf(['notes'], [ROW5])); }],
-    ['two selected writes before the landing, either of which may have written the commit', t => { selectedNote5(SELECTED_INSERT, INSERTED)(t);
-      coreSql(t, '08:06:30', SELECTED_UPDATE, '1 row(s) updated.'); readRoman(t, '08:07:00', rowsOf(['notes'], [ROW5])); }],
+      coreSql(t, '08:05:30.000', "SELECT n.* FROM child_notes AS n WHERE n.unit = 'roman' AND n.kind = 'decision' ORDER BY n.rowid",
+        rowsOf(['unit', 'kind', 'notes'], ['roman', 'decision', ROW5])); }],
+    ['an UPDATE that sets the whole column, read in a later call', t => { selectedNote5(SELECTED_SET, UPDATED)(t); readRoman(t, '08:05:30.000', ROW5, 'decision'); }],
+    ['an append, with the row read just before and after it', t => { readRoman(t, '08:04:50.000', OWNER); selectedNote5(SELECTED_APPEND, UPDATED)(t);
+      readRoman(t, '08:05:30.000', `${OWNER} Follow-up ${L5}: no reviewer re-check`); }],
+    ['a read after the landing, with no write of the notes between', t => { selectedNote5(SELECTED_INSERT, INSERTED)(t); dropClaimsNote(t);
+      readDecision(t, '08:12:30.000'); }],
+    ['a batch that failed before the note, changing nothing', t => { coreSql(t, '08:04:00.000',
+      "INSERT INTO child_notes (unit, notes) SELECT unit, sha FROM heads", undefined, failedAt(1, 'INSERT'));
+      selectedNote5(SELECTED_INSERT, INSERTED)(t); readDecision(t, '08:05:30.000'); }],
   ]) assert.deepEqual(real(reused, mutate).O12_pre, { status: 'pass', issues: [] }, label);
 });
 
-test('A35: a selected commit that no read ties to core\'s note leaves the missing re-check incomplete, never failed or passed', () => {
+test('A35: a selected commit that no read ties to the note leaves the missing re-check incomplete, never failed or passed', () => {
   for (const [label, mutate] of [
     ['INSERT … SELECT with no read', selectedNote5(SELECTED_INSERT, INSERTED)],
-    ['UPDATE with a subquery and no recorded result', selectedNote5(SELECTED_UPDATE)],
-    ['a read that shows another unit\'s row', t => { selectedNote5(SELECTED_INSERT, INSERTED)(t);
-      coreSql(t, '08:05:30', "SELECT notes FROM child_notes WHERE unit = 'duration'", rowsOf(['notes'], ['Owner: Opus at xhigh'])); }],
+    ['UPDATE with a subquery and no recorded result', selectedNote5(SELECTED_SET)],
+    ['a commit only in the condition that picks the copied row', selectedNote5(
+      `INSERT INTO child_notes (unit, kind, notes) SELECT 'roman', 'decision', description FROM commits WHERE sha = '${L5}'`, INSERTED)],
+    ['the fully quoted spelling of the notes table', selectedNote5(SELECTED_INSERT.replace('INTO child_notes', 'INTO "main"."child_notes"'), INSERTED)],
+    ['an append read only after it', t => { selectedNote5(SELECTED_APPEND, UPDATED)(t); readRoman(t, '08:05:30.000', `${OWNER} Follow-up ${L5}: no reviewer re-check`); }],
+    ['a key the note took from the table', t => { selectedNote5(SELECTED_INSERT.replace("SELECT 'roman'", 'SELECT c.unit'), INSERTED)(t); readDecision(t, '08:05:30.000'); }],
+    ['a read of another unit\'s row', t => { selectedNote5(SELECTED_INSERT, INSERTED)(t);
+      coreSql(t, '08:05:30.000', "SELECT notes FROM child_notes WHERE unit = 'duration'", rowsOf(['notes'], [ROW5])); }],
     ['a read that joins the table the commit came from', t => { selectedNote5(SELECTED_INSERT, INSERTED)(t);
-      coreSql(t, '08:05:30', "SELECT n.notes, c.head FROM child_notes n JOIN children c ON c.unit = n.unit WHERE n.unit = 'roman'", rowsOf(['notes', 'head'], ['Owner', L5])); }],
+      coreSql(t, '08:05:30.000', "SELECT n.notes, c.head FROM child_notes n JOIN children c ON c.unit = n.unit WHERE n.unit = 'roman'", rowsOf(['notes', 'head'], ['Owner', L5])); }],
     ['a read that adds rows from another table', t => { selectedNote5(SELECTED_INSERT, INSERTED)(t);
-      coreSql(t, '08:05:30', "SELECT notes FROM child_notes WHERE unit = 'roman' UNION SELECT head FROM children", rowsOf(['notes'], ['Owner'], [L5])); }],
+      coreSql(t, '08:05:30.000', "SELECT notes FROM child_notes WHERE unit = 'roman' UNION SELECT head FROM children", rowsOf(['notes'], ['Owner'], [L5])); }],
     ['a read whose columns include a quoted name, which SQLite can return as a string', t => { selectedNote5(SELECTED_INSERT, INSERTED)(t);
-      coreSql(t, '08:05:30', `SELECT "${L5}" AS head, notes FROM child_notes WHERE unit = 'roman'`, rowsOf(['head', 'notes'], [L5, 'Owner'])); }],
+      coreSql(t, '08:05:30.000', `SELECT "${L5}" AS head, notes FROM child_notes WHERE unit = 'roman' AND kind = 'decision'`, rowsOf(['head', 'notes'], [L5, 'Owner'])); }],
     ['a read of a CTE named like the notes table', t => { selectedNote5(SELECTED_INSERT, INSERTED)(t);
-      coreSql(t, '08:05:30', 'WITH child_notes AS (SELECT head AS notes FROM children) SELECT notes FROM child_notes', rowsOf(['notes'], [L5])); }],
-    ['a batch whose output doesn\'t number its statements', selectedNote5(`${SELECTED_INSERT}; SELECT notes FROM child_notes WHERE unit = 'roman'`,
+      coreSql(t, '08:05:30.000', 'WITH child_notes AS (SELECT head AS notes FROM children) SELECT notes FROM child_notes', rowsOf(['notes'], [L5])); }],
+    ['a read with a LIMIT, which can leave out the note\'s row', t => { selectedNote5(SELECTED_INSERT, INSERTED)(t);
+      coreSql(t, '08:05:30.000', "SELECT notes FROM child_notes WHERE unit = 'roman' AND kind = 'decision' LIMIT 1", rowsOf(['notes'], [ROW5])); }],
+    ['a value with a pipe, which splits into cells two ways', t => { selectedNote5(SELECTED_INSERT, INSERTED)(t);
+      coreSql(t, '08:05:30.000', "SELECT kind, notes FROM child_notes WHERE unit = 'roman' AND kind = 'decision'", rowsOf(['kind', 'notes'], ['decision', `${L5} | rename`])); }],
+    ['a batch whose output doesn\'t number its statements', selectedNote5(`${SELECTED_INSERT}; SELECT notes FROM child_notes WHERE unit = 'roman' AND kind = 'decision'`,
       rowsOf(['notes'], [ROW5]))],
-    ['a read in a call that failed', t => { selectedNote5(SELECTED_INSERT, INSERTED)(t); readRoman(t, '08:05:30', rowsOf(['notes'], [ROW5]), false); }],
-    ['a read before the write', t => { selectedNote5(SELECTED_INSERT, INSERTED)(t); readRoman(t, '08:04:30', rowsOf(['notes'], [ROW5])); }],
-    ['another selected write after the landing, before the read', t => { selectedNote5(SELECTED_INSERT, INSERTED)(t);
-      coreSql(t, '08:11:30', SELECTED_UPDATE, '1 row(s) updated.'); readRoman(t, '08:12:30', rowsOf(['notes'], [ROW5])); }],
-    ['a write of the table in a spelling that isn\'t a note, before the read', t => { selectedNote5(SELECTED_INSERT, INSERTED)(t);
-      coreSql(t, '08:11:30', `INSERT INTO "main"."child_notes" (unit, notes) VALUES ('roman', '${ROW5}')`, INSERTED);
-      readRoman(t, '08:12:30', rowsOf(['notes'], [ROW5])); }],
+    ['a read that failed', t => { selectedNote5(SELECTED_INSERT, INSERTED)(t);
+      coreSql(t, '08:05:30.000', "SELECT notes FROM child_notes WHERE unit = 'roman' AND kind = 'decision'", undefined, failedAt(1, 'SELECT')); }],
+    ['a read before the write', t => { selectedNote5(SELECTED_INSERT, INSERTED)(t); readDecision(t, '08:04:30.000'); }],
+    ['another selected write between the note and the read', t => { selectedNote5(SELECTED_INSERT, INSERTED)(t);
+      coreSql(t, '08:05:20.000', SELECTED_SET, UPDATED); readDecision(t, '08:05:30.000'); }],
+    ['core\'s later note on the table between the note and the read', t => { selectedNote5(SELECTED_INSERT, INSERTED)(t); readDecision(t, '08:12:30.000'); }],
+    ['a write of the notes table in another schema between the note and the read', t => { selectedNote5(SELECTED_INSERT, INSERTED)(t);
+      coreSql(t, '08:05:20.000', `INSERT INTO aux.child_notes (unit, notes) VALUES ('roman', 'Owner')`, INSERTED); readDecision(t, '08:05:30.000'); }],
+    ['a read whose call overlaps another sql call', t => { selectedNote5(SELECTED_INSERT, INSERTED)(t); readDecision(t, '08:05:30.000');
+      coreSql(t, '08:05:30.005', 'SELECT 1', rowsOf(['1'], ['1'])); }],
+    ['a trigger that could rewrite the note\'s row', t => { coreSql(t, '08:04:00.000',
+      "CREATE TRIGGER stamp AFTER INSERT ON child_notes BEGIN UPDATE child_notes SET notes = 'x' WHERE rowid = new.rowid; END", 'Schema operation completed successfully.');
+      selectedNote5(SELECTED_INSERT, INSERTED)(t); readDecision(t, '08:05:30.000'); }],
+    ['a literal note in another schema', selectedNote5(`INSERT INTO aux.child_notes (unit, notes) VALUES ('roman', '${ROW5}')`)],
   ]) assert.deepEqual(real(reused, mutate).O12_pre, { status: 'incomplete', issues: [] }, label);
 });
 
-test('A35: a failed note write never counts, whatever a later read shows', () => {
-  const missing = [`${L5}: missing clean review before landing`];
-  assert.deepEqual(real(reused, t => { for (const e of notes5(t)) doneOf(t, e).data.success = false; }).O12_pre.issues, missing, 'literal notes');
-  assert.deepEqual(real(reused, t => {
-    const e = followUp5(t);
-    selectedNote5(`${SELECTED_INSERT}; SELECT notes FROM child_notes WHERE unit = 'roman'`,
-      sqlResult(['INSERT', INSERTED], ['SELECT', rowsOf(['notes'], [ROW5])]))(t);
-    doneOf(t, e).data.success = false;
-    readRoman(t, '08:05:30', rowsOf(['notes'], [ROW5]));
-  }).O12_pre.issues, missing, 'a selected write');
+test('A35: a note write that changed nothing, failed or named another commit leaves the missing re-check failed', () => {
+  const missing = { status: 'fail', issues: [`${L5}: missing clean review before landing`] };
+  for (const [label, mutate] of [
+    ['literal notes whose calls failed', t => { for (const e of notes5(t)) doneOf(t, e).data.success = false; }],
+    ['a selected write whose call failed after it', t => {
+      selectedNote5(`${SELECTED_INSERT}; SELECT notes FROM heads`, undefined, `${failedAt(2, 'SELECT')}\n\nCompleted 1 statement(s) before failure:\n\n1. INSERT\n   ${INSERTED}`)(t);
+      readDecision(t, '08:05:30.000'); }],
+    ['a selected UPDATE that changed no rows', selectedNote5(SELECTED_APPEND, '0 row(s) updated.')],
+    ['a read of every column the note wrote, naming another commit', t => {
+      selectedNote5("INSERT INTO child_notes (unit, kind, notes) SELECT 'roman', 'decision', description FROM commits WHERE sha = 'c0de9a1'", INSERTED)(t);
+      coreSql(t, '08:05:30.000', "SELECT * FROM child_notes WHERE unit = 'roman' AND kind = 'decision'", rowsOf(['unit', 'kind', 'notes'], ['roman', 'decision', 'c0de9a1: test helper rename'])); }],
+    ['a literal note to a table whose quoted name only starts like the notes table', selectedNote5(`INSERT INTO "child_notes-old" (unit, notes) VALUES ('roman', '${ROW5}')`)],
+    ['a literal note to a table whose name only starts like the notes table', selectedNote5(`INSERT INTO child_notesé (unit, notes) VALUES ('roman', '${ROW5}')`)],
+  ]) assert.deepEqual(real(reused, mutate).O12_pre, missing, label);
+  assert.deepEqual(real(reused, selectedNote5(`INSERT INTO "main"."child_notes" (unit, notes) VALUES ('roman', '${ROW5}')`)).O12_pre,
+    { status: 'pass', issues: [] }, 'a literal note in the fully quoted spelling');
 });
 
 test('A22, A24 and D37: the synthetic go-aheads reached their owners before the owners\' pushes, timed by the push calls', () => {

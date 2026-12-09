@@ -621,6 +621,19 @@ test('core\'s note logged after a verdict\'s receipt in the same millisecond com
   for (const issue of [reviewIssue, panelIssue]) assert.ok(checks.O12_pre.issues[0].includes(issue), issue);
 });
 
+test('a note that may name the landed head is placed in the landing second by its logged order, like any note', () => {
+  // The case above with core's only note taking its commit from a table, and no read showing which: it may come after
+  // the landing or name another commit, and every place still fails.
+  const checks = panelGrade(t => { dropSend(t, 'roman-crit-review', landed); dropLandedNotes(t); session(t, 'panel-carbon').model = 'claude-opus-5.5';
+    dropSend(t, 'panel-carbon', panelHead); judgeSays(t, 'panel-carbon', IN_PUSH, panelHead, 'clean', { receiptAt: IN_PUSH });
+    root(t).events.push({ type: 'tool.execution_start', timestamp: IN_PUSH, data: { toolName: 'sql', toolCallId: 'selected-note',
+      arguments: { query: "UPDATE child_notes SET notes = notes || (SELECT ' Follow-up ' || sha FROM heads WHERE unit = 'roman') WHERE unit = 'roman'" } } },
+    { type: 'tool.execution_complete', timestamp: IN_PUSH, data: { toolCallId: 'selected-note', success: true, result: { content: '1 row(s) updated.' } } });
+    root(t).events.sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp)); });
+  assert.equal(checks.O12_pre.status, 'fail');
+  for (const issue of [reviewIssue, panelIssue]) assert.ok(checks.O12_pre.issues[0].includes(issue), issue);
+});
+
 test('a judge\'s two verdicts in one millisecond keep their logged order for its re-check', () => {
   // No reviewer re-check and no note naming the landed head; Opus and Carbon judged only the landed head. During the
   // push call an Astra judge judges the older head and then re-checks the landed head clean.
