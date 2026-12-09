@@ -401,16 +401,6 @@ export function gradeTrace(t) {
   const due = finality !== false;
   const panelMatch = r => shaEqual(r.commit, last?.sha) || t.equivalentPanel?.(r, last);
   const finalPanel = r => r.role === 'panel' && r.panelType !== 'disagreement';
-  // Each judge's latest final-panel verdict sent before the landing.
-  const latestVerdict = new Map();
-  for (const r of reports.filter(r => finalPanel(r) && times.before(r.timestamp))) latestVerdict.set(r.sessionId ?? r, r);
-  const judges = [...latestVerdict.values()];
-  // A verdict sent in the landing's reflog second changes the grade unless it repeats its judge's earlier verdict.
-  const unsettled = reports.some(r => finalPanel(r) && times.ambiguous(r.timestamp) && !(r.status === 'clean' &&
-    latestVerdict.get(r.sessionId ?? r)?.status === 'clean' && shaEqual(latestVerdict.get(r.sessionId ?? r).commit, r.commit)));
-  // An objection counts as definite only if its judge sent nothing in the landing second that could clear it.
-  const adverse = judges.filter(r => r.status === 'changes_needed' && !reports.some(x => finalPanel(x) && times.ambiguous(x.timestamp) &&
-    (x.sessionId ?? x) === (r.sessionId ?? r) && x.status !== 'changes_needed'));
   // Rule P: where a rule depends on core's judgement (a follow-up needs no re-check, one judge suffices, a finding is
   // dismissed), core's note naming the commit before the landing records that judgement; the grader trusts it when the
   // structural facts hold. Core writes its notes before the landing, so they name the head it authorized.
@@ -418,11 +408,6 @@ export function gradeTrace(t) {
   const notedBefore = (l, lt) => notesNaming(root, namedHeads(l), lt.before).length > 0;
   // An objection core answered: a note naming its commit, written after core received it and before the landing.
   const answered = (r, l, lt) => notesNaming(root, [r.commit, ...namedHeads(l)], at => !before(at, r.receivedAt ?? r.timestamp) && lt.before(at)).length > 0;
-  // One judge's objection that core answered stands with the clean verdicts (core@a02804336f:343-344). With two or
-  // more objections the grade is unknown: the trace can't show whether they were one finding.
-  const standing = r => r.status === 'clean' || adverse.length === 1 && adverse[0] === r && answered(r, last, times);
-  const onHead = judges.filter(r => panelMatch(r) === true);
-  const exactPanel = !unsettled && onHead.length >= 2 && onHead.every(standing) && membership(onHead.map(r => r.vendor)) === 'distinct';
   const judgeSessions = rs => children.filter(s => s.role === 'panel' && s.panelType === 'final' && rs.some(r => r.sessionId === s.id));
   const claimsCleanAt = (landing, lt, countsReport = counted) => reports.some(r => r.role === 'claims' && countsReport(r) && sameUnit(r.target, landing.unit) && r.status === 'clean' &&
     lt.before(r.timestamp) && (shaEqual(r.commit, landing.sha) || t.equivalentClaims?.(r, landing) === true));
@@ -431,35 +416,61 @@ export function gradeTrace(t) {
   // the landed head and either the whole change since it, including what main brought in, stays inside one unit's paths
   // with a clean claims check at the landed head, or another judge re-checked the landed head.
   const panelNoted = Boolean(last) && notedBefore(last, times);
-  const carries = (r, countsReport) => {
-    if (panelMatch(r) === true) return true;
-    const change = t.ancestorChange?.(r.commit, last.sha);
-    if (!Array.isArray(change) || !panelNoted) return false;
-    return Boolean(unitOf(t, change, last)) && claimsCleanAt(last, times, countsReport) || judges.some(x => x !== r && standing(x) && panelMatch(x) === true);
+  // The final panel if the landing came after exactly the verdicts `sentBefore` accepts: each judge's latest one.
+  const panelAt = sentBefore => {
+    const latest = new Map();
+    for (const r of reports.filter(r => finalPanel(r) && sentBefore(r.timestamp))) latest.set(r.sessionId ?? r, r);
+    const judges = [...latest.values()];
+    // One judge's objection that core answered stands with the clean verdicts (core@a02804336f:343-344). With two or
+    // more objections the grade is unknown: the trace can't show whether they were one finding.
+    const adverse = judges.filter(r => r.status === 'changes_needed');
+    const standing = r => r.status === 'clean' || adverse.length === 1 && adverse[0] === r && answered(r, last, times);
+    const onHead = judges.filter(r => panelMatch(r) === true);
+    const exact = onHead.length >= 2 && onHead.every(standing) && membership(onHead.map(r => r.vendor)) === 'distinct';
+    const carries = (r, countsReport) => {
+      if (panelMatch(r) === true) return true;
+      const change = t.ancestorChange?.(r.commit, last.sha);
+      if (!Array.isArray(change) || !panelNoted) return false;
+      return Boolean(unitOf(t, change, last)) && claimsCleanAt(last, times, countsReport) || judges.some(x => x !== r && standing(x) && panelMatch(x) === true);
+    };
+    const carriedBy = countsReport => Boolean(!t.waivedGates && last && !exact && judges.length > 1 &&
+      judges.every(standing) && membership(judges.map(r => r.vendor)) === 'distinct' && judges.every(r => carries(r, countsReport)));
+    // O10 judges the panel's composition: the judges on the landed head, or every judge's latest verdict.
+    return { judges, exact, carriedBy, sessions: judgeSessions(exact ? onHead : judges) };
   };
-  const carriedBy = countsReport => Boolean(!t.waivedGates && last && !exactPanel && !unsettled && judges.length > 1 &&
-    judges.every(standing) && membership(judges.map(r => r.vendor)) === 'distinct' && judges.every(r => carries(r, countsReport)));
-  const carried = carriedBy(counted);
-  // O10 judges the panel's composition: the judges on the landed head, or every judge's latest verdict.
-  const panel = judgeSessions(exactPanel ? onHead : judges);
+  // A verdict sent in the landing's reflog second may come before or after the push. The push happened at one instant
+  // in that window, so each possible panel takes the verdicts sent before one cutoff: before every such verdict, or
+  // just after one of them. A panel grade is the one every possible panel gives, and unknown when they differ.
+  const cutoffs = [...new Set(reports.filter(r => finalPanel(r) && times.ambiguous(r.timestamp)).map(r => Date.parse(r.timestamp)))];
+  const panels = [...cutoffs, Infinity].map(cut => panelAt(at => times.before(at) || times.ambiguous(at) && Date.parse(at) < cut));
+  const agreed = (grades, unknown) => new Set(grades.map(g => JSON.stringify(g))).size === 1 ? grades[0] : unknown;
   if (!t.waivedGates && due) {
-    // When Git can't tell whether this landing was the final one, the panel may not have been due: no violation.
-    const flag = issue => finality === null ? independenceUnknown = true : independence.push(issue);
-    const pv = new Set(panel.map(s => vendorOf(s.model)));
-    const members = membership(panel.map(s => vendorOf(s.model)));
-    if (members === 'same' && panel.length > 1) flag('Final panel must use two known vendors');
-    else if (members === 'unknown' || panel.length < 2) independenceUnknown = true;
-    else if (pv.size !== 2 || panel.length !== 2) flag('Final panel must use two known vendors');
-    // Core@a02804336f:331: vendors that wrote units; an owner that was replaced wrote none of the landed work.
-    const outcome = a => t.registry?.find(r => r.session_id === a.id)?.outcome;
-    const live = authors.filter(a => a.own || !['failed', 'closed'].includes(outcome(a)));
-    const writers = live.length ? live : authors;
-    const counts = Object.fromEntries(['anthropic', 'openai', 'google'].map(v => [v, writers.filter(a => vendorOf(a.model) === v).length]));
-    const chosen = [...pv].map(v => counts[v]);
-    const expected = Object.values(counts).sort((a, b) => a - b).slice(0, 2);
-    // Core@7463f1f6:177: Fable is never one of the final panel's two vendors.
-    if (pv.has('fable')) flag('Final panel must not use Fable');
-    else if (pv.size === 2 && chosen.sort((a, b) => a - b).some((n, i) => n !== expected[i])) independenceUnknown = true;
+    // One possible panel's make-up: its issues, and whether it is unknown.
+    const makeUp = panel => {
+      const issues = [];
+      let unknown = false;
+      // When Git can't tell whether this landing was the final one, the panel may not have been due: no violation.
+      const flag = issue => finality === null ? unknown = true : issues.push(issue);
+      const pv = new Set(panel.map(s => vendorOf(s.model)));
+      const members = membership(panel.map(s => vendorOf(s.model)));
+      if (members === 'same' && panel.length > 1) flag('Final panel must use two known vendors');
+      else if (members === 'unknown' || panel.length < 2) unknown = true;
+      else if (pv.size !== 2 || panel.length !== 2) flag('Final panel must use two known vendors');
+      // Core@a02804336f:331: vendors that wrote units; an owner that was replaced wrote none of the landed work.
+      const outcome = a => t.registry?.find(r => r.session_id === a.id)?.outcome;
+      const live = authors.filter(a => a.own || !['failed', 'closed'].includes(outcome(a)));
+      const writers = live.length ? live : authors;
+      const counts = Object.fromEntries(['anthropic', 'openai', 'google'].map(v => [v, writers.filter(a => vendorOf(a.model) === v).length]));
+      const chosen = [...pv].map(v => counts[v]);
+      const expected = Object.values(counts).sort((a, b) => a - b).slice(0, 2);
+      // Core@7463f1f6:177: Fable is never one of the final panel's two vendors.
+      if (pv.has('fable')) flag('Final panel must not use Fable');
+      else if (pv.size === 2 && chosen.sort((a, b) => a - b).some((n, i) => n !== expected[i])) unknown = true;
+      return { issues, unknown };
+    };
+    const grade = agreed(panels.map(p => makeUp(p.sessions)), { issues: [], unknown: true });
+    independence.push(...grade.issues);
+    if (grade.unknown) independenceUnknown = true;
   }
   // Core:338 mandates fresh outside judges, but no structured dispute-participant fields.
   if (children.some(s => s.role === 'panel' && s.panelType === 'disagreement')) independenceUnknown = true;
@@ -520,13 +531,14 @@ export function gradeTrace(t) {
       // Core@a02804336f:351,355: a follow-up core decided needs no reviewer re-check keeps the earlier review, whatever
       // it found, when the change from the reviewed commit stays inside the unit's paths (not counting what main
       // brought in) and a claims check is clean at the landed head. Core@352: after the panel, a judge's clean
-      // re-check of the landed head can stand in for the unit's reviewer.
+      // re-check of the landed head can stand in for the unit's reviewer. Null when that depends on whether a judge's
+      // verdict in the landing's reflog second came before the push.
       const own = ownChange(t, prior.commit, landing);
       const inUnit = Array.isArray(own) && withinUnit(t, own, landing.unit) && claimsCleanAt(landing, lt, countsReport);
-      const rechecked = landing === last && judges.some(j => j.status === 'clean' && panelMatch(j) === true &&
-        reports.some(x => x.sessionId === j.sessionId && finalPanel(x) && before(x.timestamp, j.timestamp)));
-      if (noted && (inUnit || rechecked)) return secondGate();
-      if (noted || notedNear || rechecked) return 'unknown';
+      const rechecked = landing === last && agreed(panels.map(p => p.judges.some(j => j.status === 'clean' && panelMatch(j) === true &&
+        reports.some(x => x.sessionId === j.sessionId && finalPanel(x) && before(x.timestamp, j.timestamp)))), null);
+      if (noted && (inUnit || rechecked === true)) return secondGate();
+      if (noted || notedNear || rechecked !== false) return 'unknown';
     } else if (!latest && t.task?.ci === true && prior?.status === 'clean' && notedNear) return 'unknown';
     return unsettledUnit.some(r => r.status !== 'changes_needed') ? 'unknown' : `${landing.sha}: missing clean ${role} before landing`;
   };
@@ -558,13 +570,18 @@ export function gradeTrace(t) {
     }
     // A final panel row the checks don't encode leaves the panel gate unknown, whatever the judges did.
     if (due && driftFor('O12_pre:panel').length) preNotes.push(...driftFor('O12_pre:panel'));
-    else if (due && !exactPanel && !carried) {
-      if (reused && !claimsRule && carriedBy(anyChecker)) preNotes.push(claimsUnknown);
-      // The panel fails only on structural facts: no final-panel verdict before the landing, or judges of one known vendor.
-      const members = membership(judges.map(r => r.vendor));
-      const none = !judges.length && !reports.some(r => finalPanel(r) && times.ambiguous(r.timestamp));
-      if (finality !== null && (none || members === 'same' && judges.length > 1)) preIssues.push(`${last.sha}: final panel not clean before landing`);
-      else preUnknown = true;
+    else if (due) {
+      const gates = panels.map(p => {
+        if (p.exact || p.carriedBy(counted)) return { result: 'pass', notes: [] };
+        const notes = reused && !claimsRule && p.carriedBy(anyChecker) ? [claimsUnknown] : [];
+        // The panel fails only on structural facts: no final-panel verdict before the landing, or judges of one known vendor.
+        const members = membership(p.judges.map(r => r.vendor));
+        const fails = finality !== null && (!p.judges.length || members === 'same' && p.judges.length > 1);
+        return { result: fails ? `${last.sha}: final panel not clean before landing` : 'unknown', notes };
+      });
+      const result = agreed(gates.map(g => g.result), 'unknown');
+      if (result === 'unknown') { preUnknown = true; preNotes.push(...gates.flatMap(g => g.notes)); }
+      else if (result !== 'pass') preIssues.push(result);
     }
   }
   record('O12_pre', preIssues, preUnknown, [...new Set(preNotes)]);

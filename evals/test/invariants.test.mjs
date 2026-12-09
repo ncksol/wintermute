@@ -286,6 +286,18 @@ const atLanded = t => { for (const unit of ['panel-opus', 'panel-carbon']) editR
 const panelGrade = mutate => { const t = carried(); mutate?.(t); t.reports = extractReports(t.sessions, t.rootId); return gradeTrace(t).checks; };
 const panelIssue = `${landed}: final panel not clean before landing`;
 const both = checks => [checks.O12_pre.status, checks.O10.status];
+// A final-panel verdict sent to core: from the judge with that unit, or from a new Astra judge.
+const judgeSays = (t, unit, at, commit, verdict) => {
+  let judge = session(t, unit);
+  if (!judge) t.sessions.push(judge = { ...session(t, 'panel-carbon'), id: `session-${unit}`, unit, model: 'gpt-6.2-astra', events: [] });
+  const toolCallId = `${unit}-${at}`, message = `swarm-status: complete unit=${unit} commit=${commit}\nSummary: Verdict: ${verdict}.\nEvidence:\n- x\nBlockers: none`;
+  judge.events.push({ type: 'tool.execution_start', timestamp: at, data: { toolName: 'send_session_message', toolCallId, arguments: { session_id: t.rootId, message } } },
+    { type: 'tool.execution_complete', timestamp: at, data: { toolCallId, success: true } });
+};
+// Roman landed in the reflog second 10:05:07, from a push call that ran from .500 to .900.
+const BEFORE_SECOND = '2026-05-12T10:05:06.900Z', BEFORE_PUSH = '2026-05-12T10:05:07.300Z', IN_PUSH = '2026-05-12T10:05:07.600Z',
+  AFTER_PUSH = '2026-05-12T10:05:07.950Z', AFTER_SECOND = '2026-05-12T10:05:08.100Z';
+const noPushCall = t => { for (const l of t.landings) delete l.window; };
 
 test('an earlier panel stands for the landed head through core\'s follow-up (synthetic carried panel)', () => {
   const checks = panelGrade();
@@ -412,6 +424,54 @@ test('rule P (R7): two objections are unknown, never a violation, whatever the l
   const checks = panelGrade(t => { session(t, 'panel-carbon').model = 'claude-opus-5.5'; });
   assert.equal(checks.O10.status, 'fail', 'two same-vendor judges');
   assert.ok(checks.O12_pre.issues.includes(panelIssue));
+});
+
+test('a judge\'s verdict on an older commit in the landing second leaves an exact panel standing', () => {
+  for (const [label, at] of [['before the landing second', BEFORE_SECOND], ['during the push call', IN_PUSH], ['after the landing second', AFTER_SECOND]]) {
+    for (const verdict of ['clean', 'changes needed']) {
+      assert.deepEqual(both(panelGrade(t => { atLanded(t); judgeSays(t, 'panel-astra', at, panelHead, verdict); })), ['pass', 'pass'], `${verdict}, ${label}`);
+    }
+  }
+  assert.deepEqual(both(panelGrade(t => { atLanded(t); judgeSays(t, 'panel-astra', '2026-05-12T10:00:00.000Z', panelHead, 'clean');
+    judgeSays(t, 'panel-astra', IN_PUSH, panelHead, 'changes needed'); })), ['pass', 'pass'], 'a judge that reported on the older commit before too');
+  assert.deepEqual(both(panelGrade(t => { atLanded(t); noPushCall(t); judgeSays(t, 'panel-astra', BEFORE_PUSH, panelHead, 'changes needed'); })),
+    ['pass', 'pass'], 'no push call: the whole reflog second is ambiguous');
+});
+
+test('a final-panel verdict in the landing second that changes the grade with its order leaves the panel incomplete', () => {
+  assert.deepEqual(both(panelGrade(t => { atLanded(t); dropSend(t, 'panel-carbon', landed); judgeSays(t, 'panel-carbon', IN_PUSH, landed, 'clean'); })),
+    ['incomplete', 'incomplete'], 'a judge\'s only clean verdict on the landed head: two judges or one');
+  assert.deepEqual(both(panelGrade(t => { atLanded(t); judgeSays(t, 'panel-opus', IN_PUSH, landed, 'changes needed'); })),
+    ['incomplete', 'pass'], 'an objection that core could not have answered before the landing, or a clean panel');
+  assert.deepEqual(both(panelGrade(t => { atLanded(t); judgeSays(t, 'panel-opus', IN_PUSH, landed, 'changes needed');
+    judgeSays(t, 'panel-opus', '2026-05-12T10:05:07.700Z', landed, 'clean'); })), ['incomplete', 'pass'], 'an objection withdrawn within the push call');
+  assert.deepEqual(both(panelGrade(t => { atLanded(t); for (const unit of ['panel-opus', 'panel-carbon']) {
+    dropSend(t, unit, landed); judgeSays(t, unit, IN_PUSH, landed, 'clean');
+  } })), ['incomplete', 'incomplete'], 'no judge before the landing, or a clean panel');
+  assert.deepEqual(both(panelGrade(t => { atLanded(t); judgeSays(t, 'panel-opus', IN_PUSH, landed, 'clean'); })), ['pass', 'pass'],
+    'a judge repeating its clean verdict');
+});
+
+test('the owner\'s push call orders a grade-changing final-panel verdict in the landing second', () => {
+  const onlyAt = at => t => { atLanded(t); for (const unit of ['panel-opus', 'panel-carbon']) { dropSend(t, unit, landed); judgeSays(t, unit, at, landed, 'clean'); } };
+  assert.deepEqual(both(panelGrade(onlyAt(BEFORE_PUSH))), ['pass', 'pass'], 'before the push call');
+  const after = panelGrade(onlyAt(AFTER_PUSH));
+  assert.deepEqual([after.O12_pre, after.O10.status], [{ status: 'fail', issues: [panelIssue] }, 'incomplete'], 'after the push call: no panel');
+  assert.deepEqual(both(panelGrade(t => { onlyAt(BEFORE_PUSH)(t); noPushCall(t); })), ['incomplete', 'incomplete'], 'the same verdicts with no push call');
+  assert.deepEqual(both(panelGrade(t => { atLanded(t); judgeSays(t, 'panel-opus', BEFORE_PUSH, landed, 'changes needed'); })), ['incomplete', 'pass'],
+    'an objection before the push call stands unanswered');
+  assert.deepEqual(both(panelGrade(t => { atLanded(t); judgeSays(t, 'panel-opus', AFTER_PUSH, landed, 'changes needed'); })), ['pass', 'pass'],
+    'an objection after the push call is too late');
+});
+
+test('a judge\'s re-check of the landed head during the push call may stand in for the unit\'s reviewer', () => {
+  // No reviewer re-check and no note naming the landed head: only a judge's re-check keeps the review gate from failing.
+  const recheck = at => t => { dropSend(t, 'roman-crit-review', landed); dropLandedNotes(t); judgeSays(t, 'panel-opus', at, landed, 'clean'); };
+  const reviewIssue = `${landed}: missing clean review before landing`;
+  for (const [label, at] of [['before the push call', BEFORE_PUSH], ['during the push call', IN_PUSH]]) {
+    assert.deepEqual(panelGrade(recheck(at)).O12_pre, { status: 'incomplete', issues: [] }, label);
+  }
+  assert.deepEqual(panelGrade(recheck(AFTER_PUSH)).O12_pre.issues, [reviewIssue], 'after the push call');
 });
 
 test('rule P (R1): a missing unit re-check after an earlier clean one passes on core\'s note naming the landed head, whatever it says; with no note it fails', () => {
