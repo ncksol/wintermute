@@ -285,23 +285,28 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
   for (const s of sessions.filter(s => checkerRoles.includes(s.role))) {
     const mine = reports.filter(r => r.sessionId === s.id && r.target);
     const commitReports = mine.filter(r => commitAttributed.has(r));
-    if (targetFromText.has(s.id) && commitReports.length &&
+    const allCommit = mine.length > 0 && mine.every(r => commitAttributed.has(r));
+    if (targetFromText.has(s.id) && allCommit &&
       !commitReports.some(r => lower(r.target) === lower(s.target))) {
-      for (const r of mine) if (reportFromText.has(r) && lower(r.target) === lower(s.target)) {
-        r.target = undefined;
-        r.targetAuthor = undefined;
-      }
       s.target = undefined;
       s.targetAuthor = undefined;
     }
-    const active = reports.filter(r => r.sessionId === s.id && r.target);
-    s.targets = [...new Map([s.target, ...active.map(r => r.target)].filter(Boolean).map(u => [lower(u), u])).values()];
     // Core@a02804336f:128,321: a claims check goes to a new checker or the unit's own idle one, never another unit's.
     if (s.role === 'claims') {
-      const own = lower((!targetFromText.has(s.id) ? s.target : null) ??
-        commitReports[0]?.target ?? s.target ?? active[0]?.target);
-      for (const r of active) if (lower(r.target) !== own && !reportFromText.has(r)) r.foreign = true;
+      const structural = !targetFromText.has(s.id) ? s.target : null;
+      const own = lower(structural ?? (allCommit ? commitReports[0]?.target : null) ?? s.target ?? mine[0]?.target);
+      const ownFromText = !structural && !allCommit && (s.target ? targetFromText.has(s.id) : reportFromText.has(mine[0]));
+      for (const r of mine) if (lower(r.target) !== own) {
+        if (reportFromText.has(r) || ownFromText) {
+          r.target = undefined;
+          r.targetAuthor = undefined;
+        } else {
+          r.foreign = true;
+        }
+      }
     }
+    const active = reports.filter(r => r.sessionId === s.id && r.target);
+    s.targets = [...new Map([s.target, ...active.map(r => r.target)].filter(Boolean).map(u => [lower(u), u])).values()];
   }
   const completedRoot = new Set(completions.map(c => c.data.toolCallId));
   const grants = starts.filter(e => e.data.toolName === 'send_session_message').flatMap(e => {

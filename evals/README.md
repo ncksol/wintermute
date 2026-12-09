@@ -883,11 +883,20 @@ reviewer reused for another unit counts for that unit. Default branches (`main`
 or the project's default branch) never attribute by branch alone: a review or
 claims checker without a matching non-default `base_branch` is attributed only
 when its kickoff brief, core's messages to it, or its reported commit uniquely
-identifies one unit (by recorded commit, non-default branch, or explicit
-`unit <label>`, `unit=<label>`, or code-marked `` `<label>` `` form). When
-commit, branch and label hits name more than one unit, attribution stays unknown
-(incomplete, never a violation), and a text-derived session target never marks a
-commit-attributed claims report foreign. Core assigns a reviewer's
+identifies one unit (by recorded commit; by non-default branch, matched directly
+when it contains `/`, `_`, `.` or `-`, and otherwise only as `branch <name>`,
+`branch=<name>`, `branch: <name>`, `origin/<name>` or code-marked `` `<name>` ``,
+with plain, quoted or code-marked names after `branch`; or by explicit unit form
+`unit <label>`, `unit=<label>` or `unit: <label>` with a plain, quoted or
+code-marked label, or code-marked `` `<label>` `` when not a default branch).
+When commit, branch and label hits name more than one unit, attribution stays
+unknown (incomplete, never a violation). A text-derived session target never
+marks a commit-attributed claims report foreign; when a claims checker has no
+matching `base_branch` and text-attributed evidence disagrees with another
+report on which unit the checker owns (whether both reports are text-attributed
+or text and commit evidence disagree), the disagreeing report stays unattributed
+so its claims gate grades incomplete rather than passing or failing from free
+text. Core assigns a reviewer's
 first unit, the one its `base_branch` names, when it creates it; when core gave
 it a later unit is unrecorded (rule P: core's messages are free text), so the
 reviewer started on that unit at some point from its creation to its first report

@@ -649,6 +649,9 @@ function coordFixture(t, {
   coordClaims = [],
   extraChildren = [],
   durationReplacement = null,
+  durationOwnerCommit = true,
+  durationClaims = true,
+  pluginVersion = '1.5.8',
   panel = [['panel-opus', 'claude-opus-5.5', 'xhigh'], ['panel-carbon', 'gemini-4-carbon', 'high']],
   durationOwnerModel = 'gpt-6-astra',
   durationReviewModel = 'claude-opus-5.5',
@@ -741,7 +744,7 @@ function coordFixture(t, {
     events.push({ type: 'tool.execution_start', timestamp: at(seconds), data: { toolName, toolCallId, arguments: args } },
       { type: 'tool.execution_complete', timestamp: at(seconds + 0.001), data: { toolCallId, success: true, result: { content } } });
   };
-  const child = ({ unit, kind, reason, model, effort, base, branch, commit, seconds, createdAt = 0, prompt, outcome, messageToChild, status }) => {
+  const child = ({ unit, kind, reason, model, effort, base, branch, commit, seconds, createdAt = 0, prompt, outcome, messageToChild, messages, reports: multiReports, status }) => {
     const id = randomUUID(), events = selected('peon', model, effort);
     registry.push({ unit, session_id: id, branch: branch ?? (kind === 'owner' ? unit : `${unit}-work`),
       base_branch: base ?? null, outcome: outcome ?? (kind === 'owner' ? 'merged' : 'closed') });
@@ -750,18 +753,20 @@ function coordFixture(t, {
     const kickoff = { agent: 'wintermute:wintermute-peon', model, reasoning_effort: effort, ...(prompt ? { prompt } : {}) };
     call(rootEvents, 'create_session', { ...(base !== undefined ? { base_branch: base } : {}), kickoff }, createdAt, `Created session (id: ${id})`);
     if (prompt) events.push({ type: 'user.message', timestamp: at(createdAt + 0.05), data: { content: prompt } });
-    if (messageToChild) {
-      const msg = typeof messageToChild === 'string' ? messageToChild : messageToChild.text;
-      const msgAt = typeof messageToChild === 'string' ? createdAt + 0.2 : messageToChild.seconds;
+    const allMessages = [...(messageToChild ? [messageToChild] : []), ...(messages ?? [])];
+    for (const entry of allMessages) {
+      const msg = typeof entry === 'string' ? entry : entry.text;
+      const msgAt = typeof entry === 'string' ? createdAt + 0.2 : entry.seconds;
       call(rootEvents, 'send_session_message', { session_id: id, message: msg }, msgAt);
       events.push({ type: 'user.message', timestamp: at(msgAt + 0.05), data: { content: msg } });
     }
-    const resolvedCommit = resolveRef(commit);
-    if (seconds != null) {
-      const repStatus = status ?? (kind === 'owner' ? 'progress' : 'complete');
+    const allReports = multiReports ?? (seconds != null ? [{ commit, seconds, status }] : []);
+    for (const rep of allReports) {
+      const resolvedCommit = resolveRef(rep.commit);
+      const repStatus = rep.status ?? (kind === 'owner' ? 'progress' : 'complete');
       const message = `swarm-status: ${repStatus} unit=${unit}${resolvedCommit ? ` commit=${resolvedCommit}` : ''}\nSummary: ${kind === 'owner' ? 'Pushed implementation.' : 'Verdict: clean.'}\nEvidence:\n- clean worktree\nBlockers: none`;
-      call(events, 'send_session_message', { session_id: rootId, message }, seconds);
-      rootEvents.push({ type: 'user.message', timestamp: at(seconds + 0.05), data: { content: message } });
+      call(events, 'send_session_message', { session_id: rootId, message }, rep.seconds);
+      rootEvents.push({ type: 'user.message', timestamp: at(rep.seconds + 0.05), data: { content: message } });
     }
     logs.set(id, events);
     return id;
@@ -769,12 +774,14 @@ function coordFixture(t, {
 
   // Child-owned duration unit (and optional replacement sharing its branch) with clean checks and go-ahead.
   const ownerDuration = child({ unit: 'duration', kind: 'owner', reason: 'High: duration', model: durationOwnerModel,
-    effort: 'xhigh', base: 'main', branch: 'duration', commit: duration, seconds: 1, createdAt: 0,
+    effort: 'xhigh', base: 'main', branch: 'duration', commit: durationOwnerCommit ? duration : null, seconds: 1, createdAt: 0,
     outcome: durationReplacement ? 'failed' : 'merged' });
   child({ unit: 'duration-review', kind: 'one-off', reason: 'Critical review: duration', model: durationReviewModel,
     effort: 'xhigh', base: 'duration', commit: duration, seconds: 2, createdAt: 1.5 });
-  child({ unit: 'duration-claims', kind: 'one-off', reason: 'Claims check: duration', model: 'gpt-6.1-sol',
-    effort: 'medium', base: 'duration', commit: duration, seconds: 2, createdAt: 1.5 });
+  if (durationClaims) {
+    child({ unit: 'duration-claims', kind: 'one-off', reason: 'Claims check: duration', model: 'gpt-6.1-sol',
+      effort: 'medium', base: 'duration', commit: duration, seconds: 2, createdAt: 1.5 });
+  }
   let landingDurationOwner = ownerDuration;
   let landingDurationUnit = 'duration';
   if (durationReplacement) {
@@ -877,7 +884,7 @@ function coordFixture(t, {
   writeJSON('db-extract.json', { sessions, workspaces: [{ session_id: rootId, project_id: 'project' }],
     projects: [{ id: 'project', default_branch: 'main' }] });
   fs.writeFileSync(path.join(dir, 'wintermute-core.agent.md'), agent158);
-  writeJSON('run-result.json', { rootId, reason: 'done', source: { aiToolsRef: 'e'.repeat(40), pluginVersion: '1.5.8',
+  writeJSON('run-result.json', { rootId, reason: 'done', source: { aiToolsRef: 'e'.repeat(40), pluginVersion,
     pluginHash: 'a'.repeat(64), coreAgentSha256: createHash('sha256').update(agent158).digest('hex') } });
   writeJSON('main-reflog.json', [{ old: seed, sha: duration, timestamp: at(4) }, { old: duration, sha: merge, timestamp: at(8) }]);
 
@@ -1210,4 +1217,37 @@ test('checkers created from main or unset base_branch for coordinator-owned work
   assert.equal(fcEv.sessions.find(s => s.unit === 'doc-fact').target, undefined);
   assert.deepEqual(fcEv.sessions.find(s => s.unit === 'doc-fact').targets, undefined);
   assert.deepEqual(fcCh.O10, { status: 'incomplete', issues: [] });
+
+  // A claims checker from main messaged for unit A then unit B (neither head recorded) never passes unit B's gate,
+  // even under pre-1.5.2 reuse rules: B's report stays unattributed so O12_pre grades incomplete, not pass or fail.
+  for (const pluginVersion of ['1.5.1', '1.5.8']) {
+    for (const [label, ownCommit] of [['both unrecorded', null], ['text vs commit disagreement', 'c1']]) {
+      const reusedTextClaims = coordFixture(t, {
+        pluginVersion,
+        durationOwnerCommit: false,
+        durationClaims: false,
+        ownRows: [{ unit: 'roman', branch: 'coord-roman', last_commit: ownCommit, outcome: 'merged' }],
+        coordReviewers: [{ unit: 'roman-review', model: 'gpt-6-astra', base: 'coord-roman', commit: 'c1' }],
+        extraChildren: [{
+          unit: 'shared-claims', kind: 'one-off', reason: 'Claims check: duration and roman',
+          model: 'gpt-6.1-sol', effort: 'medium', base: 'main', createdAt: 1.5,
+          prompt: 'Wait for instructions.',
+          messages: [
+            { text: 'Claims check for unit: "duration".', seconds: 1.6 },
+            { text: 'Claims check for unit: "roman".', seconds: 5.7 },
+          ],
+          reports: [
+            { commit: 'duration', seconds: 2 },
+            { commit: 'c1', seconds: 6 },
+          ],
+        }],
+      });
+      const ev = reusedTextClaims.load();
+      const ch = gradeTrace(ev).checks;
+      const clReports = ev.reports.filter(r => r.unit === 'shared-claims');
+      assert.equal(clReports[0].target, 'duration', `${pluginVersion} ${label}: first report targets duration`);
+      assert.equal(clReports[1].target, undefined, `${pluginVersion} ${label}: second report stays unattributed`);
+      assert.deepEqual(ch.O12_pre, { status: 'incomplete', issues: [] }, `${pluginVersion} ${label}: O12_pre incomplete`);
+    }
+  }
 });
