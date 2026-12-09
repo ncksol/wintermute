@@ -8,7 +8,7 @@ import { POLICY_AGENT, policyBlocks } from '../scripts/lib/validate-skills.mjs';
 import { tempDir } from './helpers/temp.mjs';
 
 const pluginRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const repositoryRoot = path.resolve(pluginRoot, '../../..');
+const repositoryRoot = path.resolve(pluginRoot, '..');
 const coreText = readFileSync(path.join(pluginRoot, POLICY_AGENT), 'utf8');
 const policy = policyBlocks(coreText);
 const tableRows = policy.table.split('\n');
@@ -18,7 +18,7 @@ function sandbox(from, to) {
   const changed = coreText.replace(from, to);
   assert.notEqual(changed, coreText, 'the fixture edit changed nothing');
   const repo = tempDir('swarm-skills-plugin-');
-  const root = path.join(repo, 'ghcp/plugins/wintermute');
+  const root = path.join(repo, 'plugin');
   mkdirSync(path.dirname(root), { recursive: true });
   cpSync(pluginRoot, root, { recursive: true });
   mkdirSync(path.join(repo, '.github/plugin'), { recursive: true });

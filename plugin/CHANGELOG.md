@@ -6,6 +6,27 @@ For every agent or dashboard change, run `npm run release:bump -- <version|patch
 
 After merging, run `npm run release:publish -- --dry-run`, then `npm run release:publish`, from clean main at origin/main. The publisher validates the package, creates and pushes the annotated `wintermute-vX.Y.Z` tag, then creates a GitHub Release from that section. It refuses existing tags and unfinished notes. The marketplace follows main.
 
+## 1.11.0 — 2026-12-09
+
+### Changed
+
+- Wintermute moved to its own repository, [ncksol/wintermute](https://github.com/ncksol/wintermute), with its own marketplace, `wintermute`. Install it with:
+
+  ```bash
+  copilot plugin marketplace add ncksol/wintermute
+  copilot plugin install wintermute@wintermute
+  ```
+
+  New releases come only from this marketplace. If you installed Wintermute from the `ai-tools` marketplace (`wintermute@ai-tools`), uninstall that copy and install from the new marketplace, then restart the Copilot app: see [Moving from the ai-tools marketplace](https://github.com/ncksol/wintermute/blob/main/plugin/README.md#moving-from-the-ai-tools-marketplace).
+- The plugin folder after install is `~/.copilot/installed-plugins/wintermute/wintermute`. Run the browser launcher from there.
+- `wintermute-core`'s note for maintainers names the new path of the dashboard design.
+
+### Compatibility
+
+- The agent IDs (`wintermute:wintermute-core`, `wintermute:wintermute-peon`), the skill names, the canvas id `swarm-dashboard`, port 7927 and the dashboard's data in `~/.copilot/swarm-dashboard/` don't change.
+- Don't keep the `ai-tools` copy installed beside this one: both copies have the same agent IDs, canvas id and port.
+- For contributors: the plugin is in `plugin/`, and `npm run validate` and the release scripts read the root `.github/plugin/marketplace.json` of this repository, whose name must be `wintermute`.
+
 ## 1.10.0 — 2026-11-24
 
 ### Changed

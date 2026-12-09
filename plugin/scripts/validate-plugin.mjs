@@ -8,6 +8,8 @@ import { validateSkills } from './lib/validate-skills.mjs';
 import { isStableVersion } from './lib/release.mjs';
 
 export const PLUGIN_NAME = 'wintermute';
+/** The root marketplace's name; users install the plugin as `wintermute@wintermute`. */
+export const MARKETPLACE_NAME = 'wintermute';
 export const REQUIRED_FILES = [
   'LICENSE', 'plugin.json', 'package.json', 'scripts/validate-plugin.mjs', 'scripts/lib/validate-package.mjs', 'scripts/swarm-snapshot.mjs',
   'engine/schema.mjs', 'engine/fake-engine.mjs', 'engine/engine.mjs', 'engine/config.mjs', 'engine/sqlite.mjs', 'engine/time.mjs', 'engine/text.mjs',
@@ -63,6 +65,9 @@ export async function validatePlugin(root, repositoryRoot) {
     errors.push('the plugin must not require package dependencies');
   }
 
+  if (marketplace.name !== MARKETPLACE_NAME) {
+    errors.push(`root marketplace name must be ${MARKETPLACE_NAME}, the name in the install ID ${PLUGIN_NAME}@${MARKETPLACE_NAME}`);
+  }
   const entries = Array.isArray(marketplace.plugins)
     ? marketplace.plugins.filter(entry => entry?.name === PLUGIN_NAME)
     : [];
@@ -90,15 +95,15 @@ export async function validatePlugin(root, repositoryRoot) {
       errors.push(`${file}: required file is missing`);
     }
   }
-  errors.push(...await validatePackage(root, repositoryRoot, manifest));
+  errors.push(...await validatePackage(root, manifest));
   errors.push(...await validateDashboard(root, manifest, pkg));
-  errors.push(...await validateSkills(root, repositoryRoot));
+  errors.push(...await validateSkills(root));
   return errors;
 }
 
 if (process.argv[1] && await realpath(fileURLToPath(import.meta.url)) === await realpath(process.argv[1])) {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-  const errors = await validatePlugin(root, path.resolve(root, '../../..'));
+  const errors = await validatePlugin(root, path.resolve(root, '..'));
   if (errors.length) {
     for (const error of errors) console.error(error);
     process.exitCode = 1;

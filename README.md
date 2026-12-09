@@ -1,10 +1,10 @@
 # Wintermute one-page site
 
-A static one-page site for the [Wintermute](https://github.com/ncksol/ai_tools/tree/main/ghcp/plugins/wintermute) Copilot plugin. Plain HTML and CSS, a little JavaScript for the copy buttons and the sample dashboard, and no build step.
+A static one-page site for the [Wintermute](plugin/) Copilot plugin. Plain HTML and CSS, a little JavaScript for the copy buttons and the sample dashboard, and no build step.
 
 ## Files
 
-- `index.html`: the page. Every asset URL is relative, so it works from a domain root or a sub-path such as `/ai_tools/`. The exception is the Open Graph and Twitter Card tags, which need absolute URLs and point at `https://ncksol.dev/wintermute/`.
+- `index.html`: the page. Every asset URL is relative, so it works from a domain root or a sub-path such as `/wintermute/`. The exception is the Open Graph and Twitter Card tags, which need absolute URLs and point at `https://ncksol.dev/wintermute/`.
 - `assets/site.css`: all styles. Desktop layout above 640px, the mobile layout at 640px and below.
 - `assets/site.js`: copy-to-clipboard buttons.
 - `assets/dash.css`, `assets/dash.js`: the sample dashboard in `#dashboard`, built as HTML from the plugin's demo data in its dark Cards view. The styles are adapted from the plugin's `ui/styles.css` and scoped under `.wd`. The script ticks the sample clocks (not under reduced motion) and folds the card footers to fit, as `ui/footer.mjs` does.

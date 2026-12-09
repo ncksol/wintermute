@@ -8,7 +8,7 @@ import { tempDir } from './helpers/temp.mjs';
 import { validatePlugin } from '../scripts/validate-plugin.mjs';
 
 const pluginRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const repositoryRoot = path.resolve(pluginRoot, '../../..');
+const repositoryRoot = path.resolve(pluginRoot, '..');
 const realGit = spawnSync('which', ['git'], { encoding: 'utf8' }).stdout.trim();
 const notes = '### Added\n\n- Unified agents and dashboard.\n\n### Compatibility\n\n- Restart active sessions.\n';
 const releaseRepo = 'github.com/release-test/wintermute';
@@ -32,7 +32,7 @@ function git(repo, ...args) {
 function fixture() {
   const dir = tempDir('wintermute-release-');
   const repo = path.join(dir, 'repo');
-  const root = path.join(repo, 'ghcp/plugins/wintermute');
+  const root = path.join(repo, 'plugin');
   mkdirSync(path.dirname(root), { recursive: true });
   cpSync(pluginRoot, root, { recursive: true });
   mkdirSync(path.join(repo, '.github/plugin'), { recursive: true });
@@ -50,9 +50,10 @@ function fixture() {
     writeFileSync(file, `${JSON.stringify(json, null, 2)}\n`);
   }
   writeFileSync(files.marketplace, `${JSON.stringify({
+    name: 'wintermute',
     plugins: [
       { name: 'other', version: '9.8.7', source: './other' },
-      { name: 'wintermute', version: '0.2.0', source: './ghcp/plugins/wintermute' },
+      { name: 'wintermute', version: '0.2.0', source: './plugin' },
     ],
   }, null, 2)}\n`);
   writeFileSync(files.changelog, `# Changelog\n\nRelease policy stays here.\n\n## 0.2.0\n\n${notes}\n## 0.1.0\n\n- Old release.\n`);
