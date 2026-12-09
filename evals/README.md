@@ -906,8 +906,8 @@ failed and may have run it, it may name any commit, so where it could decide a
 re-check or a finding, the check is incomplete. A write to a table the grader
 can't place (another schema, or a name in single quotes,
 which SQLite also accepts) counts the same way when it takes stored values or
-names the commit in a string, and so does any statement the grader can't read
-or that is over 4,000,000 characters long. A selected note that printed a count
+names the commit in a string. So does any unreadable statement or SQL call over
+4,000,000 characters. A selected note that printed a count
 of 0 rows counts for nothing; a note that takes no stored values counts whatever
 count it printed. The grader recognises `child_notes` and `own_units` bare or in
 double quotes, backticks or brackets, unqualified or in the `main` schema.
@@ -927,7 +927,8 @@ is a valid SQLite number, which numeric affinity could store as one, holds no
 commit. The call's result must be text, all of it the runtime's message for one
 changed row: `1 row(s) updated.` for UPDATE, `1 row(s) inserted. Last inserted
 row ID: <n>.` for INSERT. Submission order is core's log order, and the call
-must complete before the landing. If any `sql` call in the trace has ATTACH,
+must complete before the landing. If any `sql` call in the trace is over
+4,000,000 characters or has ATTACH,
 TEMP, TEMPORARY or TRIGGER as an identifier, quoted or not, or a string literal
 `'temp'` or `'temporary'` where SQLite reads a name (before a dot, or after
 INTO, UPDATE, FROM, JOIN, TABLE, VIEW, INDEX or TRIGGER), no note is proven. A

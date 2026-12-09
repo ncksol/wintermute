@@ -691,6 +691,10 @@ test('A35: very long notes and reads are graded without running out of stack', (
   assert.deepEqual(real(reused, t => { dropNotes5(t);
     coreSql(t, '08:04:00.000', `SELECT notes FROM child_notes WHERE notes = '${'x'.repeat(4000001)}'`, 'Query returned 0 rows.'); }).O12_pre,
   { status: 'incomplete', issues: [] }, 'a statement too long to read may be a note');
+  const pad = ' '.repeat(2_000_000);
+  assert.deepEqual(real(reused, t => { dropNotes5(t);
+    coreSql(t, '08:04:00.000', `${pad}INSERT INTO child_notes (unit, notes) VALUES ('roman', '${ROW5}');${pad}SELECT 1`, INSERTED); }).O12_pre,
+  { status: 'incomplete', issues: [] }, 'an oversized call is unreadable even if each statement fits');
 });
 
 test('A35: a note write that changed nothing or named another commit, or a literal note that failed, leaves the missing re-check failed', () => {

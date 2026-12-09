@@ -385,6 +385,33 @@ test('ancestor changes list every changed path byte for byte, false for a non-an
   assert.equal(f.load().ancestorChange(f.roman, f.merge), null);
 });
 
+test('repeated review and change evidence does not run Git again', t => {
+  const f = fixture(t), trace = path.join(f.dir, 'git-trace.log'), previous = process.env.GIT_TRACE;
+  let evidence;
+  try {
+    process.env.GIT_TRACE = trace;
+    evidence = f.load();
+  } finally {
+    if (previous === undefined) delete process.env.GIT_TRACE;
+    else process.env.GIT_TRACE = previous;
+  }
+  const check = () => {
+    const review = { commit: f.roman }, landing = { old: f.roman, sha: f.merge, unit: 'roman' };
+    assert.equal(evidence.equivalentReview(review, landing), true);
+    assert.equal(evidence.equivalentReview(review, { ...landing, unit: 'duration' }), false);
+    assert.equal(evidence.equivalentReview({ commit: 'f'.repeat(40) }, landing), null);
+    assert.deepEqual(evidence.ancestorChange(f.roman, f.merge), ['src/duration.js']);
+    assert.equal(evidence.ancestorChange(f.merge, f.roman), false);
+    assert.deepEqual(evidence.landingChange(landing), ['src/duration.js']);
+  };
+  const before = fs.statSync(trace).size;
+  check();
+  const after = fs.statSync(trace).size;
+  assert.ok(after > before, 'the first reads used Git');
+  check();
+  assert.equal(fs.statSync(trace).size, after, 'no Git processes for repeated evidence');
+});
+
 test('the root session is core by definition and gets no delegation-metadata note', t => {
   const evidence = fixture(t).load();
   const notes = gradeEvidence(evidence, null).evidenceNotes;

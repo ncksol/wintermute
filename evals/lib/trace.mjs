@@ -407,7 +407,8 @@ function noteLog(root) {
   const position = new Map(events.map((e, i) => [e, i]));
   const ends = new Map(events.filter(e => e.type === 'tool.execution_complete').map(e => [e.data?.toolCallId, e]));
   const calls = tools(root).filter(e => e.data?.toolName === 'sql' && typeof e.data.arguments?.query === 'string').map(start => {
-    const done = ends.get(start.data.toolCallId), texts = statements(start.data.arguments.query).filter(s => s.trim());
+    const done = ends.get(start.data.toolCallId), query = start.data.arguments.query;
+    const texts = query.length > MAX_TEXT ? [query] : statements(query).filter(s => s.trim());
     const outputs = sqlOutputs(texts, done);
     return { start, done, ok: done?.data?.success === true, started: position.get(start), ended: done ? position.get(done) : Infinity,
       statements: texts.map((text, k) => statementOf(text, outputs[k])) };
@@ -481,6 +482,7 @@ function notesNaming(root, commit, when, maybe) {
 // for a comment, a quote that never closes, or any character outside a string literal that isn't printable ASCII or
 // SQLite's whitespace (space, tab, newline, form feed, carriage return).
 function sqlTokens(sql) {
+  if (sql.length > MAX_TEXT) return null;
   const out = [], word = /[A-Za-z_]\w*/y, number = /\d+(?:\.\d+)?/y, plain = /^[\x20-\x7e]*$/;
   for (let i = 0; i < sql.length;) {
     const ch = sql[i];
@@ -597,10 +599,15 @@ function reshapesNotes(sql) {
 }
 // Core's note writes that the trace proves stored their values: each successful root sql call of exactly one
 // statement that noteWrite reads, whose whole result is the runtime's message for one changed row, with the call's start
-// and completion events and the start's place in core's log. None when any sql call in the trace reshapes the notes.
+// and completion events and the start's place in core's log. None when any sql call in the trace reshapes the notes
+// or is too long to tell.
 function provenNotes(sessions, root) {
   const query = e => typeof e.data?.arguments?.query === 'string' ? e.data.arguments.query : '';
-  if (sessions.some(s => tools(s).some(e => e.data?.toolName === 'sql' && reshapesNotes(query(e))))) return [];
+  if (sessions.some(s => tools(s).some(e => {
+    if (e.data?.toolName !== 'sql') return false;
+    const sql = query(e);
+    return sql.length > MAX_TEXT || reshapesNotes(sql);
+  }))) return [];
   const log = root?.events ?? [];
   const done = new Map(log.filter(e => e.type === 'tool.execution_complete' && e.data?.success === true).map(e => [e.data.toolCallId, e]));
   const out = [];

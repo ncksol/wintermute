@@ -578,6 +578,7 @@ test('rule P (R7): each of two objections stands on core\'s proven decision in t
     ['a second decision in the other judge\'s row', first("notes='Objection at dec0de4 dismissed.'", "unit='panel-carbon'")],
     ['one note for both rows', first("notes='Objections at dec0de4 dismissed.'", "unit IN ('panel-opus', 'panel-carbon')")],
     ['a note that names no commit', first("notes='Objection dismissed.'")],
+    ['a note over the trace text limit', first(`notes='Objection at dec0de4 dismissed. ${'x'.repeat(4_000_000)}'`)],
     ['no row count in the result', plain, null],
     ['no row updated', plain, '0 row(s) updated.'],
     ['a result with more text', plain, `${UPDATED}\nWarning: 1 trigger ran.`],

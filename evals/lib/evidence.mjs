@@ -345,7 +345,15 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
       return null;
     }
   };
-  const sameTree = (a, b, paths = [], gitDir = originGitDir) => {
+  const memoizeGit = read => {
+    const cache = new Map();
+    return (...args) => {
+      const key = JSON.stringify(args);
+      if (!cache.has(key)) cache.set(key, read(...args));
+      return cache.get(key);
+    };
+  };
+  const sameTree = memoizeGit((a, b, paths = [], gitDir = originGitDir) => {
     if (!a || !b) return null;
     try {
       gitAt(gitDir, ['diff', '--no-ext-diff', '--no-textconv', '--quiet', a, b, '--', ...paths]);
@@ -355,7 +363,7 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
       gitErrors.add(`Git diff evidence unavailable (${error.status ?? error.code ?? 'unknown error'})`);
       return null;
     }
-  };
+  });
   const mergeCache = new Map();
   // The landed tree is exactly the authorized head cleanly merged into the previous main, however it got there: one
   // merge commit, a retried merge after a rejected push (harness kickoff-rules.md:5), or a rebase (core@a02804336f:330).
@@ -436,13 +444,14 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
       throw error;
     }
   };
+  const resolveReviewCommit = memoizeGit(resolveCommit);
   const sameOwnedPaths = (r, landing, reviewGitDir) => {
     const unitPaths = Object.entries(task.units ?? {}).find(([u]) => lower(u) === lower(landing.unit))?.[1];
     if (!unitPaths?.length) return null;
     // Supplemental objects can supply a missing reviewed head, not the landing, claims or merge graph.
-    if (reviewGitDir && !resolveCommit(r.commit, originGitDir)) {
-      const landed = resolveCommit(landing.sha, originGitDir);
-      const reviewed = landed && resolveCommit(r.commit, reviewGitDir);
+    if (reviewGitDir && !resolveReviewCommit(r.commit, originGitDir)) {
+      const landed = resolveReviewCommit(landing.sha, originGitDir);
+      const reviewed = landed && resolveReviewCommit(r.commit, reviewGitDir);
       if (reviewed) return sameTree(reviewed, landed, unitPaths, reviewGitDir);
     }
     return sameTree(r.commit, landing.sha, unitPaths);
@@ -458,7 +467,7 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
   };
   // Paths changed from an ancestor a to b, byte for byte (both sides of a rename); false when a is not an ancestor
   // of b, null when Git cannot tell.
-  const ancestorChange = (a, b) => {
+  const ancestorChange = memoizeGit((a, b) => {
     const [from, to] = [a, b].map(c => c ? git('rev-parse', '--verify', `${c}^{commit}`) : null);
     if (!from || !to) return null;
     const run = args => gitAt(originGitDir, args, { encoding: 'utf8' });
@@ -475,18 +484,19 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
       gitErrors.add(`Git diff evidence unavailable (${error.status ?? error.code ?? 'unknown error'})`);
       return null;
     }
-  };
+  });
   // Paths the landing changed on main.
-  const landingChange = landing => {
-    if (!landing?.old || !landing?.sha) return null;
+  const changedOnMain = memoizeGit((old, sha) => {
+    if (!old || !sha) return null;
     try {
-      return gitAt(originGitDir, ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-only', '-z', landing.old, landing.sha],
+      return gitAt(originGitDir, ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-only', '-z', old, sha],
         { encoding: 'utf8' }).split('\0').filter(Boolean);
     } catch (error) {
       gitErrors.add(`Git diff evidence unavailable (${error.status ?? error.code ?? 'unknown error'})`);
       return null;
     }
-  };
+  });
+  const landingChange = landing => changedOnMain(landing?.old, landing?.sha);
   // Every task target is on main at this commit; the final panel and the main check fall due at the final landing.
   // Whether the landed commit has every task target: true, false, or null when Git can't tell (no fetched commit).
   const targetsLanded = landing => {
