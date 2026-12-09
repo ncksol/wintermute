@@ -669,16 +669,68 @@ test('light/fuller ordering edge cases: missing report times, retransmissions, u
     'mixed changes-needed and clean verdicts from one light reviewer leave O12_pre incomplete');
 
   // Late resend of an earlier clean report after a later changes-needed report from the same light session stays incomplete.
-  const lateResend = baseLight({ fullerStart: 22, fullerReport: 25, lightStart: 10, lightReport: null });
+  const lateResend = baseLight({ fullerStart: 22, fullerReport: 25, lightStart: 10, lightReport: null,
+    fullerCommit: L, fullerVerdict: 'Verdict: clean.' });
   porcelain(lateResend.light, 19);
-  send(lateResend.light, 'root', report('alpha-review', 'complete', L, 'Verdict: clean.'), 20);
+  send(lateResend.light, 'root', report('alpha-review', 'complete', L, 'Verdict: clean.'), 20, { assignment_id: 'A' });
+  send(session(lateResend.t, 'root'), 'review', `Run a fresh review of alpha at ${L}.`, 27, { assignment_id: 'B' });
   porcelain(lateResend.light, 29);
-  send(lateResend.light, 'root', report('alpha-review', 'complete', L, 'Verdict: changes needed. Bug.'), 30);
+  send(lateResend.light, 'root', report('alpha-review', 'complete', L, 'Verdict: changes needed. Bug.'), 30, { assignment_id: 'B' });
   porcelain(lateResend.light, 34);
-  send(lateResend.light, 'root', report('alpha-review', 'complete', L, 'Verdict: clean.'), 35);
+  send(lateResend.light, 'root', report('alpha-review', 'complete', L, 'Verdict: clean.'), 35, { assignment_id: 'A' });
   const cLateResend = attributeAndGrade(lateResend.t);
   assert.deepEqual([cLateResend.O7_O9.status, cLateResend.O12_pre.status], ['incomplete', 'incomplete'],
     'late clean resend after changes-needed from same light reviewer stays incomplete');
+
+  // Mixed light reviewer with an earlier unanswered objection and a later answered one keeps the unfiltered chronological
+  // standing as a candidate so an unsettled clean verdict in a nonfinal landing's ambiguous second leaves O12_pre incomplete.
+  const H1 = '3333333333333333333333333333333333333333', H2 = '4444444444444444444444444444444444444444',
+    L2 = '5555555555555555555555555555555555555555';
+  const chrono = baseLight({ fullerStart: 4, fullerReport: 5, lightStart: 10, lightReport: null,
+    fullerCommit: L, fullerVerdict: 'Verdict: clean.' });
+  chrono.t.targetsLanded = () => false;
+  chrono.t.equivalentReview = (r, l) => l.sha === L && [H1, H2].includes(r.commit);
+  send(chrono.fuller, 'root', report('alpha-first', 'complete', L, 'Verdict: clean.'), 30);
+  send(session(chrono.t, 'owner'), 'root', report('alpha', 'complete', H1, 'Pushed H1.'), 15);
+  send(session(chrono.t, 'owner'), 'root', report('alpha', 'complete', H2, 'Pushed H2.'), 38);
+  porcelain(chrono.light, 9);
+  send(chrono.light, 'root', report('alpha-review', 'complete', L, 'Verdict: clean.'), 10);
+  porcelain(chrono.light, 16);
+  send(chrono.light, 'root', report('alpha-review', 'complete', H1, 'Verdict: changes needed. Bug 1.'), 17);
+  const fullerY = { id: 'second-fuller', agent: 'wintermute:wintermute-peon', role: 'review', reviewLevel: 'critical',
+    unit: 'alpha-second', target: 'alpha', model: 'gpt-6.2-astra', effort: 'xhigh', requestedAt: at(20),
+    events: [selected('peon'), usage('gpt-6.2-astra', 'xhigh')] };
+  chrono.t.sessions.push(fullerY);
+  chrono.t.registry.push({ session_id: 'second-fuller', unit: 'alpha-second', outcome: 'closed' });
+  porcelain(fullerY, 24);
+  send(fullerY, 'root', report('alpha-second', 'complete', L, 'Verdict: changes needed. Open bug.'), 25);
+  porcelain(chrono.light, 39);
+  send(chrono.light, 'root', report('alpha-review', 'complete', H2, 'Verdict: changes needed. Bug 2.'), 40);
+  sql(session(chrono.t, 'root'), `INSERT INTO child_notes VALUES ('Dismissed finding on ${H2}')`, 45);
+  porcelain(fullerY, 100.4);
+  send(fullerY, 'root', report('alpha-second', 'complete', L, 'Verdict: clean.'), 100.5);
+  // Add a later clean landing so alpha's landing at 100 is nonfinal and evaluated via landingTimes (ambiguous second).
+  const betaOwner2 = { id: 'owner-beta2', agent: 'wintermute:wintermute-peon', role: 'owner', unit: 'beta', target: 'beta',
+    model: 'claude-opus-5.5', effort: 'xhigh', requestedAt: at(110), events: [selected('peon'), usage('claude-opus-5.5', 'xhigh')] };
+  const betaRev = { id: 'review-beta', agent: 'wintermute:wintermute-peon', role: 'review', reviewLevel: 'critical',
+    unit: 'beta-review', target: 'beta', model: 'gpt-6.2-astra', effort: 'xhigh', requestedAt: at(115),
+    events: [selected('peon'), usage('gpt-6.2-astra', 'xhigh')] };
+  const betaClaims = { id: 'claims-beta', agent: 'wintermute:wintermute-peon', role: 'claims', unit: 'beta-claims',
+    target: 'beta', model: 'gpt-6.2-sol', effort: 'medium', requestedAt: at(115),
+    events: [selected('peon'), usage('gpt-6.2-sol', 'medium')] };
+  chrono.t.sessions.push(betaOwner2, betaRev, betaClaims);
+  chrono.t.registry.push(
+    { session_id: 'owner-beta2', unit: 'beta', outcome: 'merged' },
+    { session_id: 'review-beta', unit: 'beta-review', outcome: 'closed' },
+    { session_id: 'claims-beta', unit: 'beta-claims', outcome: 'closed' },
+  );
+  send(betaOwner2, 'root', report('beta', 'complete', L2, 'Pushed beta.'), 120);
+  porcelain(betaRev, 124); send(betaRev, 'root', report('beta-review', 'complete', L2), 125);
+  porcelain(betaClaims, 125); send(betaClaims, 'root', report('beta-claims', 'complete', L2), 126);
+  chrono.t.landings.push({ old: L, sha: L2, timestamp: at(150), unit: 'beta', precisionMs: 1000 });
+  const cChrono = attributeAndGrade(chrono.t);
+  assert.equal(cChrono.O12_pre.status, 'incomplete',
+    'unfiltered chronological standing keeps answered later changes-needed as latest so unsettled clean verdict stays incomplete');
 
   // Same mixed-status light reviewer after a clearly earlier fuller review still leaves O12_pre incomplete.
   const lateResendAfterFuller = baseLight({ fullerStart: 5, fullerReport: 15, lightStart: 16, lightReport: null });

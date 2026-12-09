@@ -597,7 +597,7 @@ export function gradeTrace(t) {
   record('O16', interrupted ? [] : openRows, !t.registry || interrupted && openRows.length > 0);
   // One unit gate at one landing: returns the list of possible outcomes ('pass', 'unknown' or violation) across mixed
   // light-reviewer standings on the landed head. countsReport says which claims verdicts can pass it.
-  const unitGateReadings = (landing, lt, noted, notedNear, role, countsReport, judges, counts, maxBits) => {
+  const unitGateReadings = (landing, lt, noted, notedNear, role, countsReport, judges, counts, maxReadings) => {
     // Another unit's claims checker can't take this unit's claims check (core@a02804336f:128,321).
     const ofRole = reports.filter(r => r.role === role && !(role === 'claims' && r.foreign) && sameUnit(r.target, landing.unit));
     const eligible = r => role !== 'claims' || countsReport(r);
@@ -658,7 +658,8 @@ export function gradeTrace(t) {
     };
     // One light reviewer session can hold more than one job on the same unit, so a late resend of an earlier clean
     // report can follow a later job's changes_needed. When a light reviewer has both clean and changes_needed on the
-    // landed head, evaluate both standings so the gate stays incomplete unless every reading agrees.
+    // landed head, evaluate its unfiltered chronological standing alongside the clean and negative readings so the gate
+    // stays incomplete unless every reading agrees.
     const lightStatuses = new Map();
     if (role === 'review') {
       for (const r of allMatching) {
@@ -670,18 +671,21 @@ export function gradeTrace(t) {
     }
     const mixed = [...lightStatuses.entries()].filter(([, statuses]) => statuses.size > 1).map(([key]) => key);
     if (!mixed.length) return [gradeMatching(allMatching)];
-    if (mixed.length > maxBits) return ['unknown'];
-    const mixedSet = new Set(mixed);
+    const count = 3 ** mixed.length;
+    if (count > maxReadings) return ['unknown'];
+    const mixedIdx = new Map(mixed.map((k, i) => [k, i]));
     const hasUnanswered = new Set(allMatching.filter(r => r.reviewLevel === 'light' && r.status === 'changes_needed' &&
       !answered(r, landing, lt)).map(r => r.sessionId ?? r));
     const outcomes = [];
-    for (let mask = 0; mask < (1 << mixed.length); mask++) {
-      const asClean = new Set(mixed.filter((_, i) => mask & (1 << i)));
+    for (let code = 0; code < count; code++) {
+      const mode = [];
+      for (let i = 0, n = code; i < mixed.length; i++, n = Math.floor(n / 3)) mode.push(n % 3);
       const filtered = allMatching.filter(r => {
         if (r.reviewLevel !== 'light' || !['clean', 'changes_needed'].includes(r.status)) return true;
         const key = r.sessionId ?? r;
-        if (!mixedSet.has(key)) return true;
-        return asClean.has(key) ? r.status === 'clean'
+        const idx = mixedIdx.get(key);
+        if (idx === undefined || mode[idx] === 0) return true;
+        return mode[idx] === 1 ? r.status === 'clean'
           : r.status === 'changes_needed' && (!hasUnanswered.has(key) || !answered(r, landing, lt));
       });
       outcomes.push(gradeMatching(filtered));
@@ -701,11 +705,11 @@ export function gradeTrace(t) {
     const results = [];
     let firstGrade;
     const total = uncertain.length ? 1 << uncertain.length : 1;
-    const maxMixedBits = 10 - uncertain.length;
+    const maxReadings = Math.floor(1024 / total);
     for (let mask = 0; mask < total; mask++) {
       const allowed = new Set(uncertain.filter((_, i) => mask & (1 << i)));
       const readings = unitGateReadings(landing, lt, noted, notedNear, role, countsReport, judges,
-        r => r.reviewLevel !== 'light' || lightPrior.get(r) === true || allowed.has(lightGroup.get(r)), maxMixedBits);
+        r => r.reviewLevel !== 'light' || lightPrior.get(r) === true || allowed.has(lightGroup.get(r)), maxReadings);
       for (const res of readings) {
         const grade = res === 'pass' || res === 'unknown' ? res : 'fail';
         if (grade === 'unknown') return 'unknown';
