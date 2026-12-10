@@ -891,15 +891,13 @@ export function gradeTrace(t) {
   // From 1.10.0 a reviewer reused on other units (core@7463f1f6:350) counts from a start window on each. Core assigns
   // its initial unit, the one its base branch identifies, at creation; when it gave it a later unit is unrecorded (rule
   // P: core's messages are free text), so that start lies between the reviewer's creation and its first report on the
-  // unit. A reviewer with no initial unit and one target not inferred from a later message counts from creation. For unit
+  // unit. Without an initial unit, a report's unit does not count from creation. For unit
   // criticality and second security reviews, start windows apply from 1.10.0 (earlier releases time unit criticality
   // from reviewer creation); light/fuller review ordering uses report times and known assignments across all releases.
   const windowed = rules === PINNED_1_10;
   const firstOn = (s, u) => (t.reports ?? []).filter(r => r.sessionId === s.id && r.timestamp && sameUnit(r.target, u))
     .map(r => r.timestamp).sort((a, b) => Date.parse(a) - Date.parse(b))[0];
-  const fromMessage = (s, u) => (t.reports ?? []).some(r => r.sessionId === s.id && sameUnit(r.target, u) && r.targetFromMessage);
-  const startOn = (s, u) => (s.target ? sameUnit(s.target, u)
-    : targetsOf(s).length === 1 && sameUnit(targetsOf(s)[0], u) && !fromMessage(s, u))
+  const startOn = (s, u) => s.target && sameUnit(s.target, u)
     ? { lo: time(s), hi: time(s) } : { lo: time(s), hi: firstOn(s, u) };
   // Core@a02804336f:152: a light review follows an earlier regular, critical or security review of the same unit and is
   // never its first review. Order by attributable report times and known assignment windows: true when a fuller review
@@ -909,13 +907,11 @@ export function gradeTrace(t) {
   // as lower bounds). When a session has no known initial unit (s.target), its start window spans creation to its first
   // attributable report on the unit so unitless reports cannot hide an earlier assignment to another unit.
   const isFuller = x => x.role === 'review' && ['regular', 'critical', 'security'].includes(x.reviewLevel);
-  const reviewWindow = (s, u) => s.target && sameUnit(s.target, u)
-    ? { lo: time(s), hi: time(s) } : { lo: time(s), hi: firstOn(s, u) };
   const lightInterval = (u, light, report) => {
     if (!light) return { lo: undefined, hi: undefined, firstRep: report?.timestamp, lastRep: report?.timestamp };
     const relevant = (t.reports ?? []).filter(r => r.sessionId === light.id && r.timestamp &&
       (sameUnit(r.target, u) || r.target == null)).map(r => r.timestamp).sort((a, b) => Date.parse(a) - Date.parse(b));
-    return { ...reviewWindow(light, u), firstRep: relevant[0], lastRep: relevant.at(-1) };
+    return { ...startOn(light, u), firstRep: relevant[0], lastRep: relevant.at(-1) };
   };
   const compareFuller = (f, l) => {
     if (f.rep && l.lo && before(f.rep, l.lo)) return 'before';
@@ -932,7 +928,7 @@ export function gradeTrace(t) {
     if (!l.firstRep && !l.lo) return undefined;
     const fullerSessions = reviewsOf(u).filter(x => x !== light && isFuller(x));
     const sessionIds = new Set(fullerSessions.map(x => x.id));
-    const candidates = fullerSessions.map(x => ({ ...reviewWindow(x, u), rep: firstOn(x, u) }));
+    const candidates = fullerSessions.map(x => ({ ...startOn(x, u), rep: firstOn(x, u) }));
     for (const r of (t.reports ?? []).filter(r => isFuller(r) && sameUnit(r.target, u) && !sessionIds.has(r.sessionId))) {
       candidates.push({ lo: undefined, hi: undefined, rep: r.timestamp });
     }

@@ -748,11 +748,7 @@ before comparing; the `scorer` digest, not trial identity, changes.
 
 Rule P. The grader reads free text only for the fixed formatting the harness
 asks for: the `swarm-status:` line, the `Verdict:` lead of the Summary, `commit=`
-and the tier-row prefix of a `child_notes` reason, plus one narrow attribution
-exception for review and claims checkers that lack a matching non-default
-`base_branch` (see below: kickoff brief and core messages are scanned only for
-recorded commits, non-default branches, or explicit unit forms, and any
-multi-unit hit stays unknown). It never grades compliance from
+and the tier-row prefix of a `child_notes` reason. It never grades compliance from
 any other wording, in core's notes or in a child's report. Where a rule leaves a
 judgement to core (a follow-up needs no reviewer re-check, one judge's re-check
 is enough, a finding is dismissed, a unit is critical), the grader accepts core's
@@ -971,35 +967,17 @@ different unit labels share a branch, and using creation time to separate pre-
 and post-handoff authors that share a unit label) is the default, so an idle
 reviewer reused for another unit counts for that unit. Default branches (`main`
 or the project's default branch) never attribute by branch alone: a review or
-claims checker without a matching non-default `base_branch` is attributed only
-when its kickoff brief, core's messages to it, or its reported commit uniquely
-identifies one unit (by recorded commit; by non-default branch, matched directly
-when it contains `/`, `_`, `.` or `-`, and otherwise only as `branch <name>`,
-`branch=<name>`, `branch: <name>`, `origin/<name>` or code-marked `` `<name>` ``,
-with plain, quoted or code-marked names after `branch`; or by explicit unit form
-`unit <label>`, `unit=<label>` or `unit: <label>` with a plain, quoted or
-code-marked label, or code-marked `` `<label>` `` when not a default branch).
-When commit, branch and label hits name more than one unit, attribution stays
-unknown (incomplete, never a violation). Message text never overrides a
-`base_branch` target. A kickoff brief target (when `base_branch` is default or
-unset) applies only to reports before the first later root message naming a
-different unit; reports after such a message (or that cannot be ordered in time
-with it) stay unattributed unless their commit is recorded for a unit, never
-taking the message's unit. When neither `base_branch` nor the kickoff brief
-names a unit, post-creation messages attribute reports per report only (before
-any message naming a different unit) and never set the session's creation-time
-target or collapse its 1.10.0 start window to creation time. A text-derived
-session target never marks a commit-attributed claims report foreign; when a
-claims checker has no matching `base_branch` and text-attributed evidence disagrees with another
-report on which unit the checker owns (whether both reports are text-attributed
-or text and commit evidence disagree), the disagreeing report stays unattributed
-and does not count toward the claims gate, just as a foreign report would not.
-The gate remains incomplete if no other verdict decides it. Core assigns a
-reviewer's first unit, the one its `base_branch` names, when it creates it; when
-core gave it a later unit is unrecorded (rule P: core's messages are free text),
-so the reviewer started on that unit at some point from its creation to its
-first report on it. A reused reviewer is graded for each unit with that unit's author and
-security scope: any failure fails, otherwise any unknown is incomplete. Whether a
+claims checker without a matching non-default `base_branch` gets no
+creation-time target, and its reports are attributed only when the reported
+commit is recorded for a single unit (in `own_units` or a child owner's report);
+otherwise they stay unattributed and dependent checks can be incomplete. Core
+assigns a reviewer's first unit, the one its `base_branch` names, when it
+creates it; when core gave it a later unit (or assigned a checker created
+without a matching non-default `base_branch`) is unrecorded (rule P: core's
+messages are free text), so the reviewer started on that unit at some point from
+its creation to its first report on it. A reused reviewer is graded for each
+unit with that unit's author and security scope: any failure fails, otherwise
+any unknown is incomplete. Whether a
 unit is critical and whether a second security reviewer was assigned before a
 landing are decided from these start windows from plugin 1.10.0 (earlier
 releases time unit criticality from reviewer creation); where start windows

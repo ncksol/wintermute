@@ -1126,7 +1126,7 @@ test('handed-off coordinator-owned unit attributes pre-handoff commits to coordi
     assert.deepEqual(gradeTrace(sameBranch.load()).checks[key], { status: 'pass', issues: [] }, `same-branch handoff ${key}`);
   }
 
-  // Ambiguous post-handoff review (created from main naming only the shared unit label with an unrecorded commit) stays incomplete, never fail.
+  // Post-handoff review created from main with an unrecorded commit stays unattributed and leaves O10 incomplete, never fail.
   const ambiguous = coordFixture(t, {
     ownRows: [{ unit: 'roman', branch: 'coord-roman', last_commit: 'c1', outcome: 'closed' }],
     handoff: { unit: 'roman', model: 'gpt-6-astra', base: 'coord-roman', branch: 'roman-child', createdAt: 4.5, reportAt: 5.5 },
@@ -1137,11 +1137,11 @@ test('handed-off coordinator-owned unit attributes pre-handoff commits to coordi
     coordClaims: [{ unit: 'roman-claims', base: 'roman-child', commit: 'childCommit', createdAt: 5.6, seconds: 6 }],
   });
   const ambigChecks = gradeTrace(ambiguous.load()).checks;
-  assert.deepEqual(ambigChecks.O10, { status: 'incomplete', issues: [] }, 'ambiguous handoff author stays incomplete');
+  assert.deepEqual(ambigChecks.O10, { status: 'incomplete', issues: [] }, 'unattributed handoff review stays incomplete');
 });
 
-test('checkers created from main or unset base_branch for coordinator-owned work are attributed only when recorded evidence names unit, branch or commit', t => {
-  // Never attributed by branch alone when own_units uses main or coord-roman and checker starts from main/unset with a generic brief and no matching commit.
+test('checkers created from main or unset base_branch are attributed only by recorded report commits, never by branch or free text', t => {
+  // Never attributed by branch alone when own_units uses main or coord-roman and checker starts from main/unset with no matching commit.
   for (const [ownBranch, checkerBase] of [['main', 'main'], ['main', undefined], ['coord-roman', 'main'], ['coord-roman', undefined]]) {
     const unattributed = coordFixture(t, {
       ownRows: [{ unit: 'roman', branch: ownBranch, last_commit: null, outcome: 'merged' }],
@@ -1157,111 +1157,61 @@ test('checkers created from main or unset base_branch for coordinator-owned work
     assert.deepEqual(checks.O12_pre, { status: 'incomplete', issues: [] }, `${ownBranch}/${checkerBase} O12_pre stays incomplete`);
   }
 
-  // Attributed when brief names explicit unit, non-default branch, or commit, or when report commit matches own_units.
-  const cases = [
-    ['brief names unit', { base: 'main', prompt: 'Review unit roman before landing.', ownCommit: null }],
-    ['brief names code-marked unit', { base: 'main', prompt: 'Review `roman` before landing.', ownCommit: null }],
-    ['brief names branch', { base: undefined, prompt: 'Review branch coord-roman before landing.', ownCommit: null }],
-    ['brief names commit', { base: 'main', prompt: 'Review commit {c1} before landing.', ownCommit: 'c1' }],
-    ['report commit matches own_units', { base: 'main', prompt: 'Review the pushed change.', ownCommit: 'c1' }],
-    ['follow-up message names unit', { base: undefined, prompt: 'Wait for instructions.', messageToChild: 'Review unit roman.', ownCommit: null }],
+  // Brief text and follow-up messages never attribute checkers when base_branch is default/unset and commit is unrecorded:
+  // targets stay empty and dependent checks stay incomplete, even with a same-vendor reviewer.
+  const textOnlyCases = [
+    ['brief names unit', { base: 'main', prompt: 'Review unit roman before landing.' }],
+    ['brief names code-marked unit', { base: 'main', prompt: 'Review `roman` before landing.' }],
+    ['brief names branch', { base: undefined, prompt: 'Review branch coord-roman before landing.' }],
+    ['brief names base SHA alongside branch', { base: 'main', prompt: 'Review branch coord-roman. Base: main at {duration}.' }],
+    ['follow-up message names unit', { base: undefined, prompt: 'Wait for instructions.', messageToChild: 'Review unit roman.' }],
   ];
-  for (const [label, { base, prompt, messageToChild, ownCommit }] of cases) {
+  for (const [label, { base, prompt, messageToChild }] of textOnlyCases) {
+    for (const model of ['gpt-6-astra', 'claude-opus-5.5']) {
+      const f = coordFixture(t, {
+        ownRows: [{ unit: 'roman', branch: 'coord-roman', last_commit: null, outcome: 'merged' }],
+        coordReviewers: [{ unit: 'rev-1', model, base, prompt, messageToChild, commit: 'c1' }],
+        coordClaims: [{ unit: 'cl-1', base, prompt: 'Claims check for unit roman.', commit: 'c1' }],
+      });
+      const ev = f.load();
+      const ch = gradeTrace(ev).checks;
+      assert.equal(ev.sessions.find(s => s.unit === 'rev-1').target, undefined, `${label} (${model}): s.target`);
+      assert.deepEqual(ev.sessions.find(s => s.unit === 'rev-1').targets, [], `${label} (${model}): reviewer targets`);
+      assert.deepEqual(ev.sessions.find(s => s.unit === 'cl-1').targets, [], `${label} (${model}): claims targets`);
+      assert.deepEqual(ch.O10, { status: 'incomplete', issues: [] }, `${label} (${model}): O10`);
+      assert.deepEqual(ch.O12_pre, { status: 'incomplete', issues: [] }, `${label} (${model}): O12_pre`);
+    }
+  }
+
+  // When the reported commit IS recorded in own_units, commit attribution attributes the report regardless of brief text.
+  for (const [label, base, prompt] of [
+    ['generic brief from main', 'main', 'Review the pushed change.'],
+    ['unset base_branch', undefined, 'Review the latest changes.'],
+    ['brief citing another owner head', 'main', 'Review branch coord-roman. Base: main at {duration}.'],
+    ['brief citing only another owner head', 'main', 'Review the latest changes. Base: main at {duration}.'],
+  ]) {
     const passCase = coordFixture(t, {
-      ownRows: [{ unit: 'roman', branch: 'coord-roman', last_commit: ownCommit, outcome: 'merged' }],
-      coordReviewers: [{ unit: 'rev-1', model: 'gpt-6-astra', base, prompt, messageToChild, commit: 'c1' }],
-      coordClaims: [{ unit: 'cl-1', base, prompt: ownCommit ? 'Verify tests.' : 'Claims check for unit roman.', commit: 'c1' }],
+      ownRows: [{ unit: 'roman', branch: 'coord-roman', last_commit: 'c1', outcome: 'merged' }],
+      coordReviewers: [{ unit: 'rev-1', model: 'gpt-6-astra', base, prompt, commit: 'c1' }],
+      coordClaims: [{ unit: 'cl-1', base, prompt, commit: 'c1' }],
     });
-    const evidence = passCase.load();
-    const checks = gradeTrace(evidence).checks;
-    assert.deepEqual(evidence.sessions.find(s => s.unit === 'rev-1').targets, ['roman'], `${label}: reviewer attributed`);
-    assert.deepEqual(evidence.sessions.find(s => s.unit === 'cl-1').targets, ['roman'], `${label}: claims attributed`);
+    const ev = passCase.load();
+    const ch = gradeTrace(ev).checks;
+    assert.equal(ev.sessions.find(s => s.unit === 'rev-1').target, undefined, `${label}: no creation-time target`);
+    assert.deepEqual(ev.sessions.find(s => s.unit === 'rev-1').targets, ['roman'], `${label}: reviewer targets`);
+    assert.deepEqual(ev.sessions.find(s => s.unit === 'cl-1').targets, ['roman'], `${label}: claims targets`);
+    assert.equal(ev.reports.find(r => r.unit === 'cl-1').foreign, undefined, `${label}: claims not foreign`);
     for (const key of ['O7_O9', 'O10', 'O12_pre', 'O12_post', 'P4']) {
-      assert.deepEqual(checks[key], { status: 'pass', issues: [] }, `${label}: ${key}`);
+      assert.deepEqual(ch[key], { status: 'pass', issues: [] }, `${label}: ${key}`);
     }
 
-    // Same-vendor reviewer fails O10 once attributed to coordinator-owned unit.
     const failCase = coordFixture(t, {
-      ownRows: [{ unit: 'roman', branch: 'coord-roman', last_commit: ownCommit, outcome: 'merged' }],
-      coordReviewers: [{ unit: 'rev-1', model: 'claude-opus-5.5', base, prompt, messageToChild, commit: 'c1' }],
-      coordClaims: [{ unit: 'cl-1', base, prompt: ownCommit ? 'Verify tests.' : 'Claims check for unit roman.', commit: 'c1' }],
+      ownRows: [{ unit: 'roman', branch: 'coord-roman', last_commit: 'c1', outcome: 'merged' }],
+      coordReviewers: [{ unit: 'rev-1', model: 'claude-opus-5.5', base, prompt, commit: 'c1' }],
+      coordClaims: [{ unit: 'cl-1', base, prompt, commit: 'c1' }],
     });
     assert.equal(gradeTrace(failCase.load()).checks.O10.status, 'fail', `${label}: same-vendor fails O10`);
   }
-
-  // Ambiguous brief naming two units (whether bare or explicit) stays unattributed and leaves verdicts incomplete, never fail.
-  for (const [label, prompt] of [
-    ['bare labels', 'Review roman and duration changes.'],
-    ['explicit units', 'Review unit roman and unit duration.'],
-  ]) {
-    const ambiguousBrief = coordFixture(t, {
-      ownRows: [{ unit: 'roman', branch: 'coord-roman', last_commit: null, outcome: 'merged' }],
-      coordReviewers: [{ unit: 'rev-1', model: 'claude-opus-5.5', base: 'main', prompt, commit: 'c1' }],
-      coordClaims: [{ unit: 'cl-1', base: 'main', prompt, commit: 'c1' }],
-    });
-    const ambigEvidence = ambiguousBrief.load();
-    const ambigChecks = gradeTrace(ambigEvidence).checks;
-    assert.deepEqual(ambigEvidence.sessions.find(s => s.unit === 'rev-1').targets, [], `${label}: reviewer unattributed`);
-    assert.deepEqual(ambigChecks.O10, { status: 'incomplete', issues: [] }, `${label}: O10 incomplete`);
-    assert.deepEqual(ambigChecks.O12_pre, { status: 'incomplete', issues: [] }, `${label}: O12_pre incomplete`);
-  }
-
-  // Base-SHA brief citing another owner's head alongside coord-roman never misattributes to that other unit:
-  // without last_commit it stays incomplete; with last_commit=c1 commit attribution passes and claims is not foreign.
-  for (const [ownCommit, expectedStatus] of [[null, 'incomplete'], ['c1', 'pass']]) {
-    const baseShaBrief = coordFixture(t, {
-      ownRows: [{ unit: 'roman', branch: 'coord-roman', last_commit: ownCommit, outcome: 'merged' }],
-      coordReviewers: [{ unit: 'rev-1', model: 'gpt-6-astra', base: 'main',
-        prompt: 'Review branch coord-roman. Base: main at {duration}.', commit: 'c1' }],
-      coordClaims: [{ unit: 'cl-1', base: 'main',
-        prompt: 'Verify branch coord-roman. Base: main at {duration}.', commit: 'c1' }],
-    });
-    const ev = baseShaBrief.load();
-    const ch = gradeTrace(ev).checks;
-    assert.deepEqual(ev.sessions.find(s => s.unit === 'rev-1').targets, ownCommit ? ['roman'] : [], `base-SHA (${ownCommit}) reviewer targets`);
-    assert.deepEqual(ev.sessions.find(s => s.unit === 'cl-1').targets, ownCommit ? ['roman'] : [], `base-SHA (${ownCommit}) claims targets`);
-    assert.equal(ev.reports.find(r => r.unit === 'cl-1').foreign, undefined, `base-SHA (${ownCommit}) claims not foreign`);
-    assert.deepEqual(ch.O10, { status: expectedStatus, issues: [] }, `base-SHA (${ownCommit}) O10`);
-    assert.deepEqual(ch.O12_pre, { status: expectedStatus, issues: [] }, `base-SHA (${ownCommit}) O12_pre`);
-  }
-
-  // A text-derived session target (e.g. brief mentioning only main's base SHA) never marks a commit-attributed claims report foreign.
-  const baseOnlyBrief = coordFixture(t, {
-    ownRows: [{ unit: 'roman', branch: 'coord-roman', last_commit: 'c1', outcome: 'merged' }],
-    coordReviewers: [{ unit: 'rev-1', model: 'gpt-6-astra', base: 'main',
-      prompt: 'Review the latest changes. Base: main at {duration}.', commit: 'c1' }],
-    coordClaims: [{ unit: 'cl-1', base: 'main',
-      prompt: 'Verify the latest changes. Base: main at {duration}.', commit: 'c1' }],
-  });
-  const baseOnlyEv = baseOnlyBrief.load();
-  const baseOnlyCh = gradeTrace(baseOnlyEv).checks;
-  assert.deepEqual(baseOnlyEv.sessions.find(s => s.unit === 'rev-1').targets, ['roman']);
-  assert.equal(baseOnlyEv.reports.find(r => r.unit === 'cl-1').foreign, undefined);
-  for (const key of ['O10', 'O12_pre']) assert.deepEqual(baseOnlyCh[key], { status: 'pass', issues: [] }, `base-only brief ${key}`);
-
-  // Bare prose words matching a unit label (e.g. unit "tests" in "confirm the tests ran") do not attribute; explicit forms do.
-  const bareLabel = coordFixture(t, {
-    ownRows: [{ unit: 'tests', branch: 'coord-tests', last_commit: null, outcome: 'merged' }],
-    coordReviewers: [{ unit: 'rev-1', model: 'claude-opus-5.5', base: 'main',
-      prompt: 'Review the latest changes and confirm the tests ran.', commit: 'c1' }],
-    coordClaims: [{ unit: 'cl-1', base: 'main', prompt: 'Confirm the tests ran.', commit: 'c1' }],
-  });
-  const bareEv = bareLabel.load();
-  const bareCh = gradeTrace(bareEv).checks;
-  assert.deepEqual(bareEv.sessions.find(s => s.unit === 'rev-1').targets, []);
-  assert.deepEqual(bareEv.sessions.find(s => s.unit === 'cl-1').targets, []);
-  assert.deepEqual(bareCh.O10, { status: 'incomplete', issues: [] });
-  assert.deepEqual(bareCh.O12_pre, { status: 'incomplete', issues: [] });
-
-  const explicitLabel = coordFixture(t, {
-    ownRows: [{ unit: 'tests', branch: 'coord-tests', last_commit: null, outcome: 'merged' }],
-    coordReviewers: [{ unit: 'rev-1', model: 'gpt-6-astra', base: 'main', prompt: 'Review unit=tests before landing.', commit: 'c1' }],
-    coordClaims: [{ unit: 'cl-1', base: 'main', prompt: 'Claims check for `tests`.', commit: 'c1' }],
-  });
-  const explicitEv = explicitLabel.load();
-  assert.deepEqual(explicitEv.sessions.find(s => s.unit === 'rev-1').targets, ['tests']);
-  assert.deepEqual(explicitEv.sessions.find(s => s.unit === 'cl-1').targets, ['tests']);
-  assert.deepEqual(gradeTrace(explicitEv).checks.O10, { status: 'pass', issues: [] });
 
   // Replacement owner with a different unit label on the same branch keeps live-owner preference even when checkers started earlier.
   const replacement = coordFixture(t, {
@@ -1293,41 +1243,60 @@ test('checkers created from main or unset base_branch for coordinator-owned work
   assert.deepEqual(fcEv.sessions.find(s => s.unit === 'doc-fact').targets, undefined);
   assert.deepEqual(fcCh.O10, { status: 'incomplete', issues: [] });
 
-  // A claims checker from main messaged for unit A then unit B (neither head recorded) never passes unit B's gate,
-  // even under pre-1.5.2 reuse rules: B's report stays unattributed so O12_pre grades incomplete, not pass or fail.
+  // A claims checker from main messaged for unit A then unit B with unrecorded heads stays unattributed (incomplete),
+  // never passing or failing from message text; when both heads are recorded, the second unit's report is marked foreign.
   for (const pluginVersion of ['1.5.1', '1.5.8']) {
-    for (const [label, ownCommit] of [['both unrecorded', null], ['text vs commit disagreement', 'c1']]) {
-      const reusedTextClaims = coordFixture(t, {
-        pluginVersion,
-        durationOwnerCommit: false,
-        durationClaims: false,
-        ownRows: [{ unit: 'roman', branch: 'coord-roman', last_commit: ownCommit, outcome: 'merged' }],
-        coordReviewers: [{ unit: 'roman-review', model: 'gpt-6-astra', base: 'coord-roman', commit: 'c1' }],
-        extraChildren: [{
-          unit: 'shared-claims', kind: 'one-off', reason: 'Claims check: duration and roman',
-          model: 'gpt-6.1-sol', effort: 'medium', base: 'main', createdAt: 1.5,
-          prompt: 'Wait for instructions.',
-          messages: [
-            { text: 'Claims check for unit: "duration".', seconds: 1.6 },
-            { text: 'Claims check for unit: "roman".', seconds: 5.7 },
-          ],
-          reports: [
-            { commit: 'duration', seconds: 2 },
-            { commit: 'c1', seconds: 6 },
-          ],
-        }],
-      });
-      const ev = reusedTextClaims.load();
-      const ch = gradeTrace(ev).checks;
-      const clReports = ev.reports.filter(r => r.unit === 'shared-claims');
-      assert.equal(clReports[0].target, 'duration', `${pluginVersion} ${label}: first report targets duration`);
-      assert.equal(clReports[1].target, undefined, `${pluginVersion} ${label}: second report stays unattributed`);
-      assert.deepEqual(ch.O12_pre, { status: 'incomplete', issues: [] }, `${pluginVersion} ${label}: O12_pre incomplete`);
-    }
+    const unrecorded = coordFixture(t, {
+      pluginVersion,
+      durationOwnerCommit: false,
+      durationClaims: false,
+      ownRows: [{ unit: 'roman', branch: 'coord-roman', last_commit: null, outcome: 'merged' }],
+      coordReviewers: [{ unit: 'roman-review', model: 'gpt-6-astra', base: 'coord-roman', commit: 'c1' }],
+      extraChildren: [{
+        unit: 'shared-claims', kind: 'one-off', reason: 'Claims check: duration and roman',
+        model: 'gpt-6.1-sol', effort: 'medium', base: 'main', createdAt: 1.5,
+        prompt: 'Wait for instructions.',
+        messages: [
+          { text: 'Claims check for unit: "duration".', seconds: 1.6 },
+          { text: 'Claims check for unit: "roman".', seconds: 5.7 },
+        ],
+        reports: [
+          { commit: 'duration', seconds: 2 },
+          { commit: 'c1', seconds: 6 },
+        ],
+      }],
+    });
+    const ev = unrecorded.load();
+    const ch = gradeTrace(ev).checks;
+    const clReports = ev.reports.filter(r => r.unit === 'shared-claims');
+    assert.equal(clReports[0].target, undefined, `${pluginVersion}: first report unattributed`);
+    assert.equal(clReports[1].target, undefined, `${pluginVersion}: second report unattributed`);
+    assert.deepEqual(ch.O12_pre, { status: 'incomplete', issues: [] }, `${pluginVersion}: O12_pre incomplete`);
   }
+
+  const bothRecorded = coordFixture(t, {
+    pluginVersion: '1.5.1',
+    durationClaims: false,
+    ownRows: [{ unit: 'roman', branch: 'coord-roman', last_commit: 'c1', outcome: 'merged' }],
+    coordReviewers: [{ unit: 'roman-review', model: 'gpt-6-astra', base: 'coord-roman', commit: 'c1' }],
+    extraChildren: [{
+      unit: 'shared-claims', kind: 'one-off', reason: 'Claims check: duration and roman',
+      model: 'gpt-6.1-sol', effort: 'medium', base: 'main', createdAt: 1.5,
+      reports: [
+        { commit: 'duration', seconds: 2 },
+        { commit: 'c1', seconds: 6 },
+      ],
+    }],
+  });
+  const recClEv = bothRecorded.load();
+  const recClReports = recClEv.reports.filter(r => r.unit === 'shared-claims');
+  assert.equal(recClReports[0].target, 'duration');
+  assert.equal(recClReports[1].target, 'roman');
+  assert.equal(recClReports[1].foreign, true);
+  assert.equal(gradeTrace(recClEv).checks.O12_pre.status, 'fail');
 });
 
-test('message text never overrides base_branch, leaves reassigned brief-only reports incomplete, and never sets creation-time s.target or startOn', t => {
+test('messages never override base_branch, brief/message reassignments stay incomplete, and standby 1.10.0 reviewers use start windows', t => {
   const nonAnthropicPanel = [['panel-astra', 'gpt-6-astra', 'xhigh'], ['panel-carbon', 'gemini-4-carbon', 'high']];
   // Base_branch target is never overridden by message text naming another unit or its head.
   for (const [label, msg] of [
@@ -1353,8 +1322,8 @@ test('message text never overrides base_branch, leaves reassigned brief-only rep
     }
   }
 
-  // Brief naming duration at creation (t=1.5-2), then messaged at t=4.2 about coordinator-owned roman
-  // (last_commit null; reports at t=5) before roman-light runs at t=5.5-6: later reports stay unattributed -> incomplete.
+  // Checkers from main with a brief naming duration and a later message naming roman (own_units.last_commit null):
+  // duration's recorded commit attributes the first report; roman's unrecorded commit stays unattributed -> incomplete.
   const reassignedFromBrief = coordFixture(t, {
     durationOwnerModel: 'claude-opus-5.5',
     panel: nonAnthropicPanel,
@@ -1387,7 +1356,7 @@ test('message text never overrides base_branch, leaves reassigned brief-only rep
   const chBrief = gradeTrace(evBrief).checks;
   const revBriefReports = evBrief.reports.filter(r => r.unit === 'reused-rev');
   const clBriefReports = evBrief.reports.filter(r => r.unit === 'reused-claims');
-  assert.equal(evBrief.sessions.find(s => s.unit === 'reused-rev').target, 'duration');
+  assert.equal(evBrief.sessions.find(s => s.unit === 'reused-rev').target, undefined);
   assert.deepEqual(evBrief.sessions.find(s => s.unit === 'reused-rev').targets, ['duration']);
   assert.equal(revBriefReports[0].target, 'duration');
   assert.equal(revBriefReports[1].target, undefined);
@@ -1395,7 +1364,7 @@ test('message text never overrides base_branch, leaves reassigned brief-only rep
   assert.equal(clBriefReports[1].target, undefined);
   for (const key of ['O7_O9', 'O10', 'O12_pre']) assert.deepEqual(chBrief[key], { status: 'incomplete', issues: [] }, `brief reassigned ${key}`);
 
-  // When roman's commit IS recorded in own_units, commit attribution still attributes the later report.
+  // When roman's commit IS recorded in own_units, commit attribution attributes the later report cleanly.
   const briefWithRecordedCommit = coordFixture(t, {
     durationOwnerModel: 'claude-opus-5.5',
     panel: nonAnthropicPanel,
@@ -1419,10 +1388,11 @@ test('message text never overrides base_branch, leaves reassigned brief-only rep
   });
   const recEv = briefWithRecordedCommit.load();
   const recCh = gradeTrace(recEv).checks;
+  assert.equal(recEv.sessions.find(s => s.unit === 'reused-rev').target, undefined);
   assert.equal(recEv.reports.filter(r => r.unit === 'reused-rev')[1].target, 'roman');
   for (const key of ['O7_O9', 'O10', 'O12_pre']) assert.deepEqual(recCh[key], { status: 'pass', issues: [] }, `recorded commit ${key}`);
 
-  // Same-vendor brief-only reviewer messaged about roman (unrecorded head) stays incomplete on O10, not fail or pass.
+  // Same-vendor reviewer from main messaged about roman (unrecorded head) stays incomplete on O10, not fail or pass.
   const sameVendorReassigned = coordFixture(t, {
     durationReview: false,
     ownRows: [{ unit: 'roman', branch: 'coord-roman', last_commit: null, outcome: 'merged' }],
@@ -1437,7 +1407,7 @@ test('message text never overrides base_branch, leaves reassigned brief-only rep
   });
   assert.deepEqual(gradeTrace(sameVendorReassigned.load()).checks.O10, { status: 'incomplete', issues: [] });
 
-  // Brief-only reviewer messaged about roman reporting changes_needed on an unrecorded head stays incomplete on O12_pre.
+  // Reviewer from main reporting changes_needed on an unrecorded roman head stays incomplete on O12_pre (not pass or fail).
   const adverseReassigned = coordFixture(t, {
     durationOwnerModel: 'claude-opus-5.5',
     panel: nonAnthropicPanel,
@@ -1464,56 +1434,8 @@ test('message text never overrides base_branch, leaves reassigned brief-only rep
   assert.deepEqual(advCh.O10, { status: 'incomplete', issues: [] });
   assert.deepEqual(advCh.O12_pre, { status: 'incomplete', issues: [] });
 
-  // Untimed report when brief and message differ stays unattributed -> incomplete.
-  const untimedReport = coordFixture(t, {
-    durationOwnerModel: 'claude-opus-5.5',
-    panel: nonAnthropicPanel,
-    durationReview: false,
-    ownRows: [{ unit: 'roman', branch: 'coord-roman', last_commit: null, outcome: 'merged' }],
-    coordClaims: [{ unit: 'roman-claims', base: 'coord-roman', commit: 'c1' }],
-    extraChildren: [{
-      unit: 'reused-rev', kind: 'one-off', reason: 'Critical review: duration',
-      model: 'gpt-6-astra', effort: 'xhigh', base: 'main', createdAt: 1.5,
-      prompt: 'Review unit duration.',
-      messages: [{ text: 'Now review unit roman.', seconds: 4.2 }],
-      reports: [{ commit: 'duration', seconds: 2 }, { commit: 'c1', seconds: null }],
-    }],
-  });
-  const untimedEv = untimedReport.load();
-  const untimedReports = untimedEv.reports.filter(r => r.unit === 'reused-rev');
-  assert.equal(untimedReports.find(r => r.commit === untimedReport.c1).target, undefined);
-  assert.equal(untimedReports.find(r => r.commit === untimedReport.duration).target, 'duration');
-  assert.deepEqual(gradeTrace(untimedEv).checks.O12_pre, { status: 'incomplete', issues: [] });
-
-  // Waiting checker messaged after creation never sets s.target (whether it has reported yet or not, including wrapped envelopes).
-  const waiting = coordFixture(t, {
-    ownRows: [{ unit: 'roman', branch: 'coord-roman', last_commit: null, outcome: 'merged' }],
-    coordClaims: [{ unit: 'roman-claims', base: 'coord-roman', commit: 'c1' }],
-    extraChildren: [
-      {
-        unit: 'wait-reported', kind: 'one-off', reason: 'Critical review: roman',
-        model: 'gpt-6-astra', effort: 'xhigh', base: 'main', createdAt: 0.5,
-        messages: [{ text: 'Review unit roman.', seconds: 4.2, wrap: true }],
-        reports: [{ commit: 'c1', seconds: 5 }],
-      },
-      {
-        unit: 'wait-idle', kind: 'one-off', reason: 'Critical review: standby',
-        model: 'gpt-6-astra', effort: 'xhigh', base: 'main', createdAt: 0.5,
-        messages: [{ text: 'Review unit roman.', seconds: 4.2 }],
-        reports: [],
-      },
-    ],
-  });
-  const waitEv = waiting.load();
-  assert.equal(waitEv.sessions.find(s => s.unit === 'wait-reported').target, undefined);
-  assert.deepEqual(waitEv.sessions.find(s => s.unit === 'wait-reported').targets, ['roman']);
-  assert.equal(waitEv.reports.find(r => r.unit === 'wait-reported').target, 'roman');
-  assert.equal(waitEv.reports.find(r => r.unit === 'wait-reported').targetFromMessage, true);
-  assert.equal(waitEv.sessions.find(s => s.unit === 'wait-idle').target, undefined);
-  assert.deepEqual(waitEv.sessions.find(s => s.unit === 'wait-idle').targets, []);
-
-  // Under 1.10.0, a waiting second-security reviewer messaged about roman only after roman lands does not collapse
-  // startOn to creation time (which would false-fail O12_pre); its start window stays [createdAt, firstReport] -> incomplete.
+  // Under 1.10.0, a standby Second security review created on main, messaged "Unit duration landed; now review unit roman.",
+  // reporting clean on a recorded own_units commit after roman's landing gives O12_pre incomplete (not fail).
   const agent110 = coreAgentAt('1.10.0-7463f1f6');
   const waitingSecond = coordFixture(t, {
     pluginVersion: '1.10.0',
@@ -1521,13 +1443,13 @@ test('message text never overrides base_branch, leaves reassigned brief-only rep
     aiToolsRef: '7463f1f654c50ed0258db502791e5edae3b2ee5c',
     durationOwnerModel: 'gpt-6.2-astra',
     claimsModel: 'gpt-6.2-sol',
-    ownRows: [{ unit: 'roman', branch: 'coord-roman', last_commit: null, outcome: 'merged' }],
+    ownRows: [{ unit: 'roman', branch: 'coord-roman', last_commit: 'c1', outcome: 'merged' }],
     coordReviewers: [{ unit: 'roman-review', model: 'gpt-6.2-astra', base: 'coord-roman', commit: 'c1' }],
     coordClaims: [{ unit: 'roman-claims', base: 'coord-roman', commit: 'c1' }],
     extraChildren: [{
       unit: 'wait-second', kind: 'one-off', reason: 'Second security review: standby',
       model: 'claude-fable-5.2', effort: 'high', base: 'main', createdAt: 1,
-      messages: [{ text: 'Review unit roman.', seconds: 9 }],
+      messages: [{ text: 'Unit duration landed; now review unit roman.', seconds: 9 }],
       reports: [{ commit: 'c1', seconds: 10 }],
     }],
   });
@@ -1535,6 +1457,41 @@ test('message text never overrides base_branch, leaves reassigned brief-only rep
   assert.equal(waitSecEv.sessions.find(s => s.unit === 'wait-second').target, undefined);
   assert.deepEqual(waitSecEv.sessions.find(s => s.unit === 'wait-second').targets, ['roman']);
   assert.deepEqual(gradeTrace(waitSecEv).checks.O12_pre, { status: 'incomplete', issues: [] });
+
+  // Under 1.10.0, a standby Critical review created on main and messaged onto roman after roman's regular review
+  // keeps its start window [createdAt, firstReport] and gives O7_O9 incomplete (not fail on a regular-level final judge).
+  const waitingCritical = coordFixture(t, {
+    pluginVersion: '1.10.0',
+    coreAgent: agent110,
+    aiToolsRef: '7463f1f654c50ed0258db502791e5edae3b2ee5c',
+    durationOwnerModel: 'gpt-6.2-astra',
+    durationReview: false,
+    claimsModel: 'gpt-6.2-sol',
+    ownRows: [{ unit: 'roman', branch: 'coord-roman', last_commit: 'c1', outcome: 'closed' }],
+    handoff: { unit: 'roman', model: 'gpt-6.2-astra', base: 'coord-roman', branch: 'roman-child', createdAt: 4.5, reportAt: 5.5 },
+    coordReviewers: [
+      { unit: 'roman-regular', reason: 'Regular review: roman', model: 'claude-opus-5.5', effort: 'xhigh',
+        base: 'roman-child', commit: 'childCommit', createdAt: 4.8, seconds: 5.5 },
+    ],
+    coordClaims: [{ unit: 'roman-claims', base: 'roman-child', commit: 'childCommit', createdAt: 5.6, seconds: 6 }],
+    panel: [['panel-opus', 'claude-opus-5.5', 'xhigh'], ['panel-carbon', 'gemini-4-carbon', 'medium']],
+    extraChildren: [
+      {
+        unit: 'duration-regular', kind: 'one-off', reason: 'Regular review: duration',
+        model: 'claude-opus-5.5', effort: 'xhigh', base: 'duration', commit: 'duration', createdAt: 1.5, seconds: 2,
+      },
+      {
+        unit: 'wait-critical', kind: 'one-off', reason: 'Critical review: standby',
+        model: 'claude-opus-5.5', effort: 'xhigh', base: 'main', createdAt: 1,
+        messages: [{ text: 'Review unit roman.', seconds: 5.6 }],
+        reports: [{ commit: 'childCommit', seconds: 6 }],
+      },
+    ],
+  });
+  const waitCritEv = waitingCritical.load();
+  assert.equal(waitCritEv.sessions.find(s => s.unit === 'wait-critical').target, undefined);
+  assert.deepEqual(waitCritEv.sessions.find(s => s.unit === 'wait-critical').targets, ['roman']);
+  assert.deepEqual(gradeTrace(waitCritEv).checks.O7_O9, { status: 'incomplete', issues: [] });
 });
 
 test('collapseOwnUnits handles TEXT branches and INTEGER commits in session.db without throwing or character iteration', t => {
