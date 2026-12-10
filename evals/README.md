@@ -338,23 +338,25 @@ merge, pin the head of their branch or PR after reading its diff, and pin
   inputs and proves two commits, the pin first. Until the pin is proven, its
   token can't read the holdout: it fetches the pinned kit without a token and
   reads `ncksol/wintermute` as public data, falling back to anonymous API reads if
-  GitHub refuses the empty token. The pin must be on `main`, the current head
-  of a branch of `ncksol/wintermute`, or the current head of an open PR whose
-  head repository is `ncksol/wintermute`. `sha` must be the head of the PR in
-  `pr` when `pr` is set (even for a commit on `main`); otherwise the current
-  head of `branch` when `branch` names a branch other than `main`; otherwise on
-  `main`. `pr` and `branch` together are `invalid_input`. A `branch` that
-  doesn't exist is `sha_not_allowed`; one whose head isn't `sha` is
-  `head_mismatch`. "On `main`" is checked in a fresh
+  GitHub refuses the empty token. The pin is proven by the first of these that
+  holds, checked in this order: it is on `main`; it is the current head of any
+  branch of `ncksol/wintermute` whose name passes `PATTERNS.branch` (one
+  anonymous `ls-remote --heads`); or it is the head of an open PR whose head
+  repository is `ncksol/wintermute`, found through the commit's own PR list
+  (`/commits/<sha>/pulls`) and confirmed by the REST PR record and the PR
+  branch's `ls-remote` head. A branch whose name fails the pattern can prove a
+  pin only through such a PR. `sha` must be the head of the PR in `pr` when
+  `pr` is set (even for a commit on `main`), checked the same way; otherwise
+  the current head of `branch` (`ls-remote`) when `branch` names a branch other
+  than `main`; otherwise on `main`. `pr` and `branch` together are
+  `invalid_input`. A `branch` that doesn't exist is `sha_not_allowed`; one
+  whose head isn't `sha` is `head_mismatch`. "On `main`" is checked in a fresh
   bare clone of `main`'s full history (`merge-base --is-ancestor`). It is not a
-  partial clone, so a fork commit can't be fetched by its SHA. "Current head of
-  a branch" is checked with an anonymous `ls-remote`. "Head of an open
-  PR" is checked with the REST PR record and the branch's `ls-remote` head; the
-  pin's PR is found through the commit's own PR list
-  (`/commits/<sha>/pulls`), only when no branch has the pin as its head.
+  partial clone, so a fork commit can't be fetched by its SHA.
   `branch` follows the rules in "Requesting a run", and `request_id` is empty
-  or a relay request id; an invalid value is `invalid_input` and is never
-  echoed. `tasks` is a comma-separated list of 1 to 10
+  or a relay request id. An invalid value is `invalid_input`, and the gate's
+  own output never echoes it; Actions metadata can still show the raw input.
+  `tasks` is a comma-separated list of 1 to 10
   task ids, each up to 63 characters of `a-z0-9` words joined by single
   hyphens, with spaces around commas allowed and no duplicates. Later jobs use
   the gate's canonical list (its `tasks` output), not the raw input.
@@ -404,15 +406,15 @@ caught; the report still names the SHA it measured. A commit on `main`, with
 don't affect the run.
 
 The report job checks the pin once, before it checks out the holdout's
-baselines, and the reject job once, before it posts. That check refuses the
-pin only when it is not on `main`, not the current head of a branch of
-`ncksol/wintermute`, and not the head of an open PR from `ncksol/wintermute`.
-With a branch or PR head as the pin, that happens when a push moves the branch
-on, or the branch is deleted, before the check runs, unless a merge put the
-pinned commit itself into `main`'s history (a merge commit does; a squash or
-rebase merge doesn't). The check then answers `pin_not_allowed`, and nothing
-is posted or committed for the trials that already ran. So keep such a branch
-still until the report appears. A pin on `main` isn't affected.
+baselines, and the reject job once, before it posts. That check repeats the
+pin's proof from the gate bullet above. So moving or deleting the pinned branch
+voids the proof only if no other proof holds: the pinned commit is still the
+head of another valid branch or of an open same-repository PR, or a merge put
+the commit itself into `main`'s history (a merge commit does; a squash or
+rebase merge doesn't). When nothing holds, the check answers
+`pin_not_allowed`, and nothing is posted or committed for the trials that
+already ran. So keep a pinned branch or PR still until the report appears. A
+pin on `main` isn't affected.
 
 ### The run job
 
@@ -578,8 +580,10 @@ why it exists only as a relay secret.
 Requesters hold a different PAT, with Actions: read and write on the relay
 repository only. It can dispatch the relay workflow, read its runs and logs,
 rerun them (with debug logging too), cancel them, delete runs and logs, and
-disable the workflow. It can't read the relay's files, secrets or variables,
-and it has no access to the holdout. Because any requester can delete relay
+disable the workflow. It can't read the relay's files, secrets or variables
+through the API, and it has no access to the holdout. By design, the value of
+the variable `RELAY_PIN` still shows in every relay run's log, as the pin
+check's `CURRENT` env value. Because any requester can delete relay
 runs, the relay's run history isn't a reliable audit trail; the holdout's runs
 and its `results` branch are. Design:
 `docs/specs/2026-12-10-eval-relay-design.md`.
@@ -595,8 +599,8 @@ GH_TOKEN=$(security find-generic-password -s wintermute-eval-relay -w) \
 
 - Use `security find-generic-password ... -w` only inside a command, as
   shown, never on its own: it prints the PAT.
-- Keep `--ref main`. Without it, `gh` asks the API for the default branch,
-  which needs Contents access that the requesters' PAT doesn't have.
+- Keep `--ref main`. `gh` otherwise looks up the default branch, which the
+  requesters' PAT can't read.
 - `request_id`: 8 to 40 characters of `a-z`, `0-9` and `-`, starting with a
   letter or digit. Choose it yourself. No holdout eval run created on the last
   30 UTC dates, today included, may have it. It is taken exactly as given.
@@ -682,8 +686,10 @@ request older than the 30 UTC dates), `queued`, `in_progress` or `completed`.
 A found run adds `run`, the holdout run id; `conclusion`, the run's
 conclusion, once it has completed; and a `job: <name> <conclusion>` line for
 each holdout job whose name the relay knows: `gate`, `run (<key>)`, `report`,
-`reject`, or `run` for a run job whose name wasn't expanded. Other jobs aren't
-listed. A bare `run` doesn't mean the job was skipped: read its conclusion.
+`reject`, or `run`. A bare `run` is a run job whose name wasn't expanded, or a
+skipped job whose name starts with `run` but isn't one the relay recognises.
+Other jobs aren't listed. A bare `run` doesn't mean the job was skipped: read
+its conclusion.
 The conclusion is GitHub's, `pending` while the job hasn't finished, or
 `unknown`. A run's Actions conclusion is not the eval's result. Ask at most
 every 5 minutes (see "Costs and caps").
@@ -713,19 +719,26 @@ them apart.
   status runs and refused or invalid requests included. Status runs and valid
   requests also call the API with the holdout PAT and share its rate limit, so
   polling more often than every 5 minutes can slow the user's own evals.
-- The caps aren't an atomic reservation. After a dispatch, the relay waits up
-  to about 30 seconds for the new run to appear in the holdout's run list, so
-  the next queued request sees it. If GitHub lists the run later than that, or
-  a relay run is cancelled during that wait, the next request may not see the
-  run, and one extra request can get through. The design accepts this.
+- The caps are checks against the holdout's visible run history, not an
+  atomic reservation, and they have no guaranteed maximum overshoot. After a
+  dispatch, the relay waits up to about 30 seconds for the new run to appear
+  in the holdout's run list, so that the next queued request sees it. Nothing
+  records a dispatch that GitHub hasn't listed yet. If GitHub lists runs late,
+  or relay runs are cancelled during that wait, each later request that reads
+  the same stale history can get through.
 
 ### Relay setup
 
-Do every `alan-purring` step in the browser. No `alan-purring` credential of
-any kind may be on a machine that agents use: no `gh` login, no Git credential
-(when Git uses a credential manager, such as Git Credential Manager, an HTTPS
-clone or push as `alan-purring` stores one), no SSH key, and never the holdout
-PAT. Order matters: the gate reads `trackingIssue` from the pinned kit.
+Do every `alan-purring` step in the browser, and sign out afterwards. Agents
+must never reach a broad `alan-purring` credential, a holdout credential or a
+signed-in `alan-purring` browser session. The one exception is the
+requesters' PAT (step 5): owner `alan-purring`, the relay repository only,
+Actions: read and write. It is the only `alan-purring` credential allowed on
+a machine that agents use, in that machine's Keychain. Nothing else of
+`alan-purring`'s may be there: no `gh` login, no Git credential (when Git uses
+a credential manager, such as Git Credential Manager, an HTTPS clone or push
+as `alan-purring` stores one), no SSH key, and never the holdout PAT. Order
+matters: the gate reads `trackingIssue` from the pinned kit.
 
 1. As the `ncksol` maintainer: create an issue in `ncksol/wintermute` for eval
    reports and lock it. Merge its number into `eval-run.json`
@@ -753,11 +766,14 @@ PAT. Order matters: the gate reads `trackingIssue` from the pinned kit.
    existing item, so the same command rotates it:
    `security add-generic-password -U -s wintermute-eval-relay -a relay -T /usr/bin/security -w`.
 6. Give both PATs an expiry and a rotation reminder.
-7. Request one `check` run and confirm that its comment lands on the tracking
-   issue. Then check the rerun guard once: as `alan-purring`, set `RELAY_PIN`
-   to another value, rerun a finished `status` relay run, confirm that its
-   first step fails, and set `RELAY_PIN` back. Do both before agents use the
-   relay.
+7. Before agents use the relay, check it once from end to end:
+   1. With the requesters' PAT, request one `check` run with a new
+      `request_id`, and confirm that its comment lands on the tracking issue.
+   2. Run `status` for that same `request_id` while `RELAY_PIN` still matches,
+      and wait for that status run to finish.
+   3. As `alan-purring`, set `RELAY_PIN` to another value, rerun that finished
+      status run, and confirm that its first step fails.
+   4. Set `RELAY_PIN` back to the pin.
 
 To move the relay's pin, review the diff, then change the `RELAY_PIN_SHA:`
 value in `relay.yml` and `RELAY_PIN` together. A rerun of a relay run made at

@@ -69,10 +69,15 @@ These would make the change a failure even if it worked:
 - Agents act as `ncksol` (through `gh`) and may merge to `main` without asking.
   So no guard in `ncksol/wintermute` can stop them, and nothing that holds a
   holdout credential may run code an agent can change without the user's review.
-  Only `alan-purring` is out of the agents' reach. No `alan-purring` credential
-  of any kind may be on a machine agents use: no `gh` login, no Git credential
-  (a credential manager stores one on an HTTPS clone or push), no SSH key, and
-  not the holdout PAT. Every `alan-purring` step is done in the browser.
+  Only `alan-purring` is out of the agents' reach. Every `alan-purring` step is
+  done in the browser, and agents must never reach a broad `alan-purring`
+  credential, a holdout credential or a signed-in `alan-purring` browser
+  session. The one exception is the relay-only requesters' PAT (owner
+  `alan-purring`, the relay repository only, Actions: read and write): it is
+  the only `alan-purring` credential allowed in the agents' Keychain. Nothing
+  else of `alan-purring`'s may be on a machine agents use: no `gh` login, no
+  Git credential (a credential manager stores one on an HTTPS clone or push),
+  no SSH key, and not the holdout PAT.
 - A fine-grained PAT's `write` always includes `read`. Actions: read covers
   workflow runs, their logs and artifacts. Actions: write adds dispatch, rerun
   (including with debug logging), cancel, delete runs and logs, enable and
@@ -202,10 +207,12 @@ for that (see "Gate").
 
 The script's own output is a fixed set of lines: the action, the `request_id`,
 one code from a closed list, and the fields named below. A top-level handler maps
-every exception to `relay_error`, with no message or stack. Invalid inputs are
-never echoed. (GitHub adds its own "Set up job" and "Complete job" steps, and a
-debug rerun adds runner diagnostics; secrets stay masked there, and the script
-prints nothing else.)
+every exception to `relay_error`, with no message or stack. The script never
+echoes an invalid input. (GitHub adds its own "Set up job" and "Complete job"
+steps, prints each step's `env` values, raw inputs and the `RELAY_PIN` value
+included, before the step runs, and shows the raw `request_id` in the run
+title; a debug rerun adds runner diagnostics. Secrets stay masked there, and
+the script prints nothing else.)
 
 **`request`**, in this order, stopping at the first refusal:
 
@@ -286,7 +293,8 @@ How the requester reads `status` when there is no comment:
     `branch` is `invalid_input`.
   - `request_id`: empty (recorded as `null`, for manual dispatches) or the relay's
     pattern.
-  - Invalid values are `invalid_input` and are never echoed.
+  - Invalid values are `invalid_input`, and the gate's own output never echoes
+    them (Actions metadata can still show the raw input).
 - Commit rule for `sha`:
   - `pr` set: unchanged.
   - `branch` empty or `main`: `sha` must be on `main` (unchanged rule). The result
@@ -371,11 +379,16 @@ Order matters: the gate reads `trackingIssue` from the pinned kit.
 6. Give both PATs an expiry and a rotation reminder. An expired holdout PAT shows
    as `history_unavailable` or `dispatch_failed`; an expired relay PAT as a `gh`
    401.
-7. Run one `check` request through the relay and confirm the comment lands on
-   the tracking issue before agents use it.
+7. Before agents use the relay: with the requesters' PAT, request one `check`
+   run with a new `request_id` and confirm the comment lands on the tracking
+   issue. Run `status` for that same `request_id` while `RELAY_PIN` matches,
+   and let it finish. Then, as `alan-purring`, set `RELAY_PIN` to another
+   value, rerun that finished status run, confirm its first step fails, and
+   set `RELAY_PIN` back.
 
-To move the relay pin later: review the diff, then update `PIN_SHA` in
-`relay.yml` and `RELAY_PIN` together.
+To move the relay pin later: review the diff, then change the value on the
+`RELAY_PIN_SHA:` line of `relay.yml` and `RELAY_PIN` together. Change only that
+value: a replace-all of `PIN_SHA` would rename the variable too.
 
 ### What an agent can and can't do
 
@@ -383,11 +396,13 @@ With the relay PAT, an agent can dispatch the relay workflow, list relay runs,
 read relay logs and rerun current-pin relay runs (reruns repeat every check). It
 can also cancel or delete relay runs and logs, and disable the relay workflow;
 that only hurts the agents' own access and the relay's audit trail, and the user
-re-enables it. It can't read or change the relay's files, secrets or variables,
-and it has no access to the holdout. As `ncksol`, it can push branches and merge
+re-enables it. It can't read or change the relay's files, secrets or variables
+through the API (the value of `RELAY_PIN` does show in relay run logs, by
+design), and it has no access to the holdout. As `ncksol`, it can push branches and merge
 to `main`, but the relay and the holdout run only code from pins the user
 reviewed. Anything that can read the Keychain on the user's machine can spend up
-to the caps; that is the access the user asked for.
+to the caps, as far as the caps are enforced (see the last call below); that is
+the access the user asked for.
 
 ### Agent-facing docs
 
@@ -437,3 +452,10 @@ that section.
 - Agents keep the relay PAT in the macOS Keychain.
 - Existing `pr` support stays, for the user's manual dispatches.
 - Task inputs come from the pin for manual runs too, not only relayed ones.
+- The caps are enforced against the holdout's visible run history only. The
+  relay waits about 30 seconds for each dispatch to be listed, but nothing
+  records a dispatch that GitHub hasn't listed yet, so when GitHub lists runs
+  late, or relay runs are cancelled during that wait, successive requests that
+  read the same stale history can each be admitted, with no guaranteed maximum
+  overshoot. A hard guarantee would need a durable admission mechanism. The
+  user did not decide this residual risk.

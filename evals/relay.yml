@@ -22,7 +22,7 @@ on:
         options: [request, status]
         default: request
       request_id:
-        description: Your id for this request, 8-40 characters of a-z, 0-9 and hyphens, not used by a holdout eval run created on the last 30 UTC dates (today included)
+        description: "8-40 characters of a-z, 0-9 and hyphens. request: a new id, not used by a holdout eval run created on the last 30 UTC dates (today included). status: the id of the request to report on"
         type: string
         required: true
       branch:
