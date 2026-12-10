@@ -74,23 +74,28 @@ test('the trial cap counts admitted trials today; refused runs count 0 and unrea
 
 test('a run counts as admitted only when a run job did not skip', () => {
   assert.equal(admittedFromJobs([{ name: 'eval / gate', conclusion: 'success' }, { name: 'eval / run', conclusion: 'skipped' }]), false);
-  assert.equal(admittedFromJobs([{ name: 'eval / run (smoke_1)', conclusion: 'failure' }]), true);
+  assert.equal(admittedFromJobs([{ name: 'eval / run (smoke_1, smoke, 1)', conclusion: 'failure' }]), true);
   assert.equal(admittedFromJobs([{ name: 'eval / run (smoke_1)', status: 'in_progress', conclusion: null }]), true);
   assert.equal(admittedFromJobs([{ name: 'eval / report', conclusion: 'success' }, { name: 'eval / reject', conclusion: 'failure' }]), false);
 });
 
 test('status prints fixed job labels and conclusions only', () => {
   assert.equal(jobLabel('eval / run (smoke_1)'), 'run (smoke_1)');
+  assert.equal(jobLabel('run (roman-duration_5, roman-duration, 5)'), 'run (roman-duration_5)');
+  assert.equal(jobLabel('eval / run (check, , 0)'), 'run (check)');
   assert.equal(jobLabel('eval / gate'), 'gate');
   assert.equal(jobLabel('report'), 'report');
   for (const bad of ['eval / run (x; echo)', 'Set up job', 'eval / gate\n::warning::x', 'run (fixture_1)',
+    'run (smoke_1, other, 1)', 'run (smoke_1, smoke, 2)', 'run (check, smoke, 0)',
     `run (${'x'.repeat(64)}_1)`, null]) assert.equal(jobLabel(bad), null);
   assert.deepEqual(statusLines({ id: 5, status: 'completed', conclusion: 'failure' }, [
     { name: 'eval / gate', status: 'completed', conclusion: 'success' },
-    { name: 'eval / run (smoke_1)', status: 'completed', conclusion: 'success' },
+    { name: 'eval / run (smoke_1, smoke, 1)', status: 'completed', conclusion: 'success' },
+    { name: 'eval / run (${{ matrix.key }})', status: 'completed', conclusion: 'skipped' },
     { name: 'eval / report', status: 'completed', conclusion: 'failure' },
     { name: 'injected ::error::', status: 'completed', conclusion: 'x' }]),
-  ['status: completed', 'run: 5', 'conclusion: failure', 'job: gate success', 'job: run (smoke_1) success', 'job: report failure']);
+  ['status: completed', 'run: 5', 'conclusion: failure', 'job: gate success', 'job: run (smoke_1) success',
+    'job: run skipped', 'job: report failure']);
   for (const status of ['waiting', 'constructor', 'unknown'])
     assert.deepEqual(statusLines({ id: 6, status, conclusion: null }, []), ['status: queued', 'run: 6']);
   assert.deepEqual(statusLines({ id: 7, status: 'completed', conclusion: 'weird' }, [{ name: 'eval / gate', status: 'in_progress', conclusion: null }]),

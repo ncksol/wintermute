@@ -27,7 +27,7 @@ export function createHoldout({ token, fetchImpl = fetch, repo = HOLDOUT }) {
         if (response.status !== 200) throw unavailable();
         const body = await response.json();
         total ??= body?.total_count;
-        if (!Number.isSafeInteger(total) || total < 0 || total > MAX_ITEMS || body?.total_count !== total ||
+        if (!Number.isSafeInteger(total) || total < 0 || total >= MAX_ITEMS || body?.total_count !== total ||
           !Array.isArray(body[key]) || body[key].length !== Math.min(PAGE_SIZE, total - rows.length)) throw unavailable();
         for (const row of body[key]) {
           if (!positiveId(row?.id) || ids.has(row.id) || !valid(row)) throw unavailable();
@@ -61,8 +61,8 @@ export function createHoldout({ token, fetchImpl = fetch, repo = HOLDOUT }) {
       try {
         response = await call('POST', `${WORKFLOW}/dispatches`, { body: { ref: 'main', inputs }, version: '2026-03-10' });
       } catch { return { status: 'dispatch_unknown' }; }
-      if (response.status === 204) return { status: 'dispatch_unknown' };
-      if (response.status !== 200) return { status: 'dispatch_failed', http: response.status };
+      if (response.status >= 400 && response.status < 500) return { status: 'dispatch_failed', http: response.status };
+      if (response.status !== 200) return { status: 'dispatch_unknown' };
       try {
         const id = (await response.json())?.workflow_run_id;
         if (positiveId(id)) return { status: 'dispatched', runId: id };

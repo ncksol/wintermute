@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RelayFailure, runRelay } from '../lib/relay.mjs';
 import { createHoldout } from '../lib/relay-api.mjs';
@@ -52,7 +55,7 @@ test('refusals never dispatch; the branch is checked before history, busy and du
     [holdout({ runs: [{ ...done(1, tenTrials), status: 'in_progress' }] }), {}, 'busy'],
     [holdout({ active: true }), {}, 'busy'],
     [holdout({ runs: [done(1, title, '2026-12-01T09:00:00Z')] }), {}, 'duplicate_request'],
-    [holdout({ runs: [done(1, tenTrials)], jobs: { 1: [job('eval / run (smoke_1)', 'failure')] } }), {}, 'cap_reached'],
+    [holdout({ runs: [done(1, tenTrials)], jobs: { 1: [job('eval / run (smoke_1, smoke, 1)', 'failure')] } }), {}, 'cap_reached'],
     [holdout({ runs: [done(1, tenTrials)], jobs: { 1: [job('unexpected job name', 'success')] } }), {}, 'history_unavailable'],
     [holdout({ runs: [done(1, tenTrials)] }), {}, 'history_unavailable'],
     [holdout({ error: new RelayFailure('history_unavailable') }), {}, 'history_unavailable'],
@@ -63,20 +66,48 @@ test('refusals never dispatch; the branch is checked before history, busy and du
     assert.equal(result.lines[0], `relay: ${code}`);
     assert.deepEqual(h.state.dispatched, []);
   }
-  const refused = holdout({ runs: [done(1, tenTrials, undefined, 'failure')],
-    jobs: { 1: [job('eval / gate', 'success'), job('eval / run', 'skipped')] } });
-  assert.equal((await relay(refused)).code, 'dispatched');
+  for (const name of ['eval / run', 'run (${{ matrix.key }})', 'eval / run (unknown_1)', 'run (private detail)']) {
+    const refused = holdout({ runs: [done(1, tenTrials, undefined, 'failure')],
+      jobs: { 1: [job('eval / gate', 'success'), job(name, 'skipped')] } });
+    assert.equal((await relay(refused)).code, 'dispatched', name);
+  }
+});
+
+test('a completed run with no jobs is not charged only for startup failure or cancellation', async () => {
+  for (const [conclusion, expected] of [['startup_failure', 'dispatched'], ['cancelled', 'dispatched'],
+    ['failure', 'history_unavailable'], ['success', 'history_unavailable']]) {
+    const h = holdout({ runs: [done(1, tenTrials, undefined, conclusion)] });
+    assert.equal((await relay(h)).code, expected, conclusion);
+  }
 });
 
 test('a failed or unconfirmed dispatch never repeats the POST or includes response text', async () => {
   const failed = await relay(holdout({ sent: { status: 'dispatch_failed', http: 422 } }));
   assert.deepEqual(failed.lines, ['relay: dispatch_failed', 'action: request', 'request: req-0001-abc', 'http: 422']);
-  const unknown = await relay(holdout({ sent: { status: 'dispatch_unknown' } }));
+  const sleeps = [];
+  const unknown = await relay(holdout({ sent: { status: 'dispatch_unknown' }, hiddenPolls: Infinity }), {}, sleeps);
   assert.deepEqual(unknown.lines, ['relay: dispatch_unknown', 'action: request', 'request: req-0001-abc', `sha: ${heads['feature/x']}`]);
-  const neverListed = holdout({ hiddenPolls: Infinity }), sleeps = [];
-  assert.equal((await relay(neverListed, {}, sleeps)).code, 'dispatch_unknown');
+  assert.equal(sleeps.reduce((a, b) => a + b, 0), 30000);
+  const neverListed = holdout({ hiddenPolls: Infinity });
+  assert.equal((await relay(neverListed)).code, 'dispatch_unknown');
   assert.equal(neverListed.state.dispatched.length, 1);
-  assert.ok(sleeps.reduce((a, b) => a + b, 0) <= 30000);
+});
+
+test('both acknowledged and ambiguous dispatches wait through a failed poll and recover one visible run', async () => {
+  for (const sent of [{ status: 'dispatched', runId: 900 }, { status: 'dispatch_unknown' }]) {
+    const h = holdout({ sent }), sleeps = [];
+    h.runs = async () => {
+      if (!h.state.dispatched.length) return [];
+      if (++h.state.polls === 1) throw new RelayFailure('history_unavailable');
+      if (h.state.polls === 2) return [done(899, title.replace('req-0001-abc', 'req-0001-abcd'))];
+      return [done(900, title)];
+    };
+    const result = await relay(h, {}, sleeps);
+    assert.deepEqual(result.lines, ['relay: dispatched', 'action: request', 'request: req-0001-abc',
+      `sha: ${heads['feature/x']}`, 'branch: feature/x', 'run: 900']);
+    assert.deepEqual(sleeps, [3000, 3000]);
+    assert.equal(h.state.dispatched.length, 1);
+  }
 });
 
 test('unexpected errors cannot supply a relay code, message or stack', async () => {
@@ -140,6 +171,7 @@ test('incomplete history, including inconsistent or overlapping pages, fails clo
   for (const pages of [
     [() => new Response('{}', { status: 401 })], [() => new Response('{', { status: 200 })],
     [() => { throw new Error('network'); }], [page(1, 0, 1001)], [page(1, 0, -1)], [page(1, 3, 5)],
+    Array.from({ length: 10 }, (_, i) => page(i * 100 + 1, 100, 1000)),
     [page(1, 100, 101), page(101, 0, 101)], [page(1, 100, 101), page(100, 1, 101)],
     [page(1, 100, 101), page(101, 2, 102)], [page(1, 3, 2)], [{ total_count: 1, workflow_runs: [{ id: 'x' }] }],
   ]) {
@@ -202,17 +234,44 @@ test('dispatch uses the pinned workflow and API version and reads only the run i
   assert.deepEqual(JSON.parse(call[1].body), { ref: 'main', inputs: { sha: 'a' } });
   const answer = async make => createHoldout({ token: 't', fetchImpl: async () => make() }).dispatch({});
   assert.deepEqual(await answer(() => new Response('{"message":"WM_MARKER"}', { status: 422 })), { status: 'dispatch_failed', http: 422 });
-  assert.deepEqual(await answer(() => new Response(null, { status: 204 })), { status: 'dispatch_unknown' });
+  for (const status of [201, 202, 204, 500, 503])
+    assert.deepEqual(await answer(() => new Response(null, { status })), { status: 'dispatch_unknown' });
   assert.deepEqual(await answer(() => json({})), { status: 'dispatch_unknown' });
   assert.deepEqual(await answer(() => { throw new Error('network'); }), { status: 'dispatch_unknown' });
 });
 
-test('scripts/relay.mjs prints only fixed lines, even on a refusal or a step-summary error', () => {
-  for (const [summary, code] of [['', 'invalid_input'], ['/dev/null/WM_MARKER', 'relay_error']]) {
-    const r = spawnSync(process.execPath, [script], { encoding: 'utf8',
-      env: { PATH: process.env.PATH, GITHUB_STEP_SUMMARY: summary, RELAY_ACTION: 'request', RELAY_REQUEST_ID: 'bad id WM_MARKER' } });
-    assert.equal(r.status, 1);
-    assert.equal(r.stdout, `relay: ${code}\naction: request\nrequest: n/a\n`);
-    assert.equal(r.stderr, '');
-  }
+test('scripts/relay.mjs prints only fixed lines on a refusal', () => {
+  const r = spawnSync(process.execPath, [script], { encoding: 'utf8',
+    env: { PATH: process.env.PATH, RELAY_ACTION: 'request', RELAY_REQUEST_ID: 'bad id WM_MARKER' } });
+  assert.equal(r.status, 1);
+  assert.equal(r.stdout, 'relay: invalid_input\naction: request\nrequest: n/a\n');
+  assert.equal(r.stderr, '');
+});
+
+test('the CLI keeps the PAT out of both Git children and a summary error cannot retract a dispatch', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eval-relay-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const probe = path.join(dir, 'probe'), preload = path.join(dir, 'fetch.mjs');
+  fs.writeFileSync(path.join(dir, 'git'), `#!/bin/sh
+if [ -n "\${HOLDOUT_DISPATCH_PAT+x}" ]; then credential=present; else credential=absent; fi
+printf '%s %s\\n' "$1" "$credential" >> "$PROBE"
+case "$1" in
+  check-ref-format) exit 0 ;;
+  ls-remote) printf '${heads['feature/x']}\\trefs/heads/feature/x\\n' ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o755 });
+  fs.writeFileSync(preload, `let sent = false;
+globalThis.fetch = async (_url, init) => {
+  if (init.headers.Authorization !== 'Bearer test-only') throw Error();
+  if (init.method === 'POST') { sent = true; return Response.json({ workflow_run_id: 900 }); }
+  const rows = sent ? [${JSON.stringify(done(900, title))}] : [];
+  return Response.json({ total_count: rows.length, workflow_runs: rows });
+};`);
+  const r = spawnSync(process.execPath, ['--import', preload, script], { encoding: 'utf8', env: { ...env(),
+    PATH: dir, PROBE: probe, GITHUB_STEP_SUMMARY: path.join(dir, 'missing', 'summary'), HOLDOUT_DISPATCH_PAT: 'test-only' } });
+  assert.equal(fs.readFileSync(probe, 'utf8'), 'check-ref-format absent\nls-remote absent\n');
+  assert.equal(r.status, 0);
+  assert.equal(r.stdout, `relay: dispatched\naction: request\nrequest: req-0001-abc\nsha: ${heads['feature/x']}\nbranch: feature/x\nrun: 900\n`);
+  assert.equal(r.stderr, '');
 });

@@ -13,14 +13,11 @@ export function formatTitle({ requestId, mode, trials, branch, tasks }) {
   return `eval|req=${requestId}|mode=${mode}|trials=${trials}|ref=${branch}|tasks=${tasks.join(',')}`;
 }
 
-// Among names allowed by the shared pattern, Git also rejects dot-prefixed components, .lock components and a final dot.
-// headOf still runs git check-ref-format before using the ref.
-const validBranch = text => PATTERNS.branch.test(text) && !/\/\.|\.lock\/|\.$/.test(text);
 const TITLE = /^eval\|req=([^|]*)\|mode=(check|trials)\|trials=([1-5])\|ref=([^|]*)\|tasks=([^|]*)$/;
 export function parseTitle(title) {
   const m = typeof title === 'string' ? TITLE.exec(title) : null;
   if (!m || !(m[1] === '-' || PATTERNS.requestId.test(m[1])) ||
-    !(m[4] === '-' || /^pr:[1-9][0-9]{0,8}$/.test(m[4]) || validBranch(m[4]))) return null;
+    !(m[4] === '-' || /^pr:[1-9][0-9]{0,8}$/.test(m[4]) || PATTERNS.branch.test(m[4]))) return null;
   const tasks = parseTasks(m[5]);
   return tasks ? { requestId: m[1] === '-' ? null : m[1], mode: m[2], trials: Number(m[3]), ref: m[4], tasks } : null;
 }
@@ -30,7 +27,7 @@ export function parseRequest(env) {
   const action = ['request', 'status'].includes(raw('ACTION')) ? raw('ACTION') : null;
   const requestId = PATTERNS.requestId.test(raw('REQUEST_ID')) ? raw('REQUEST_ID') : null;
   const branchText = raw('BRANCH').trim() || 'main';
-  const branch = validBranch(branchText) ? branchText : null;
+  const branch = PATTERNS.branch.test(branchText) ? branchText : null;
   const mode = ['check', 'trials'].includes(raw('MODE')) ? raw('MODE') : null;
   const tasks = parseTasks(raw('TASKS'));
   const trialText = raw('TRIALS').trim();
@@ -56,19 +53,23 @@ export function admission({ request, runs, admitted, now }) {
     const used = today.reduce((sum, run) => {
       const title = parseTitle(run.display_title);
       return sum + (title === null ? CAPS.trialsPerDay :
-        title.mode === 'trials' && admitted(run.id, title) ? title.tasks.length * title.trials : 0);
+        title.mode === 'trials' && admitted(run.id, title, run.conclusion) ? title.tasks.length * title.trials : 0);
     }, 0);
     if (used + request.tasks.length * request.trials > CAPS.trialsPerDay) return 'cap_reached';
   }
   return null;
 }
 
-export function jobLabel(name) {
+export function jobLabel(name, conclusion) {
   if (typeof name !== 'string') return null;
   const label = name.startsWith('eval / ') ? name.slice('eval / '.length) : name;
   if (['gate', 'report', 'reject', 'run'].includes(label)) return label;
-  const m = /^run \(([^()]*)\)$/.exec(label);
-  return m && PATTERNS.key.test(m[1]) ? label : null;
+  // Older pins let GitHub append all three matrix values; newer pins name the job with just its key.
+  const m = /^run \(([^,()]+)(?:, ([^,()]*), ([0-5]))?\)$/.exec(label);
+  if (m && PATTERNS.key.test(m[1]) && (m[2] === undefined ||
+    (m[1] === 'check' ? m[2] === '' && m[3] === '0' : `${m[2]}_${m[3]}` === m[1]))) return `run (${m[1]})`;
+  // A gate-refused job can be skipped before its matrix name is evaluated.
+  return conclusion === 'skipped' && label.startsWith('run') ? 'run' : null;
 }
 
 export const admittedFromJobs = jobs => jobs.some(job => jobLabel(job.name)?.startsWith('run') && job.conclusion !== 'skipped');
@@ -79,7 +80,7 @@ export function statusLines(run, jobs) {
   const lines = [`status: ${state}`, `run: ${run.id}`];
   if (state === 'completed') lines.push(`conclusion: ${CONCLUSIONS.includes(run.conclusion) ? run.conclusion : 'unknown'}`);
   for (const job of jobs) {
-    const label = jobLabel(job.name);
+    const label = jobLabel(job.name, job.conclusion);
     if (label) lines.push(`job: ${label} ${CONCLUSIONS.includes(job.conclusion) ? job.conclusion :
       job.status === 'completed' ? 'unknown' : 'pending'}`);
   }
@@ -116,36 +117,42 @@ export async function runRelay({ env, holdout, headOf, now = Date.now, sleep = p
     // Apply refusals that need no job reads first. Only inspect the runs whose admission could affect the trial cap.
     const candidates = [];
     const check = admitted => admission({ request, runs, admitted, now: at });
-    const refused = check((id, title) => { candidates.push({ id, title }); return false; });
+    const refused = check((id, title, conclusion) => { candidates.push({ id, title, conclusion }); return false; });
     if (refused) return out(refused);
     const admitted = new Set();
-    for (const { id, title } of candidates) {
+    for (const { id, title, conclusion } of candidates) {
       const jobs = await holdout.jobs(id, { allAttempts: true });
-      const expected = new Set(matrixFor(title, true).include.map(row => `run (${row.key})`));
-      const labels = jobs.map(j => jobLabel(j.name));
-      if (!jobs.length || labels.some(label => !label || (label.startsWith('run (') && !expected.has(label))))
+      if (!jobs.length) {
+        if (conclusion === 'cancelled' || conclusion === 'startup_failure') continue;
         return out('history_unavailable');
+      }
+      const expected = new Set(matrixFor(title, true).include.map(row => `run (${row.key})`));
+      for (const job of jobs) {
+        const label = jobLabel(job.name, job.conclusion);
+        if (!label || (job.conclusion !== 'skipped' && label.startsWith('run (') && !expected.has(label)))
+          return out('history_unavailable');
+      }
       if (admittedFromJobs(jobs)) admitted.add(id);
     }
     if (admitted.size && check(id => admitted.has(id))) return out('cap_reached');
 
     const sent = await holdout.dispatch({ sha, branch: request.branch, pr: '', mode: request.mode,
       tasks: request.tasks.join(','), trials: String(request.trials), baseline: 'false', request_id: request.requestId });
-    if (sent.status === 'dispatch_failed' && Number.isInteger(sent.http) && sent.http >= 100 && sent.http <= 599)
+    if (sent.status === 'dispatch_failed' && Number.isInteger(sent.http) && sent.http >= 400 && sent.http < 500)
       return out('dispatch_failed', `http: ${sent.http}`);
-    const unknown = () => out('dispatch_unknown', `sha: ${sha}`);
-    if (sent.status !== 'dispatched' || !positiveId(sent.runId)) return unknown();
 
-    // Keep the request slot until the next admission check can see the dispatch. After a POST, never suggest retrying.
+    // Keep the request slot while the dispatch becomes visible, even when the POST's response was lost.
+    const runId = sent.status === 'dispatched' && positiveId(sent.runId) ? sent.runId : null;
     const since = new Date(utcDayStart(at)).toISOString(), signal = AbortSignal.timeout(30000);
-    try {
-      for (let i = 0; i <= 10 && !signal.aborted; i++) {
-        if ((await holdout.runs(since, { signal })).some(r => r.id === sent.runId))
-          return out('dispatched', `sha: ${sha}`, `branch: ${request.branch}`, `run: ${sent.runId}`);
-        if (i < 10) await sleep(3000);
-      }
-    } catch { return unknown(); }
-    return unknown();
+    for (let i = 0; i <= 10 && !signal.aborted; i++) {
+      try {
+        const listed = await holdout.runs(since, { signal });
+        const found = listed.find(r => runId === null ? carriesId(r, request.requestId) : r.id === runId);
+        if (found && positiveId(found.id)) return out('dispatched', `sha: ${sha}`, `branch: ${request.branch}`, `run: ${found.id}`);
+      } catch { /* Retry the read within the deadline, never the POST. */ }
+      if (i < 10 && !signal.aborted) await sleep(3000);
+    }
+    return out('dispatch_unknown', `sha: ${sha}`);
   } catch (error) {
     return out(error instanceof RelayFailure && error.code === 'history_unavailable' ? 'history_unavailable' : 'relay_error');
   }
