@@ -114,9 +114,12 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
   const coreAgent = fs.existsSync(agentFile) ? fs.readFileSync(agentFile, 'utf8') : null;
   const rules = modelRules(run?.source, coreAgent);
   const pins = usesPinnedModels(rules) ? modelPins(run?.source, coreAgent) : null;
+  // Only the App fields the grade reads; one an older App lacks is left out, as it was.
+  const appTable = (table, columns) => trialRows(path.join(dir, 'data.db'), table, { columns, optional: true });
   const database = fs.existsSync(path.join(dir, 'data.db'))
-    ? { sessions: trialRows(path.join(dir, 'data.db'), 'sessions'), workspaces: trialRows(path.join(dir, 'data.db'), 'workspaces'),
-      projects: trialRows(path.join(dir, 'data.db'), 'projects') }
+    ? { sessions: appTable('sessions', ['id', 'agent', 'model', 'reasoning_effort', 'total_nano_aiu']),
+      workspaces: appTable('workspaces', ['session_id', 'project_id', 'creator_session_id']),
+      projects: appTable('projects', ['id', 'default_branch']) }
     : readJSON(path.join(dir, 'db-extract.json'));
   if (!database?.sessions) throw new Error('Missing session database evidence');
   const rootId = run?.rootId ?? database.sessions.find(s => s.agent === 'wintermute:wintermute-core')?.id;

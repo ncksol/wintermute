@@ -12,7 +12,7 @@ import { attemptSpend } from '../lib/retry.mjs';
 import { TRIAL_TASK_FIELDS } from '../lib/launch.mjs';
 import { readImagePin, pinnedIds } from '../lib/image.mjs';
 import { IMPORT_LIMITS } from '../lib/host-artifacts.mjs';
-import { TRIAL_DB_ROW_LIMIT, trialSessionCount } from '../lib/trial-output.mjs';
+import { TRIAL_DB_ROW_LIMIT, trialRows, trialSessionCount } from '../lib/trial-output.mjs';
 
 // The trial container owns everything it writes to /out. These cases plant what an agent could leave there and check
 // that the host process (run-host, grade) neither trusts nor writes through it. Docker is faked; nothing here needs it.
@@ -387,6 +387,27 @@ test('trial databases are read only from plain tables, and at most a capped numb
   assert.match(attemptSpend(big).reason, new RegExp(`sessions has more than ${TRIAL_DB_ROW_LIMIT} rows`));
   assert.throws(() => loadEvidence(big, TASK, TOOLS, { originGitDir: null }), /sessions has more than/);
   assert.throws(() => trialSessionCount(big), /sessions has more than/);
+
+  // A generated column runs the trial's SQL on every read, even with trusted_schema off.
+  const generated = path.join(tmp, 'generated');
+  fs.mkdirSync(generated);
+  const gen = new DatabaseSync(path.join(generated, 'data.db'));
+  gen.exec('CREATE TABLE sessions (id TEXT, agent TEXT, model TEXT, reasoning_effort TEXT, total_nano_aiu INTEGER, ' +
+    'padding BLOB AS (zeroblob(1048576))); CREATE TABLE workspaces (session_id TEXT, project_id TEXT, creator_session_id TEXT); ' +
+    "CREATE TABLE projects (id TEXT, default_branch TEXT); INSERT INTO sessions (id, total_nano_aiu) VALUES ('s1', 0)");
+  gen.close();
+  writeJSON(path.join(generated, 'run-result.json'), runResult());
+  assert.throws(() => loadEvidence(generated, TASK, TOOLS, { originGitDir: null }), /sessions has a generated or hidden column/);
+  assert.match(attemptSpend(generated).reason, /sessions has a generated or hidden column/);
+  assert.throws(() => trialSessionCount(generated), /sessions has a generated or hidden column/);
+
+  // Stored bytes are counted before any row is read.
+  const wide = path.join(tmp, 'wide');
+  fs.mkdirSync(wide);
+  sessionsDb(path.join(wide, 'data.db'), [{ id: 'x'.repeat(4096) }]);
+  assert.throws(() => trialRows(path.join(wide, 'data.db'), 'sessions', { bytes: 1024 }), /sessions holds more than 1024 bytes/);
+  assert.equal(trialRows(path.join(wide, 'data.db'), 'sessions', { columns: ['total_nano_aiu'], bytes: 1024 }).length, 1,
+    'only the selected columns count');
 }));
 
 test('session ids from trial evidence never become paths outside its session-state folder', () => withTmp(tmp => {
