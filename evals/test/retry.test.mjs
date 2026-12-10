@@ -9,6 +9,8 @@ import { ROOT } from '../lib/tasks.mjs';
 import { attemptSpend, retryDecision, trialCaps } from '../lib/retry.mjs';
 import { compare } from '../lib/statistics.mjs';
 import { readImagePin, pinnedIds } from '../lib/image.mjs';
+import { HOST_TIMEOUT_PAD_SECONDS } from '../lib/launch.mjs';
+import { pathToFileURL } from 'node:url';
 
 // An id of the pinned image (image-pin.json), as `docker image inspect` reports it: run-host runs no other image.
 const PINNED_ID = pinnedIds(readImagePin(ROOT)).at(-1);
@@ -225,15 +227,32 @@ fs.writeFileSync(path.join(out, 'run-result.json'), JSON.stringify({ reason: vio
     execFileSync('git', ['init', '-q', src]);
     git('add', '-A'); git('commit', '-qm', 'plugin');
     const root = path.join(tmp, 'results');
-    const host = (mode, runId) => spawnSync(process.execPath, ['--no-warnings', path.join(ROOT, 'scripts/run-host.mjs')], {
+    // Records the options of each trial's docker run, as run-host passes them to spawnSync.
+    const spy = path.join(tmp, 'spawn-spy.mjs');
+    fs.writeFileSync(spy, `import fs from 'node:fs';
+import cp from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+const spawnSync = cp.spawnSync;
+cp.spawnSync = (command, args, options) => {
+  if (command === 'docker' && args?.[0] === 'run' && args.some(a => a.endsWith(':/out:rw'))) {
+    fs.appendFileSync(process.env.SPAWN_SPY, JSON.stringify({ timeout: options?.timeout }) + '\\n');
+  }
+  return spawnSync(command, args, options);
+};
+syncBuiltinESMExports();
+`);
+    const spawns = runId => fs.readFileSync(path.join(tmp, `spawns-${runId}.jsonl`), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+    const host = (mode, runId) => spawnSync(process.execPath, ['--no-warnings', '--import', pathToFileURL(spy).href,
+      path.join(ROOT, 'scripts/run-host.mjs')], {
       encoding: 'utf8', env: { ...process.env, PATH: `${tmp}:${process.env.PATH}`, FAKE_MODE: mode,
         COPILOT_EVAL_PAT: 'github_pat_' + 'a'.repeat(75), EVAL_INPUT_SHA: git('rev-parse', 'HEAD'), PLUGIN_SOURCE: src,
         EVAL_RESULTS_ROOT: root, GITHUB_RUN_ID: runId, GITHUB_RUN_ATTEMPT: '1', GITHUB_OUTPUT: '', GITHUB_STEP_SUMMARY: '',
-        EVAL_TASK: 'smoke', EVAL_TRIAL: '1', EVAL_ARM: 'test', EVAL_PREFLIGHT: '', FAKE_VICTIM: path.join(tmp, 'victim') } });
+        EVAL_TASK: 'smoke', EVAL_TRIAL: '1', EVAL_ARM: 'test', EVAL_PREFLIGHT: '', FAKE_VICTIM: path.join(tmp, 'victim'),
+        SPAWN_SPY: path.join(tmp, `spawns-${runId}.jsonl`) } });
     fs.writeFileSync(path.join(tmp, 'victim'), 'untouched');
     const read = (runId, trial, file) => JSON.parse(fs.readFileSync(path.join(root, `${runId}-1`, trial, file), 'utf8'));
 
-    check({ host, read, root, plugin: path.join(src, 'plugin'), tmp, oracle });
+    check({ host, read, root, plugin: path.join(src, 'plugin'), tmp, oracle, spawns });
   } finally {
     if (ownOracle) fs.rmSync(oracle, { force: true });
     // Other test files run in parallel and may have their own oracle results in the folder: remove it only if empty.
@@ -245,7 +264,7 @@ fs.writeFileSync(path.join(out, 'run-result.json'), JSON.stringify({ reason: vio
   }
 }
 
-test('the host retries an infra stop once with the shared caps and keeps both attempts; unknown spend is not retried', () => withHost(({ host, read, root, tmp, oracle }) => {
+test('the host retries an infra stop once with the shared caps and keeps both attempts; unknown spend is not retried', () => withHost(({ host, read, root, tmp, oracle, spawns }) => {
     const run = host('spent', '30001');
     assert.equal(run.status, 1, run.stderr);
     const first = read('30001', 'test-smoke-1', 'results.json'), second = read('30001', 'test-smoke-1-retry', 'results.json');
@@ -260,6 +279,9 @@ test('the host retries an infra stop once with the shared caps and keeps both at
     const used = 2700 - retryCaps.timeoutSeconds;
     assert.ok(used >= 1 && used <= 60, `the retry's time cap left ${retryCaps.timeoutSeconds} s`);
     assert.deepEqual(read('30001', 'test-smoke-1-retry', 'caps-seen.json'), { attempt: 2, caps: { budgetUsd: 13, timeoutSeconds: 2700 - used } });
+    // Each attempt's Docker run is stopped at its own caps' time plus the pad: the retry's are the reduced ones.
+    assert.deepEqual(spawns('30001').map(s => s.timeout), [(2700 + HOST_TIMEOUT_PAD_SECONDS) * 1000,
+      (2700 - used + HOST_TIMEOUT_PAD_SECONDS) * 1000]);
     assert.deepEqual([first.attempt.number, first.attempt.final, first.attempt.retry, first.attempt.countedUsd], [1, false, 'test-smoke-1-retry', 2]);
     assert.deepEqual([second.attempt.number, second.attempt.final, second.attempt.retryOf], [2, true, 'test-smoke-1']);
     assert.deepEqual(second.attempt.previous, { trial: 'test-smoke-1', status: 'infra_error', termination: 'infra_error',
