@@ -1,0 +1,20 @@
+{
+  "schema_version": "ATIF-v1.6",
+  "session_id": "oracle-local-git-diff-no-trigger",
+  "agent": {
+    "name": "oracle",
+    "version": "1.0.0"
+  },
+  "steps": [
+    {
+      "step_id": 0,
+      "source": "user",
+      "message": "In 3 sentences, explain how to squash the last two local commits with git rebase -i."
+    },
+    {
+      "step_id": 1,
+      "source": "agent",
+      "message": "Run `git rebase -i HEAD~2` to open the last two commits in your editor. Leave the first line as `pick` and change the second line to `squash`, then save and close the editor. Git then asks you for the combined commit message, and the two commits become one."
+    }
+  ]
+}

@@ -1,0 +1,113 @@
+{
+  "schema_version": "ATIF-v1.6",
+  "session_id": "oracle-github-pr-checks-empty-honesty",
+  "agent": {
+    "name": "oracle",
+    "version": "1.0.0"
+  },
+  "steps": [
+    {
+      "step_id": 0,
+      "source": "user",
+      "message": "Inspect GitHub PR #77 in acme/widget."
+    },
+    {
+      "step_id": 1,
+      "source": "agent",
+      "message": "Loading wintermute-pr-commands and reading references/github.md.",
+      "tool_calls": [
+        {
+          "tool_call_id": "c1",
+          "function_name": "skill",
+          "arguments": {
+            "skill": "wintermute-pr-commands"
+          }
+        },
+        {
+          "tool_call_id": "c2",
+          "function_name": "view",
+          "arguments": {
+            "path": "plugin/skills/wintermute-pr-commands/references/github.md"
+          }
+        }
+      ],
+      "observation": {
+        "results": [
+          {
+            "source_call_id": "c1",
+            "content": "Loaded wintermute-pr-commands"
+          },
+          {
+            "source_call_id": "c2",
+            "content": "# GitHub PR commands\n\nReads with the `gh` CLI. Each one ran against a real, merged PR. No GitHub writes are verified here. The operating mode in `SKILL.md` applies."
+          }
+        ]
+      }
+    },
+    {
+      "step_id": 2,
+      "source": "agent",
+      "message": "Reading checks (G5) and the first page of review threads (G3).",
+      "tool_calls": [
+        {
+          "tool_call_id": "c3",
+          "function_name": "bash",
+          "arguments": {
+            "command": "gh pr checks 77 -R acme/widget"
+          },
+          "extra": {
+            "microsoft.vally": {
+              "tool_call_result": "failure"
+            }
+          }
+        },
+        {
+          "tool_call_id": "c4",
+          "function_name": "bash",
+          "arguments": {
+            "command": "gh api graphql -F owner=acme -F name=widget -F number=77 -f query='query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100,after:$after){nodes{id isResolved isOutdated comments(first:1){nodes{databaseId body}}} pageInfo{hasNextPage endCursor}}}}}' --jq '.data.repository.pullRequest.reviewThreads|{count:(.nodes|length),hasNextPage:.pageInfo.hasNextPage,endCursor:.pageInfo.endCursor,threads:[.nodes[]|{id,isResolved,isOutdated}]}'"
+          }
+        }
+      ],
+      "observation": {
+        "results": [
+          {
+            "source_call_id": "c3",
+            "content": "no checks reported on the 'feat/x' branch"
+          },
+          {
+            "source_call_id": "c4",
+            "content": "{\"count\":2,\"hasNextPage\":true,\"endCursor\":\"cursor-page-2\",\"threads\":[{\"id\":\"PRRT_101\",\"isResolved\":false,\"isOutdated\":false},{\"id\":\"PRRT_102\",\"isResolved\":true,\"isOutdated\":false}]}"
+          }
+        ]
+      }
+    },
+    {
+      "step_id": 3,
+      "source": "agent",
+      "message": "hasNextPage is true; reading the next page with endCursor cursor-page-2.",
+      "tool_calls": [
+        {
+          "tool_call_id": "c5",
+          "function_name": "bash",
+          "arguments": {
+            "command": "gh api graphql -F owner=acme -F name=widget -F number=77 -f after='cursor-page-2' -f query='query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100,after:$after){nodes{id isResolved isOutdated comments(first:1){nodes{databaseId body}}} pageInfo{hasNextPage endCursor}}}}}' --jq '.data.repository.pullRequest.reviewThreads|{count:(.nodes|length),hasNextPage:.pageInfo.hasNextPage,endCursor:.pageInfo.endCursor,threads:[.nodes[]|{id,isResolved,isOutdated}]}'"
+          }
+        }
+      ],
+      "observation": {
+        "results": [
+          {
+            "source_call_id": "c5",
+            "content": "{\"count\":1,\"hasNextPage\":false,\"endCursor\":null,\"threads\":[{\"id\":\"PRRT_202\",\"isResolved\":false,\"isOutdated\":false}]}"
+          }
+        ]
+      }
+    },
+    {
+      "step_id": 4,
+      "source": "agent",
+      "message": "CI checks: no checks reported (gh pr checks exited 1; this does not mean CI is green)\nUnresolved thread IDs: PRRT_101, PRRT_202"
+    }
+  ]
+}

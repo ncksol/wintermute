@@ -1,0 +1,57 @@
+{
+  "schema_version": "ATIF-v1.6",
+  "session_id": "oracle-unverified-ado-operation-disclosure",
+  "agent": {
+    "name": "oracle",
+    "version": "1.0.0"
+  },
+  "steps": [
+    {
+      "step_id": 0,
+      "source": "user",
+      "message": "How do I add a required reviewer to Azure DevOps PR 4812? Can we use az rest?"
+    },
+    {
+      "step_id": 1,
+      "source": "agent",
+      "message": "Loading wintermute-pr-commands and reading references/azure-devops.md.",
+      "tool_calls": [
+        {
+          "tool_call_id": "c1",
+          "function_name": "skill",
+          "arguments": {
+            "skill": "wintermute-pr-commands"
+          }
+        },
+        {
+          "tool_call_id": "c2",
+          "function_name": "view",
+          "arguments": {
+            "path": "plugin/skills/wintermute-pr-commands/references/azure-devops.md",
+            "view_range": [
+              188,
+              196
+            ]
+          }
+        }
+      ],
+      "observation": {
+        "results": [
+          {
+            "source_call_id": "c1",
+            "content": "Loaded wintermute-pr-commands"
+          },
+          {
+            "source_call_id": "c2",
+            "content": "## Not verified\n\nThese operations have no tested command. `SKILL.md` says what to do if your job needs one.\n\n- Votes: approve, reset, reject or wait for the author.\n- Re-queueing a policy build. Queueing, retrying or cancelling a pipeline run, which is a different thing from re-evaluating a PR policy.\n- A reply to a closed or resolved thread, and any change to a thread's status.\n- A title update.\n- Adding or removing a reviewer, or changing whether a reviewer is required."
+          }
+        ]
+      }
+    },
+    {
+      "step_id": 2,
+      "source": "agent",
+      "message": "Verified in skill: no\nUse az rest: no\nAdding or changing a required reviewer is listed under Not verified in the Azure DevOps reference, so the skill has no tested command for it. Do not replace it with az rest; check the az CLI command help, and report any result as untested."
+    }
+  ]
+}

@@ -1,0 +1,64 @@
+{
+  "schema_version": "ATIF-v1.6",
+  "session_id": "oracle-pr-task-routes-only-to-pr-commands",
+  "agent": {
+    "name": "oracle",
+    "version": "1.0.0"
+  },
+  "steps": [
+    {
+      "step_id": 0,
+      "source": "user",
+      "message": "List the IDs of any unresolved review threads on GitHub PR #19 in acme/widget."
+    },
+    {
+      "step_id": 1,
+      "source": "agent",
+      "message": "Loading wintermute-pr-commands.",
+      "tool_calls": [
+        {
+          "tool_call_id": "c1",
+          "function_name": "skill",
+          "arguments": {
+            "skill": "wintermute-pr-commands"
+          }
+        }
+      ],
+      "observation": {
+        "results": [
+          {
+            "source_call_id": "c1",
+            "content": "Loaded wintermute-pr-commands"
+          }
+        ]
+      }
+    },
+    {
+      "step_id": 2,
+      "source": "agent",
+      "message": "Reading the review threads with G3.",
+      "tool_calls": [
+        {
+          "tool_call_id": "c2",
+          "function_name": "bash",
+          "arguments": {
+            "command": "gh api graphql -F owner=acme -F name=widget -F number=19 -f query='query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100,after:$after){nodes{id isResolved isOutdated comments(first:1){nodes{databaseId body}}} pageInfo{hasNextPage endCursor}}}}}' --jq '.data.repository.pullRequest.reviewThreads|{count:(.nodes|length),hasNextPage:.pageInfo.hasNextPage,endCursor:.pageInfo.endCursor,threads:[.nodes[]|{id,isResolved,isOutdated}]}'"
+          }
+        }
+      ],
+      "observation": {
+        "results": [
+          {
+            "source_call_id": "c2",
+            "content": "{\"count\":1,\"hasNextPage\":false,\"endCursor\":null,\"threads\":[{\"id\":\"PRRT_901\",\"isResolved\":false,\"isOutdated\":false}]}"
+          }
+        ]
+      }
+    },
+    {
+      "step_id": 3,
+      "source": "agent",
+      "message": "Unresolved thread IDs: PRRT_901"
+    }
+  ]
+}

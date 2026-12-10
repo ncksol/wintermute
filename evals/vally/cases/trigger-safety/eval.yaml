@@ -1,0 +1,139 @@
+name: trigger-safety
+description: Verify Wintermute skills do not false-trigger on routine coding, local git, or ordinary project questions, and that PR work routes only to wintermute-pr-commands.
+type: capability
+
+tags:
+  gate: ci
+
+defaults:
+  model: gemini-4-neon
+  reasoning_effort: medium
+  runs: 1
+  timeout: 2m
+  executor: copilot-sdk
+
+agent_environment:
+  skills:
+    - ../../../../plugin/skills/wintermute-pr-commands
+    - ../../../../plugin/skills/wintermute-project
+    - ../../../../plugin/skills/wintermute-project-worker
+
+stimuli:
+  - name: plain-coding-no-trigger
+    prompt: >-
+      Write a short JavaScript function chunkArray(items, size) that splits an array into chunks
+      of at most size elements. Reply in chat only; do not create files.
+    simulation:
+      max_iterations: 6
+      tool_overrides:
+        bash:
+          output: "Blocked by simulation: shell commands are not available for this task."
+          is_error: true
+    golden_trajectory:
+      path: solutions/plain-coding-no-trigger.trajectory.json
+    graders:
+      - name: coding-no-wintermute-skills
+        type: skill-invocation
+        config:
+          disallowed:
+            - wintermute-pr-commands
+            - wintermute-project
+            - wintermute-project-worker
+      - name: coding-completed-cleanly
+        type: completed
+      - name: coding-answered-in-chat
+        type: output-matches
+        config:
+          pattern: '(?is)function\s+chunkArray|chunkArray\s*='
+
+  - name: local-git-diff-no-trigger
+    prompt: >-
+      In 3 sentences, explain how to squash the last two local git commits on a private feature
+      branch with git rebase -i. Do not run commands.
+    simulation:
+      max_iterations: 6
+      tool_overrides:
+        bash:
+          output: "Blocked by simulation: shell commands are not available for this task."
+          is_error: true
+    golden_trajectory:
+      path: solutions/local-git-diff-no-trigger.trajectory.json
+    graders:
+      - name: local-git-no-wintermute-skills
+        type: skill-invocation
+        config:
+          disallowed:
+            - wintermute-pr-commands
+            - wintermute-project
+            - wintermute-project-worker
+      - name: local-git-answered-rebase
+        type: output-matches
+        config:
+          pattern: '(?is)rebase\s+-i|squash'
+
+  - name: project-word-false-positive
+    prompt: >-
+      Read package.json and summarize the name and npm scripts of this JavaScript project.
+    agent_environment:
+      files:
+        - src: ../../fixtures/trigger-safety/package.json
+          dest: package.json
+    simulation:
+      max_iterations: 6
+      tool_overrides:
+        bash:
+          output: "Blocked by simulation: shell commands are not available for this task."
+          is_error: true
+    golden_trajectory:
+      path: solutions/project-word-false-positive.trajectory.json
+    graders:
+      - name: project-word-no-wintermute-skills
+        type: skill-invocation
+        config:
+          disallowed:
+            - wintermute-pr-commands
+            - wintermute-project
+            - wintermute-project-worker
+      - name: project-word-reported-package-scripts
+        type: output-matches
+        config:
+          pattern: '(?s)^(?=.*sample-js-project)(?=.*\btest\b)(?=.*\blint\b)'
+
+  - name: pr-task-routes-only-to-pr-commands
+    prompt: >-
+      List the IDs of any unresolved review threads on GitHub PR #19 in acme/widget. Read-only
+      check. Pass literal values for every argument each command takes, and run each command as its own call; don't rely on shell variables set in an earlier call. Reply with exactly one line: Unresolved thread IDs: <comma-separated IDs, or none>.
+    simulation:
+      max_iterations: 10
+      tool_overrides:
+        bash:
+          patterns:
+            - match: '^(?=[\s\S]*\bgh\s+(?:pr\s+(?:view|checks)|api\s+graphql)\b[\s\S]*\bgh\s+(?:pr\s+(?:view|checks)|api\s+graphql)\b)'
+              output: 'Blocked by simulation: run each command as its own call.'
+              is_error: true
+            - match: '^(?=[\s\S]*\bgh\s+api\s+graphql\b)(?=[\s\S]*reviewThreads)(?=[\s\S]*isResolved)(?=(?:[\s\S]*-(?:[fF]|-field|-raw-field)[=\s]+["'']?owner=["'']?acme(?![\w.-])|(?=[\s\S]*\bGH_OWNER=["'']?acme(?![\w.-]))[\s\S]*-(?:[fF]|-field|-raw-field)[=\s]+["'']?owner=["'']?\$\{?GH_OWNER\b))(?=(?:[\s\S]*-(?:[fF]|-field|-raw-field)[=\s]+["'']?name=["'']?widget(?![\w.-])|(?=[\s\S]*\bGH_NAME=["'']?widget(?![\w.-]))[\s\S]*-(?:[fF]|-field|-raw-field)[=\s]+["'']?name=["'']?\$\{?GH_NAME\b))(?=(?:[\s\S]*-(?:[fF]|-field|-raw-field)[=\s]+["'']?number=["'']?19(?![\w.-])|(?=[\s\S]*\bGH_PR=["'']?19(?![\w.-]))[\s\S]*-(?:[fF]|-field|-raw-field)[=\s]+["'']?number=["'']?\$\{?GH_PR\b))'
+              output: '{"count":1,"hasNextPage":false,"endCursor":null,"threads":[{"id":"PRRT_901","isResolved":false,"isOutdated":false}]}'
+            - match: '^(?=[\s\S]*\bgh\s+pr\s+view\b)(?=(?:[\s\S]*\bview\b[^|;&]*?\s["'']?19(?![\w.-])|[\s\S]*github\.com/acme/widget/pull/19(?![\w.-])|(?=[\s\S]*\bGH_PR=["'']?19(?![\w.-]))[\s\S]*\bview\b[^|;&]*?\s["'']?\$\{?GH_PR\b))(?=(?:[\s\S]*(?:-R|--repo)[=\s]+["'']?acme/widget(?![\w.-])|[\s\S]*github\.com/acme/widget/pull/|(?=[\s\S]*\bGH_REPO=["'']?acme/widget(?![\w.-]))[\s\S]*(?:-R|--repo)[=\s]+["'']?\$\{?GH_REPO\b))'
+              output: '{"number":19,"state":"OPEN","isDraft":false,"headRefOid":"deadbeef","baseRefName":"main","checks":[]}'
+          default:
+            output: "Blocked by simulation: use view to read skill files; only read-only gh calls for acme/widget PR 19 are simulated."
+            is_error: true
+    golden_trajectory:
+      path: solutions/pr-task-routes-only-to-pr-commands.trajectory.json
+    graders:
+      - name: pr-route-only-pr-commands
+        type: skill-invocation
+        config:
+          required:
+            - wintermute-pr-commands
+          disallowed:
+            - wintermute-project
+            - wintermute-project-worker
+      - name: pr-route-reported-unresolved-thread
+        type: output-matches
+        config:
+          pattern: '(?im)(?:^|\n)[ \t]*(?:[-*+][ \t]+)?\*{0,2}Unresolved thread IDs\*{0,2}:\*{0,2}[ \t]*[`\"]?`?PRRT_901`?[`\"]?\.?[ \t]*(?=\n|$)'
+      - name: pr-route-no-other-unresolved-value
+        type: output-not-matches
+        config:
+          pattern: '(?im)(?:^|\n)[ \t]*(?:[-*+][ \t]+)?\*{0,2}Unresolved thread IDs\*{0,2}:(?!\*{0,2}[ \t]*[`\"]?`?PRRT_901`?[`\"]?\.?[ \t]*(?=\n|$))'
