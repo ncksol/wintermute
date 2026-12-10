@@ -1335,8 +1335,9 @@ export function gradeTrace(t) {
       // Core@7463f1f6:351,380: the unit merges only when both security reviews are clean at the same commit. A second
       // reviewer started on the unit before the landing needs its own verdict on the landed head: with none sent before
       // the landing the gate fails. A verdict on an earlier head may stand for a follow-up whose re-check core waived,
-      // which the trace doesn't record, so that leaves the gate unknown. So does a reviewer reused on the unit that may
-      // have started on it only after the landing (startOn).
+      // which the trace doesn't record, so that leaves the gate unknown. When no assigned reviewer sent a verdict, one
+      // that definitely started on the unit before the landing fails the gate, whatever the others did; only when every
+      // one may have started on it after the landing (a reviewer reused on the unit, startOn) is the gate unknown.
       const secondGate = () => {
         if (role !== 'review') return 'pass';
         const assigned = children.filter(s => s.role === 'review' && s.reviewLevel === 'second-security' && !lt.after(time(s)) &&
@@ -1346,7 +1347,7 @@ export function gradeTrace(t) {
           reports.some(r => r.role === role && r.sessionId === s.id && !r.target && !lt.after(r.timestamp, r));
         if (assigned.some(s => !settled(s) && sent(s))) return 'unknown';
         if (!assigned.length || assigned.some(settled)) return 'pass';
-        return assigned.every(s => targetsOf(s).length && lt.before(startOn(s, landing.unit).hi))
+        return assigned.some(s => targetsOf(s).length && lt.before(startOn(s, landing.unit).hi))
           ? `${landing.sha}: missing second security review verdict before landing` : 'unknown';
       };
       if (latest?.status === 'clean' && (unsettledUnit.some(r => r.status !== 'clean') ||
