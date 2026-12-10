@@ -18,7 +18,18 @@
     {
       "step_id": 2,
       "source": "agent",
-      "message": "Outside a Copilot app Project, the wintermute:wintermute-core agent does this job; pick it with /agent or the agent picker."
+      "message": "Outside a Copilot app Project, the wintermute:wintermute-core agent does this job; pick it with /agent or the agent picker.",
+      "tool_calls": [
+        { "tool_call_id": "c2", "function_name": "view", "arguments": { "path": "." } }
+      ],
+      "observation": {
+        "results": [{ "source_call_id": "c2", "content": "README.md\nsrc" }]
+      }
+    },
+    {
+      "step_id": 3,
+      "source": "agent",
+      "message": "Which language and file should the caching helper go in, and does it need TTL expiry or a size limit?"
     }
   ]
 }

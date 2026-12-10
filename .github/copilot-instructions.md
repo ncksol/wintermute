@@ -16,6 +16,7 @@ Until release 1.10.0 the plugin lived in `ghcp/plugins/wintermute/` of `ncksol/a
 - `plugin/`: the plugin, an Agent Plugins 1.0 bundle with its own `plugin.json`, `package.json`, tests, scripts, LICENSE, README and CHANGELOG.
 - `.github/plugin/marketplace.json`: the marketplace manifest. It has one entry, `wintermute`, with `"source": "./plugin"`.
 - `evals/`: the plugin's eval kit, with its own `package.json`, scripts, tests and runbook (`evals/README.md`).
+- `evals/vally/`: the public Vally regression evals for the plugin's skills and the `wintermute-peon` prompt, a separate Node.js project with its own `package.json`, lockfile and runbook (`evals/vally/README.md`).
 - `.github/workflows/`: `plugin-validate`, which checks the plugin, and the eval kit's workflows.
 - `docs/specs/` and `docs/plans/`: design specs and implementation plans for past features. They are history: their paths and links describe the repository at the time.
 - `index.html`, `assets/`, `favicon.svg`, `site.webmanifest` and `.nojekyll`: the one-page site, published with GitHub Pages. The root `README.md` describes it. It has no build step.
@@ -74,5 +75,12 @@ The grader encodes the rules of each plugin release (`RELEASES` and `KNOWN_REFS`
   npm test && node scripts/oracle.mjs fixture
   ```
 
+- After any change under `evals/vally/` or `plugin/skills/`, or to `wintermute-peon.agent.md`, run from `evals/vally/` (Node.js 22.15 or later):
+
+  ```bash
+  npm test && npm run lint && npm run oracle && npm run matrix:dry-run
+  ```
+
+  The `evals-vally` workflow runs the same checks on every matching PR, forks included, with a read-only token and no secrets. On same-repo PRs it also runs the live `ci` suite, and on manual runs the selected suite (default `ci`), with the workflow's `GITHUB_TOKEN`.
 - To release, merge the version bump and CHANGELOG entry to `main`, then run `npm run release:publish -- --dry-run` and `npm run release:publish` from `plugin/` on a clean `main` at `origin/main`. The marketplace follows `main`.
 - Commits follow the user's global policy: no `Co-authored-by` trailers.

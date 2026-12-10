@@ -1,0 +1,127 @@
+# Fast public Vally regression evals for Wintermute skills and wintermute-peon prompt rules.
+# Static checks (unit tests, strict lint, positive + negative oracles) run on every matching PR,
+# forks included. Live model runs execute only on same-repo PRs and workflow_dispatch, with
+# separate job permissions so the model job never holds pull-requests: write.
+name: evals-vally
+
+on:
+  pull_request:
+    paths:
+      - plugin/skills/**
+      - plugin/com.github.copilot/agents/wintermute-peon.agent.md
+      - evals/vally/**
+      - .github/workflows/evals-vally.yml
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: Named suite from evals/vally/.vally.yaml
+        type: choice
+        options:
+          - ci
+          - skills-only
+          - pr-commands
+          - project-guards
+          - trigger-safety
+          - peon-rules
+          - quarantine
+          - all
+        default: ci
+      model:
+        description: Optional model override (empty uses spec default gemini-4-neon)
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: evals/vally
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 22.23.5
+          cache: npm
+          cache-dependency-path: evals/vally/package-lock.json
+      - name: Install pinned Vally CLI
+        run: npm ci
+      - name: Grader and helper unit tests
+        run: npm test
+      - name: Strict Vally lint (skills and eval specs)
+        run: npm run lint
+      - name: Positive and negative oracle checks
+        run: npm run oracle
+      - name: Experiment manifest dry run
+        run: npm run matrix:dry-run
+
+  eval-lint:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: github/evals-action@4c44624fb32c72885e55c92d3eda3d557fb04ec2 # v0.2.5
+        with:
+          command: lint
+          working-directory: evals/vally
+          vally-version: '0.22.0'
+          report-id: vally-regression
+
+  eval-run:
+    needs: [validate, eval-lint]
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      copilot-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: github/evals-action@4c44624fb32c72885e55c92d3eda3d557fb04ec2 # v0.2.5
+        with:
+          command: run
+          working-directory: evals/vally
+          suite: ${{ inputs.suite || 'ci' }}
+          model: ${{ inputs.model || '' }}
+          vally-version: '0.22.0'
+          copilot-token: ${{ github.token }}
+          max-retries: 0
+          # Concurrent stimuli share one Copilot client, and Vally force-stops it when one
+          # session is slow to close, which disconnects the others. Run them one at a time.
+          workers: 1
+          report-id: vally-regression
+
+  eval-report:
+    needs: [eval-lint, eval-run]
+    if: always() && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: write
+    concurrency:
+      # github/evals-action requires this exact group to serialize PR comment updates.
+      group: evals-${{ github.workflow_ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: github/evals-action@4c44624fb32c72885e55c92d3eda3d557fb04ec2 # v0.2.5
+        with:
+          command: report
+          report-id: vally-regression
