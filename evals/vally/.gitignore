@@ -1,0 +1,6 @@
+node_modules/
+vally-results/
+vally-experiment-results/
+*.db
+*.db-wal
+*.db-shm

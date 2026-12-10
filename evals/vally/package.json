@@ -1,0 +1,20 @@
+{
+  "name": "wintermute-vally-evals",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.15.0" },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "lint": "vally lint ../../plugin/skills -e cases --strict",
+    "lint:skills": "vally lint ../../plugin/skills --strict",
+    "oracle": "node scripts/run-oracle.mjs",
+    "eval": "vally eval --suite ci",
+    "eval:skills": "vally eval --suite skills-only",
+    "matrix": "vally experiment run experiments/model-matrix.experiment.yaml",
+    "matrix:dry-run": "vally experiment run experiments/model-matrix.experiment.yaml --dry-run",
+    "serve": "vally serve ./vally-results"
+  },
+  "devDependencies": {
+    "@microsoft/vally-cli": "0.22.0"
+  }
+}
