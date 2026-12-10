@@ -34,6 +34,7 @@ export const COMPARISON_CODES = freeze(['not_run', 'baseline_mismatch', 'not_com
 export const NOT_COMPARABLE_REASONS = freeze(['keys_mismatch', 'identity_mismatch', 'scoring_mismatch', 'invalid_rows']);
 export const PUBLISH_CODES = freeze(['published', 'results_push_failed']);
 export const COMMENT_CODES = freeze(['posted', 'no_target', 'comment_failed']);
+export const KIT_STATES = freeze(['same', 'differs', 'unknown']);
 
 export const ATTEMPT_STATUSES = freeze(['complete', 'failed', 'infra_error', 'credential_missing']);
 export const TERMINATIONS = freeze(['done', 'infra_error', 'budget', 'budget_unknown', 'credential_missing', 'human_wait',
@@ -43,12 +44,17 @@ export const TRACE_CHECK_STATUSES = freeze(['pass', 'fail', 'incomplete']);
 export const CREDENTIAL_TYPES = freeze(['fine-grained-pat', 'absent']);
 export const INFRA_CLASSES = freeze(['account_gate']);
 
-export const SCHEMAS = freeze({ gate: 'wintermute-eval/gate@1', trial: 'wintermute-eval/trial@1',
-  check: 'wintermute-eval/check@1', run: 'wintermute-eval/run@1', baseline: 'wintermute-eval/baseline@1',
-  rejection: 'wintermute-eval/rejection@1' });
+export const SCHEMAS = freeze({ gate: 'wintermute-eval/gate@2', trial: 'wintermute-eval/trial@1',
+  check: 'wintermute-eval/check@1', run: 'wintermute-eval/run@2', baseline: 'wintermute-eval/baseline@1',
+  rejection: 'wintermute-eval/rejection@2' });
 
 export const PATTERNS = freeze({
   sha: /^[0-9a-f]{40}$/,
+  // A branch of ncksol/wintermute the relay and the gate accept: no HEAD, no `..`, `//`, trailing `/` or `.lock`, a
+  // letter or digit first, at most 80 characters. `git check-ref-format` runs on it as well before any Git call uses it.
+  branch: /^(?!HEAD$)(?!.*\.\.)(?!.*\/\/)(?!.*\/$)(?!.*\.lock$)[A-Za-z0-9][A-Za-z0-9._/-]{0,79}$/,
+  // The relay's request id, chosen by the requester and unique for 30 days.
+  requestId: /^[a-z0-9][a-z0-9-]{7,39}$/,
   runId: /^[1-9][0-9]{0,19}$/,
   // One task-id grammar for the gate, staging, the oracle, the records and the report: lowercase words joined by
   // single hyphens, at most 63 characters, never the public fixture.

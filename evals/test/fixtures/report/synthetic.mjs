@@ -10,9 +10,11 @@ export const tasks = ['smoke', 'roman-duration'];
 export const checkNames = ['image_pull', 'image_config', 'image_mismatch_refused', 'network_host', 'network_container',
   'network_ipv6', 'memory', 'markers', 'oracle', 'credential_plumbing', 'disk'];
 
-export function gate({ mode = 'trials', baseline = false, pr = null, trials = 1, selected = tasks } = {}) {
-  return { schema: 'wintermute-eval/gate@1', ok: true, code: 'accepted', inputs: { sha, pr, mode, tasks: selected,
-    trials, baseline }, sha: { onMain: true, pr: null }, pin: { sha: pinSha, onMain: true, pr: null },
+export function gate({ mode = 'trials', baseline = false, pr = null, trials = 1, selected = tasks, branch = null,
+  requestId = null } = {}) {
+  return { schema: 'wintermute-eval/gate@2', ok: true, code: 'accepted', inputs: { sha, pr, branch, requestId, mode,
+    tasks: selected, trials, baseline }, sha: { onMain: true, pr: null, branch: null },
+    pin: { sha: pinSha, onMain: true, pr: null, branch: null },
     keys: mode === 'check' ? ['check'] : selected.flatMap(t => Array.from({ length: trials }, (_, i) => `${t}_${i + 1}`)),
     comment: pr === null ? { kind: 'issue', number: 42 } : { kind: 'pr', number: pr } };
 }

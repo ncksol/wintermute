@@ -10,7 +10,7 @@ const cli = fileURLToPath(new URL('../scripts/report.mjs', import.meta.url));
 const run = (args, env) => spawnSync(process.execPath, [cli, ...args], { env, encoding: 'utf8' });
 function rejected(code = 'head_mismatch', pr = 17) {
   const g = gate({ pr });
-  g.ok = false; g.code = code; g.keys = []; g.sha = { onMain: null, pr: null };
+  g.ok = false; g.code = code; g.keys = []; g.sha = { onMain: null, pr: null, branch: null };
   return g;
 }
 function rejectionText(code, input, pr) {
@@ -40,8 +40,8 @@ test('reject writes exactly the fixed template without a holdout, artifact, resu
     assert.equal(fs.readFileSync(path.join(f.out, 'comment.md'), 'utf8'), expected);
     assert.ok(fs.readFileSync(env.GITHUB_STEP_SUMMARY, 'utf8').endsWith(expected));
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(f.out, 'rejection.json'))), {
-      schema: 'wintermute-eval/rejection@1', runId, runAttempt: 2, code, inputSha: g.inputs.sha,
-      pr: g.inputs.pr, pinSha, comment: g.comment });
+      schema: 'wintermute-eval/rejection@2', runId, runAttempt: 2, code, inputSha: g.inputs.sha,
+      pr: g.inputs.pr, branch: null, requestId: null, pinSha, comment: g.comment });
     assert.ok(!fs.existsSync(path.join(f.out, 'run.json')));
   }
 });
@@ -53,7 +53,8 @@ test('missing gate, silent codes, unproven pin and invalid values write nothing 
     env => { env.EVAL_SERVER_URL = 'https://other.invalid'; }, env => { env.EVAL_RUN_ID = 'bad\n'; },
     ...[g => { g.code = 'gate_error'; }, g => { g.code = 'pin_not_allowed'; }, g => { g.pin.onMain = false; },
       g => { g.inputs.sha = '@name'; }, g => { g.comment.number = '123'; }, g => { g.inputs.pr = 0; },
-      g => { g.unknown = 'unknown'; }].map(change => env => {
+      g => { g.unknown = 'unknown'; }, g => { g.pin.branch = 'bad..name'; }, g => { g.inputs.requestId = 'BAD'; }]
+      .map(change => env => {
         const g = rejected(); change(g); env.EVAL_GATE = JSON.stringify(g);
       })]) {
     const env = environment(rejected()); edit(env);

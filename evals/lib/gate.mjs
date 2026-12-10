@@ -4,9 +4,9 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { PATTERNS, REJECTION_CODES, SCHEMAS } from './eval-run-codes.mjs';
 
-// eval-run's gate validates the dispatch inputs and proves that the commit under
-// test and the pinned eval-run commit are each on main, or the head of an open ncksol/wintermute PR, before the run job
-// gets a secret or the hidden files. It runs pinned code only and never runs or checks out the commit under test.
+// eval-run's gate validates the dispatch inputs and proves that the commit under test and the pinned eval-run commit are
+// each on main, the head of an open ncksol/wintermute PR, or the current head of a ncksol/wintermute branch, before the
+// run job gets a secret or the hidden files. It runs pinned code only and never runs or checks out the commit under test.
 // `recheck` repeats the proof at the start of each run job, and the pin's proof in the report job, so that a queued
 // job or a rerun never acts on a decision that has gone stale.
 
@@ -15,20 +15,31 @@ export const REPO_URL = `https://github.com/${REPO}`;
 const PR_NUMBER = /^[1-9][0-9]{0,8}$/;
 const MAX_TASKS = 10, MAX_PR_PAGES = 50;
 
+export function parseTasks(text) {
+  const list = String(text ?? '').split(',').map(t => t.trim());
+  return list.length >= 1 && list.length <= MAX_TASKS && list.every(t => PATTERNS.task.test(t)) &&
+    new Set(list).size === list.length ? list : null;
+}
+
 // Each input is validated alone; an invalid one is null in the gate record and is never echoed.
 export function parseInputs(env) {
   const raw = name => env[`EVAL_INPUT_${name}`] ?? '';
+  const optional = (name, pattern) => {
+    const text = raw(name).trim();
+    return text === '' ? null : pattern.test(text) ? text : undefined;
+  };
   const sha = PATTERNS.sha.test(raw('SHA')) ? raw('SHA') : null;
   const prText = raw('PR').trim();
   const pr = prText === '' ? null : PR_NUMBER.test(prText) ? Number(prText) : undefined;
+  const branch = optional('BRANCH', PATTERNS.branch), requestId = optional('REQUEST_ID', PATTERNS.requestId);
   const mode = ['check', 'trials'].includes(raw('MODE')) ? raw('MODE') : null;
-  const list = raw('TASKS').split(',').map(t => t.trim());
-  const tasks = list.length >= 1 && list.length <= MAX_TASKS && list.every(t => PATTERNS.task.test(t)) &&
-    new Set(list).size === list.length ? list : null;
+  const tasks = parseTasks(raw('TASKS'));
   const trials = /^[1-5]$/.test(raw('TRIALS').trim()) ? Number(raw('TRIALS').trim()) : null;
   const baseline = raw('BASELINE') === 'true' ? true : raw('BASELINE') === 'false' ? false : null;
-  const inputs = { sha, pr: pr ?? null, mode, tasks, trials, baseline };
-  const valid = sha !== null && pr !== undefined && mode !== null && tasks !== null && trials !== null && baseline !== null;
+  const inputs = { sha, pr: pr ?? null, branch: branch ?? null, requestId: requestId ?? null, mode, tasks, trials, baseline };
+  const both = Number.isInteger(pr) && typeof branch === 'string';
+  const valid = sha !== null && pr !== undefined && branch !== undefined && requestId !== undefined && !both &&
+    mode !== null && tasks !== null && trials !== null && baseline !== null;
   return { inputs, valid, prValid: pr !== undefined };
 }
 
@@ -90,6 +101,15 @@ export function createGit({ url = REPO_URL, dir = fs.mkdtempSync(path.join(os.tm
       const match = lines.filter(([, name]) => name === ref);
       return match.length === 1 && PATTERNS.sha.test(match[0][0]) ? match[0][0] : null;
     },
+    // The alphabetically first branch whose current head is `sha`, or null. Names that aren't valid branch inputs are
+    // skipped, so the result is always safe to record.
+    branchWithHead(sha) {
+      if (!PATTERNS.sha.test(sha)) return null;
+      const names = git(['ls-remote', '--heads', url]).stdout.split('\n').filter(Boolean).map(l => l.split('\t'))
+        .filter(([head, ref]) => head === sha && ref.startsWith('refs/heads/'))
+        .map(([, ref]) => ref.slice('refs/heads/'.length)).filter(name => PATTERNS.branch.test(name)).sort();
+      return names[0] ?? null;
+    },
     cleanup() { fs.rmSync(dir, { recursive: true, force: true }); },
   };
 }
@@ -113,18 +133,20 @@ async function openPrWithHead(api, git, sha) {
   throw new Error('Too many PRs to search');
 }
 
-// The pin's proof: the workflow runs from ncksol/wintermute at a commit on main or at the confirmed head of an open PR
-// of the repository. Returns { sha, onMain, pr }, with sha null when the pin isn't proven.
+// The pin's proof: the workflow runs from ncksol/wintermute at a commit on main, at the confirmed head of an open PR of
+// the repository, or at the current head of one of its branches. Returns { pin, proven }.
 async function provePin({ env, api, git }) {
   const sha = env.EVAL_PIN_SHA ?? '';
-  const pin = { sha: PATTERNS.sha.test(sha) ? sha : null, onMain: null, pr: null };
+  const pin = { sha: PATTERNS.sha.test(sha) ? sha : null, onMain: null, pr: null, branch: null };
   if (env.EVAL_WORKFLOW_REPOSITORY !== REPO || pin.sha === null) return { pin, proven: false };
   pin.onMain = git.onMain(pin.sha);
   if (!pin.onMain) pin.pr = await openPrWithHead(api, git, pin.sha);
-  return { pin, proven: pin.onMain || pin.pr !== null };
+  if (!pin.onMain && pin.pr === null) pin.branch = git.branchWithHead(pin.sha);
+  return { pin, proven: pinProven({ pin }) };
 }
 
-export const pinProven = gate => gate.pin.onMain === true || Number.isInteger(gate.pin.pr);
+export const pinProven = gate => gate.pin.onMain === true || Number.isInteger(gate.pin.pr) ||
+  typeof gate.pin.branch === 'string';
 
 // Whether the reject job posts this decision: a rejection code from a proven pin. Everything else that isn't accepted
 // (pin_not_allowed, gate_error) is silent and fails the gate job.
@@ -150,7 +172,8 @@ export async function decide({ env, api, git, trackingIssue = null }) {
   const { inputs, valid, prValid } = parseInputs(env);
   const pinSha = env.EVAL_PIN_SHA ?? '';
   const gate = { schema: SCHEMAS.gate, ok: false, code: 'invalid_input', inputs,
-    sha: { onMain: null, pr: null }, pin: { sha: PATTERNS.sha.test(pinSha) ? pinSha : null, onMain: null, pr: null },
+    sha: { onMain: null, pr: null, branch: null },
+    pin: { sha: PATTERNS.sha.test(pinSha) ? pinSha : null, onMain: null, pr: null, branch: null },
     keys: [], comment: commentTarget(null, trackingIssue) };
   const finish = code => {
     gate.code = code;
@@ -170,16 +193,21 @@ export async function decide({ env, api, git, trackingIssue = null }) {
   if (!valid) return finish('invalid_input');
 
   // With `pr`, the PR rules apply even to a commit on main, so a result is never posted on a PR whose head it isn't.
+  // Without it, a branch other than main needs `sha` to be that branch's current head; otherwise `sha` must be on main.
   gate.sha.onMain = git.onMain(inputs.sha);
-  if (inputs.pr === null) {
-    if (!gate.sha.onMain) return finish('sha_not_allowed');
-  } else {
+  const onBranch = inputs.branch !== null && inputs.branch !== 'main';
+  if (inputs.pr !== null) {
     if (!pull || pull.state !== 'open' || !sameRepoHead(pull)) return finish('sha_not_allowed');
     if (pull.head.sha !== inputs.sha || git.headOf(pull.head.ref) !== inputs.sha) return finish('head_mismatch');
     gate.sha.pr = inputs.pr;
-  }
+  } else if (onBranch) {
+    const head = git.headOf(inputs.branch);
+    if (head === null) return finish('sha_not_allowed');
+    if (head !== inputs.sha) return finish('head_mismatch');
+    gate.sha.branch = inputs.branch;
+  } else if (!gate.sha.onMain) return finish('sha_not_allowed');
 
-  if (inputs.baseline && (inputs.mode !== 'trials' || inputs.pr !== null || !gate.sha.onMain || !gate.pin.onMain)) {
+  if (inputs.baseline && (inputs.mode !== 'trials' || inputs.pr !== null || onBranch || !gate.sha.onMain || !gate.pin.onMain)) {
     return finish('baseline_not_allowed');
   }
   return finish('accepted');
