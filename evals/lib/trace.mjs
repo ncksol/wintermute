@@ -340,14 +340,11 @@ export function gradeTrace(t) {
   // From 1.10.0 a reviewer reused on other units (core@7463f1f6:350) counts from a start window on each. Core assigns
   // its initial unit, the one its base branch identifies, at creation; when it gave it a later unit is unrecorded (rule
   // P: core's messages are free text), so that start lies between the reviewer's creation and its first report on the
-  // unit. A reviewer with no initial unit and one target is taken to have started on it at creation. Earlier releases
-  // time every review from its creation, as they always have.
+  // unit. Earlier releases time every review from its creation, as they always have.
   const windowed = rules === PINNED_1_10;
   const firstOn = (s, u) => (t.reports ?? []).filter(r => r.sessionId === s.id && r.timestamp && sameUnit(r.target, u))
     .map(r => r.timestamp).sort()[0];
-  const fromMessage = (s, u) => (t.reports ?? []).some(r => r.sessionId === s.id && sameUnit(r.target, u) && r.targetFromMessage);
-  const startOn = (s, u) => (s.target ? sameUnit(s.target, u)
-    : targetsOf(s).length === 1 && sameUnit(targetsOf(s)[0], u) && !fromMessage(s, u))
+  const startOn = (s, u) => s.target && sameUnit(s.target, u)
     ? { lo: time(s), hi: time(s) } : { lo: time(s), hi: firstOn(s, u) };
   // Core@a02804336f:64,331,347: judges at the critical levels when a unit is critical. Criticality is never read from
   // wording (rule P): a unit is critical when its first review is a `Critical review:` row; a later critical review can
