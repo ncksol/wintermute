@@ -20,7 +20,9 @@ Scored trials run through the `eval-run` workflow (see "eval-run").
 
 - `lib/`, `scripts/` and `verifier/`: the in-container driver, the host side
   (`scripts/run-host.mjs`), the grader (`lib/trace.mjs` and `lib/policy.mjs`),
-  comparisons (`scripts/compare.mjs`) and the hidden-test verifier.
+  comparisons (`scripts/compare.mjs`), the hidden-test verifier, the relay
+  (`scripts/relay.mjs`, `lib/relay.mjs` and `lib/relay-api.mjs`) and the kit
+  comparison (`lib/kit-compare.mjs`).
 - `eval-container/`: the recipe of the eval image.
 - `harness/`: the answer sheet, the shared landing instructions and the kickoff
   formatting rules.
@@ -33,7 +35,8 @@ Scored trials run through the `eval-run` workflow (see "eval-run").
   (`test/traces.mjs` and `test/synthetic.mjs`), never run archives.
   `test/fixtures/core-agent/` holds the core agent of each plugin release whose
   rules the grader encodes.
-- `holdout-caller.yml`: the template of the holdout's caller workflow, and
+- `holdout-caller.yml`: the template of the holdout's caller workflow,
+  `relay.yml`: the template of the relay workflow (see "Requesting a run"), and
   `eval-run.json`: the tracking issue that gets the comments of runs without a
   PR (see "eval-run").
 
@@ -291,8 +294,10 @@ Host paths, hidden tests and retained baselines are not mounted into trials.
 Scored runs use `.github/workflows/eval-run.yml`, a reusable workflow
 (`workflow_call` only) that the private holdout's caller workflow starts. The
 run uses the holdout's runners and `GITHUB_TOKEN`. The workflow file and the kit
-come from the commit the caller pins (`job.workflow_sha`). The plugin and the
-task inputs come from the input `sha`. The workflow file only wires scripts under
+come from the commit the caller pins (`job.workflow_sha`). The plugin comes from
+the input `sha`. The task inputs, like the workflow and the kit, come from the
+pin, so a task changed on a branch is used only once the user pins it. The
+workflow file only wires scripts under
 `scripts/` and `lib/`, which have unit tests.
 
 ### Caller setup
@@ -300,10 +305,14 @@ task inputs come from the input `sha`. The workflow file only wires scripts unde
 Copy `holdout-caller.yml` to `.github/workflows/eval.yml` in the holdout and
 replace `PIN_SHA` with the full `ncksol/wintermute` commit you have reviewed.
 It is `workflow_dispatch` only. Its inputs are `sha`, `pr` (the
-`ncksol/wintermute` PR whose head is `sha`, or empty for a commit on `main`),
-`mode` (`check` or `trials`),
-`tasks`, `trials` (1-5) and `baseline`. It runs one eval at a time
-(concurrency group `wintermute-eval`). Store two holdout repository secrets.
+`ncksol/wintermute` PR whose head is `sha`, or empty), `branch` (a branch of
+`ncksol/wintermute` whose current head is `sha`, or empty for a commit on
+`main`; not with `pr`), `request_id` (set by the relay; leave it empty when you
+dispatch by hand), `mode` (`check` or `trials`), `tasks`, `trials` (1-5) and
+`baseline`. It runs one eval at a time (concurrency group `wintermute-eval`).
+Keep the template's `run-name`: the relay reads each run's request id, mode,
+trials and tasks from it. Keep the holdout's Actions run retention at 30 days
+or more: the relay reads 30 days of runs. Store two holdout repository secrets.
 The caller passes them by name, because `secrets: inherit` doesn't cross
 accounts:
 
@@ -318,8 +327,9 @@ GitHub-authored actions and `ncksol/wintermute` workflows. Every action
 `eval-run` and `eval-image` use is GitHub-authored and pinned by full SHA. To
 move the pin, read the hand-off (the new `main` SHA, the PRs since the old pin,
 and `git diff --name-only <old> <new> -- .github/workflows evals`),
-then edit `PIN_SHA` in the browser. To test a PR that changes host code, pin
-its head after reading its diff, and pin `main` again after it merges.
+then edit `PIN_SHA` in the browser. To test eval-kit changes before they
+merge, pin the head of their branch or PR after reading its diff, and pin
+`main` again after it merges.
 
 ### Jobs and endings
 
@@ -327,19 +337,28 @@ its head after reading its diff, and pin `main` again after it merges.
   inputs and proves two commits, the pin first. Until the pin is proven, its
   token can't read the holdout: it fetches the pinned kit without a token and
   reads `ncksol/wintermute` as public data, falling back to anonymous API reads if
-  GitHub refuses the empty token. Each commit must be on `main`
-  or be the current head of an open PR whose head repository is
-  `ncksol/wintermute`. For `sha`, that PR is the one in `pr`; with `pr` set, the
-  PR rules apply even to a commit on `main`. "On `main`" is checked in a fresh
+  GitHub refuses the empty token. The pin must be on `main`, the current head
+  of a branch of `ncksol/wintermute`, or the current head of an open PR whose
+  head repository is `ncksol/wintermute`. `sha` must be the head of the PR in
+  `pr` when `pr` is set (even for a commit on `main`); otherwise the current
+  head of `branch` when `branch` names a branch other than `main`; otherwise on
+  `main`. `pr` and `branch` together are `invalid_input`. A `branch` that
+  doesn't exist is `sha_not_allowed`; one whose head isn't `sha` is
+  `head_mismatch`. "On `main`" is checked in a fresh
   bare clone of `main`'s full history (`merge-base --is-ancestor`). It is not a
-  partial clone, so a fork commit can't be fetched by its SHA. "Head of an open
+  partial clone, so a fork commit can't be fetched by its SHA. "Current head of
+  a branch" is checked with an anonymous `ls-remote`. "Head of an open
   PR" is checked with the REST PR record and the branch's `ls-remote` head; the
   pin's PR is found through the commit's own PR list
-  (`/commits/<sha>/pulls`). `tasks` is a comma-separated list of 1 to 10
+  (`/commits/<sha>/pulls`), only when no branch has the pin as its head.
+  `branch` follows the rules in "Requesting a run", and `request_id` is empty
+  or a relay request id; an invalid value is `invalid_input` and is never
+  echoed. `tasks` is a comma-separated list of 1 to 10
   task ids, each up to 63 characters of `a-z0-9` words joined by single
   hyphens, with spaces around commas allowed and no duplicates. Later jobs use
   the gate's canonical list (its `tasks` output), not the raw input.
-  `baseline` needs `mode=trials`, no `pr`, and both commits on `main`. A
+  `baseline` needs `mode=trials`, no `pr`, `branch` empty or `main`, and both
+  commits on `main`. A
   rejection comment, and the report of a run without `pr`, go to the
   `trackingIssue` in `eval-run.json` at the pinned commit. Set it to an issue
   number in `ncksol/wintermute` to receive those comments; leave it `null` to
@@ -361,8 +380,8 @@ its head after reading its diff, and pin `main` again after it merges.
   (`invalid_input`, `sha_not_allowed`, `head_mismatch`,
   `baseline_not_allowed`). It fetches the pinned kit without a token, checks
   out nothing from the holdout, downloads no artifact, repeats the pin's proof,
-  and posts one comment with the fixed code, the two SHAs and the run link. The
-  run then fails.
+  and posts one comment with the fixed code, the two SHAs, the PR, branch and
+  request id, and the run link. The run then fails.
 
 A pin that isn't proven (`pin_not_allowed`), or a gate that fails
 (`gate_error`), ends in the gate job. The code appears only in that job's
@@ -376,32 +395,37 @@ and reject jobs repeat the pin's proof. A failed recheck ends that job with the
 code in its summary: a run job's record then says `host_error` (trials) or
 `check_failed` (check), and the report and reject jobs post nothing.
 
-The report job's recheck refuses the pin only when it is neither on `main` nor
-the head of an open PR from `ncksol/wintermute`. With a PR head as the pin, that
-happens when a push moves the PR on, or the PR closes, before the report job
+With `branch`, each run job's recheck repeats the branch-head check, so a push
+to the branch before a trial job starts fails that job (`host_error` in trials
+mode). A push during the last job isn't caught; the report still names the SHA
+it measured.
+
+The report job's recheck refuses the pin only when it is not on `main`, not the
+current head of a branch of `ncksol/wintermute`, and not the head of an open PR
+from `ncksol/wintermute`. With a branch or PR head as the pin, that happens when
+a push moves the branch on, or the branch is deleted, before the report job
 ends, unless a merge put the pinned commit itself into `main`'s history (a merge
 commit does; a squash or rebase merge doesn't). The recheck then answers
 `pin_not_allowed`, and nothing is posted or committed for the trials that
-already ran. So keep such a PR still until the report job ends. A pin on `main`
-isn't affected.
+already ran. So keep such a branch still until the report job ends. A pin on
+`main` isn't affected.
 
 ### The run job
 
 The run job first fetches the pinned kit and repeats the gate's decision, all
 without its token: the fetch, the Node setup (`token: ''`) and the decision's
 API reads are anonymous reads of the public repository. Only then does it check
-out the input `sha` (only
-`plugin/` and `evals/tasks/`) and the holdout's
+out the input `sha` (only `plugin/`) and the holdout's
 `tasks/`, all without persisted credentials. Then:
 
 1. `scripts/stage.mjs` builds each requested task in the pinned kit. The task
-   inputs come from `sha`, the hidden tests and solution from the holdout.
+   inputs are the pinned kit's own; the hidden tests and solution come from the
+   holdout.
    Links are refused, in every path component from the checkout root down. A
    task whose `timeout_seconds` isn't an integer from 1 to 2,700, or whose
    `budget_usd` isn't a number above 0 and at most 15, is refused
-   (`TRIAL_CAPS` in `lib/stage.mjs`), so a candidate `sha` can't raise the
-   caps. It records the hidden-file inventory digest and deletes the holdout
-   checkout, whether or not it succeeds.
+   (`TRIAL_CAPS` in `lib/stage.mjs`). It records the hidden-file inventory
+   digest and deletes the holdout checkout, whether or not it succeeds.
 2. `scripts/image.mjs pull` pulls the pinned image by digest (see "Pinned eval
    image"). Later steps start containers only from the image ID this step
    verified; without one they don't start a container.
@@ -505,12 +529,25 @@ The comment step logs one line: `posted`, `no_target` or `comment_failed`,
 the target, and the HTTP status code when `gh` reports one, never the API's
 response. A failed post fails the step.
 
+Every comment, rejections included, starts with
+`<!-- wintermute-eval run=<id> attempt=<n> request=<request_id or -> -->` and
+has `Branch` and `Request` rows (`-` and `n/a` when empty). A report also has a
+`Kit` row. Before it reads the holdout, the report job fetches the tested
+commit without a token or checkout (`scripts/kit-compare.mjs`) and compares it
+with the pin over `evals/`, except `evals/test/` and `evals/README.md`, and
+`.github/workflows/eval-run.yml`. `same` means those paths match. `differs`
+means the tested commit changes them: the run used the pin's eval kit and
+tasks, not the commit's. `unknown` means the comparison couldn't fetch or
+compare the commit; it never stops the report.
+
 On the holdout's `results` branch, `runs/<run-id>-<run-attempt>.json` records the
-validated results. The job adds new paths only, using a fast-forward push. If a
+validated results, with the run's inputs (`branch` and `requestId` included) and
+`kit`. The job adds new paths only, using a fast-forward push. If a
 concurrent writer wins, it retries once; an existing path or a failed retry
 reports `results_push_failed` in the comment.
 
-For `baseline=true`, both commit IDs must be on `main`. Every requested trial
+For `baseline=true`, `pr` must be empty, `branch` empty or `main`, and both
+commit IDs on `main`. Every requested trial
 must finish graded and credentialed in the current run attempt; records from
 earlier attempts do not qualify. Otherwise the report says `baseline_incomplete`.
 To produce a baseline after a partial run, choose **Re-run all jobs**. A qualifying run writes
@@ -522,6 +559,140 @@ the candidate is missing, invalid, or differs by even one byte.
 An input rejected by a proven pin gets a fixed-code comment only: no holdout
 checkout, result or model call. An unproven pin or gate error gets no comment.
 <!-- report-section:end -->
+
+## Requesting a run
+
+The user, and agents working for the user, start scored runs through a relay,
+never through the holdout. The private repository
+`alan-purring/wintermute-eval-relay` holds the only credential that can
+dispatch the holdout's `eval` workflow (`HOLDOUT_DISPATCH_PAT`). A requester
+holds a PAT that can only start the relay's workflow and read its runs. The
+relay runs `scripts/relay.mjs` from its own pin. Design:
+`docs/specs/2026-12-10-eval-relay-design.md`.
+
+### Request
+
+```bash
+GH_TOKEN=$(security find-generic-password -s wintermute-eval-relay -w) \
+  gh workflow run relay.yml -R alan-purring/wintermute-eval-relay \
+  -f action=request -f request_id=<id> -f branch=<branch> \
+  -f mode=trials -f tasks=smoke -f trials=1
+```
+
+- `request_id`: 8 to 40 characters of `a-z`, `0-9` and `-`, starting with a
+  letter or digit, unique for 30 days. Choose it yourself. It is taken exactly
+  as given.
+- `branch`: a branch of `ncksol/wintermute` whose name is a valid Git branch
+  name of at most 80 characters of `A-Za-z0-9._/-`, starts with a letter or
+  digit and isn't `HEAD` (`PATTERNS.branch` in `lib/eval-run-codes.mjs`).
+  Leave out `-f branch=...` for `main`. The relay evaluates the branch's head
+  at the moment of the request. Don't push to, rebase or delete the branch
+  until the report appears: each trial job checks the head again.
+- `mode`: `check` (the infrastructure checks, no model calls) or `trials`.
+  `tasks`: as for `eval-run`, 1 to 10 comma-separated task ids. `trials`: 1 to
+  5 per task. The defaults are `check`, `smoke` and 1.
+- `gh workflow run` (2.87.0 or later) prints the relay run's URL. Requests run
+  one at a time and queue. When the run has finished, read its log with
+  `gh run view <run id> --log -R alan-purring/wintermute-eval-relay` (same
+  `GH_TOKEN`).
+
+The `Relay` step prints fixed lines only: `relay: <code>`, `action: <action>`
+and `request: <id>` (`n/a` when the value is invalid), then the code's own
+fields. `dispatched` adds `sha`, `branch` and `run`, the holdout run id; only
+the user can open that run. `dispatch_unknown` adds `sha`, and
+`dispatch_failed` adds `http`. The relay run fails for every code except
+`dispatched` and the status states `queued`, `in_progress` and `completed`, so
+`gh run view <run id> --exit-status` tells them apart.
+
+| Code | Meaning |
+| --- | --- |
+| `dispatched` | The holdout run was created; `run` is its id. |
+| `invalid_input` | An input broke the rules above. The log doesn't repeat it. |
+| `branch_not_found` | No such branch in `ncksol/wintermute`. |
+| `busy` | A holdout eval is queued, waiting or running, whoever started it. Try later. |
+| `duplicate_request` | A holdout eval run in the last 30 days has this `request_id`. |
+| `cap_reached` | Today's UTC caps: 20 eval runs of any kind, or 10 admitted scored trials (tasks × trials of `trials` runs whose gate started a run job, this request included). |
+| `history_unavailable` | The holdout's run history couldn't be read in full, often because `HOLDOUT_DISPATCH_PAT` expired. Tell the user. |
+| `dispatch_failed` | GitHub refused the dispatch; `http` gives the 4xx status. Tell the user. |
+| `dispatch_unknown` | The relay couldn't confirm the dispatch within about 30 seconds. Use `status` with the same id; don't request again with a new id. |
+| `relay_error` | Anything else. Tell the user. |
+
+A `gh` 401 means the requester's relay PAT expired. Tell the user.
+
+### Result
+
+The report lands on the locked tracking issue (`trackingIssue` in
+`eval-run.json`):
+
+```bash
+gh api "repos/ncksol/wintermute/issues/<N>/comments?since=<request time, ISO 8601>&per_page=100" --paginate \
+  --jq '.[] | select(.body | contains("request=<id> -->")) | .body'
+```
+
+Check that the comment's `Run` link
+(`https://github.com/alan-purring/wintermute-holdout/actions/runs/<run>/attempts/<n>`)
+and its `run=` marker carry the run id the relay printed. Trial jobs run one at
+a time, and each trial can use up to 45 minutes. The comment is a convenience:
+anything that can post as `ncksol` can post a look-alike. The holdout's
+`results` branch, which only the user can read, is the record.
+
+### Status
+
+If no comment appears in reasonable time:
+
+```bash
+GH_TOKEN=$(security find-generic-password -s wintermute-eval-relay -w) \
+  gh workflow run relay.yml -R alan-purring/wintermute-eval-relay -f action=status -f request_id=<id>
+```
+
+Its log says `relay: not_found`, `queued`, `in_progress` or `completed`. A
+found run adds `run`, the holdout run id; `conclusion`, the run's conclusion,
+once it has completed; and one `job: <name> <conclusion>` line per holdout job.
+The name is `gate`, `run (<key>)`, `report` or `reject`, or `run` for a run job
+skipped before it got its name. The conclusion is GitHub's, `pending` while the
+job hasn't finished, or `unknown`. A run's Actions conclusion is not the eval's
+result. Ask at most every 5 minutes: each status run is a billed job.
+
+The `reject` job always ends `failure`, even when it posted its comment.
+
+| Jobs | No comment because |
+| --- | --- |
+| `gate` failed, nothing else ran | the pin wasn't proven or the gate errored; only the user can look |
+| `reject` failed | its pin recheck failed, or the comment PAT failed |
+| `report` failed | its pin recheck failed (a pinned branch moved), the report build failed, or the comment PAT failed |
+| `report` succeeded | `trackingIssue` is `null` at the pin |
+
+### Relay setup
+
+The user does this as `alan-purring`. Order matters: the gate reads
+`trackingIssue` from the pinned kit.
+
+1. Create an issue in `ncksol/wintermute` for eval reports and lock it. Merge
+   its number into `eval-run.json` (`trackingIssue`) with, or before, the
+   commit you are about to pin.
+2. Review that commit. Update the holdout's `.github/workflows/eval.yml` from
+   `holdout-caller.yml` with `PIN_SHA` at it. Set the holdout's Actions
+   retention to 30 days or more.
+3. Create the private repository `alan-purring/wintermute-eval-relay`. Add
+   `.github/workflows/relay.yml` from `relay.yml` with the same `PIN_SHA`, set
+   the repository variable `RELAY_PIN` to that SHA, and allow only
+   GitHub-authored actions.
+4. Create `HOLDOUT_DISPATCH_PAT`: fine-grained, owner `alan-purring`,
+   repository `wintermute-holdout` only, Actions: read and write, nothing
+   else. Store it as a relay repository secret.
+5. Create the requesters' PAT: fine-grained, owner `alan-purring`, repository
+   `wintermute-eval-relay` only, Actions: read and write, nothing else. On the
+   user's machine, store it where `/usr/bin/security` reads it without a
+   prompt:
+   `security add-generic-password -s wintermute-eval-relay -a relay -T /usr/bin/security -w`.
+   Never sign in to `gh` as `alan-purring` on that machine.
+6. Give both PATs an expiry and a rotation reminder.
+7. Request one `check` run and confirm that its comment lands on the tracking
+   issue before agents use the relay.
+
+To move the relay's pin, review the diff, then change `PIN_SHA` in `relay.yml`
+and `RELAY_PIN` together. A rerun of a relay run made at an older pin fails its
+first step.
 
 ## Result storage and retention
 
