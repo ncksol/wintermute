@@ -4,11 +4,11 @@ name: eval-run
 # pinned by full SHA. The holdout's GITHUB_TOKEN and runners run it. Logic lives in tested scripts under
 # evals/; this file only wires them. README: evals/README.md, "eval-run".
 #
-# Trust: the gate, report and reject jobs run pinned code only and never check out `sha`. The run job checks out `sha`,
-# but its code runs only inside the trial and verifier containers. The run job never sees WINTERMUTE_COMMENT_PAT, and the
-# report job reads the run job's records as untrusted data. The gate has no permissions: until it has proven the pin,
-# its token can't read the holdout, and it reads ncksol/wintermute as public data. A gate decision can go stale (a queued job, or
-# a rerun after the PR moved on), so each protected job checks it again first: a run job repeats the whole decision
+# Trust: the gate, report and reject jobs run pinned code only and never check out `sha`. The run job checks out `sha`
+# (only `plugin/`; the task inputs come from the pin), but its code runs only inside the trial and verifier containers.
+# The run job never sees WINTERMUTE_COMMENT_PAT, and the report job reads the run job's records as untrusted data. The
+# gate has no permissions: its token can't read the holdout, and it reads ncksol/wintermute as public data. A gate
+# decision can go stale (a queued job or a rerun after a branch moved), so a run job repeats the whole decision
 # before it touches `sha`, the holdout or the model PAT; the report and reject jobs repeat the pin's proof before they
 # touch the holdout, a write token or the comment PAT. The run and report jobs make that check anonymously, before
 # anything uses their token.
@@ -26,6 +26,16 @@ on:
         required: true
       pr:
         description: ncksol/wintermute PR number whose head is `sha`; empty for a commit on main
+        type: string
+        required: false
+        default: ''
+      branch:
+        description: ncksol/wintermute branch whose current head is `sha`; empty or main for a commit on main
+        type: string
+        required: false
+        default: ''
+      request_id:
+        description: The relay's request id, shown in the report; empty for a manual dispatch
         type: string
         required: false
         default: ''
@@ -91,6 +101,8 @@ jobs:
         env:
           EVAL_INPUT_SHA: ${{ inputs.sha }}
           EVAL_INPUT_PR: ${{ inputs.pr }}
+          EVAL_INPUT_BRANCH: ${{ inputs.branch }}
+          EVAL_INPUT_REQUEST_ID: ${{ inputs.request_id }}
           EVAL_INPUT_MODE: ${{ inputs.mode }}
           EVAL_INPUT_TASKS: ${{ inputs.tasks }}
           EVAL_INPUT_TRIALS: ${{ inputs.trials }}
@@ -100,6 +112,7 @@ jobs:
         run: node kit/evals/scripts/gate.mjs
 
   run:
+    name: run (${{ matrix.key }})
     needs: gate
     if: needs.gate.outputs.ok == 'true'
     runs-on: ubuntu-24.04-arm
@@ -151,6 +164,8 @@ jobs:
         id: recheck
         env:
           EVAL_INPUT_PR: ${{ inputs.pr }}
+          EVAL_INPUT_BRANCH: ${{ inputs.branch }}
+          EVAL_INPUT_REQUEST_ID: ${{ inputs.request_id }}
           EVAL_INPUT_MODE: ${{ inputs.mode }}
           EVAL_INPUT_TASKS: ${{ inputs.tasks }}
           EVAL_INPUT_TRIALS: ${{ inputs.trials }}
@@ -166,7 +181,6 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             plugin
-            evals/tasks
       - name: Check out the hidden files
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -176,7 +190,7 @@ jobs:
           sparse-checkout: tasks
       - name: Stage the tasks and remove the holdout checkout
         id: stage
-        run: node "$KIT/scripts/stage.mjs" --kit "$KIT" --source source --holdout holdout --facts "$FACTS"
+        run: node "$KIT/scripts/stage.mjs" --kit "$KIT" --holdout holdout --facts "$FACTS"
       - name: Pull the pinned image by digest
         id: image
         if: ${{ !cancelled() && steps.recheck.outcome == 'success' && (inputs.mode == 'check' || steps.stage.outcome == 'success') }}
@@ -293,14 +307,20 @@ jobs:
         with:
           node-version: 22.23.5
           token: ''
-      # Before the holdout checkout, the write token or the comment PAT: the pin must still be on main or the head of an
-      # open PR. This job never runs `sha`, so the pin's proof is all it needs. Like the kit fetch and Node setup, the
-      # recheck runs without the job's token.
+      # Before the holdout checkout, the write token or the comment PAT: the pin must still be on main or the head of a
+      # branch or open PR. This job never runs `sha`, so its token isn't needed for the recheck.
       - name: Check the pin again
         id: recheck
         env:
           EVAL_WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
         run: node kit/evals/scripts/gate.mjs recheck --pin-only
+      # Public reads only: compare the run's pinned paths without checking out the tested commit or using a token.
+      - name: Compare the tested commit's kit with the pin
+        id: kit
+        if: ${{ steps.recheck.outcome == 'success' }}
+        env:
+          EVAL_KIT_DIR: kit
+        run: node kit/evals/scripts/kit-compare.mjs
       - name: Check out the holdout's baselines
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -317,6 +337,8 @@ jobs:
           merge-multiple: true
       - name: Build the report
         id: build
+        env:
+          EVAL_KIT: ${{ steps.kit.outputs.kit }}
         run: node kit/evals/scripts/report.mjs build --records records --holdout holdout --out report
       - name: Commit the record to the results branch
         if: ${{ always() && steps.recheck.outcome == 'success' && steps.build.outcome == 'success' }}
