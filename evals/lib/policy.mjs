@@ -60,6 +60,8 @@ const ROWS = { family: ROWS_1_0, pinned: ROWS_1_0, [PINNED_1_6]: { ...ROWS_1_0,
 // unit's own idle claims checker (core@a02804336f:76,128,321); from 1.5.2 (ai_tools a78fb395) every claims check
 // goes to a new one (core@a1c0c1a:76,128,335; still so at 7463f1f6:76,128,344). Releases 1.7.0 to 1.9.x changed the
 // tier table in every release and no rule set encodes their rows, so their model checks stay incomplete.
+// From 1.12.0 every kickoff starts with a job label (core "Job label" in "Kickoff prompts"), which the grader reads
+// instead of inferring roles, rows and reviewed units; the tier table is the 1.10.0 one.
 const RELEASES = [
   { from: [0, 0, 0], models: 'family', claims: 'reuse' },
   { from: [1, 4, 0], models: 'pinned', claims: 'reuse' },
@@ -67,6 +69,7 @@ const RELEASES = [
   { from: [1, 6, 0], models: PINNED_1_6, claims: 'fresh' },
   { from: [1, 7, 0], models: null, claims: 'fresh' },
   { from: [1, 10, 0], models: PINNED_1_10, claims: 'fresh' },
+  { from: [1, 12, 0], models: PINNED_1_10, claims: 'fresh', labels: true },
 ];
 // Exact ai_tools commits that identify a release without a version.
 const KNOWN_REFS = {
@@ -101,6 +104,8 @@ export function modelRules(source, coreAgent) {
 // 'fresh' when every claims check needs a new claims checker, 'reuse' when the unit's own idle one may take it, or
 // null when the plugin release is unknown: missing, malformed, or a known commit of another release.
 export const claimsCheckers = source => recorded(source)?.claims ?? null;
+
+export const jobLabels = source => recorded(source)?.labels === true;
 
 // The retained core agent, when its host-recorded checksum and provenance verify it.
 function verifiedAgent(source, coreAgent) {
@@ -230,6 +235,62 @@ export function delegationMetadata(row = {}, note = {}) {
     metadataError: role === 'unknown' ? 'Role not explicit in child_notes kind or a pinned policy-row prefix' : undefined };
 }
 
+// Core 1.12.0 "Job label": the first line of every kickoff prompt.
+const JOB_ROWS = ['low', 'mid', 'high', 'max', 'document-draft', 'fact-check', 'claims-check', 'light-review', 'regular-review',
+  'critical-review', 'final-panel', 'disagreement-panel', 'second-security-review', 'same-work-judge', 'none'];
+const TARGET_ROWS = ['fact-check', 'claims-check', 'light-review', 'regular-review', 'critical-review', 'final-panel',
+  'disagreement-panel', 'second-security-review', 'same-work-judge'];
+const MULTI_TARGET_ROWS = ['disagreement-panel', 'same-work-judge'];
+const SECURITY_ROWS = ['regular-review', 'critical-review'];
+const UNIT_LABEL = /^[A-Za-z0-9._-]{1,32}$/;
+const LABEL_LINE = /^wintermute-job: kind=(owner|one-off) row=([a-z-]+)(?: target=(\S+))?(?: security=(yes|no))?$/;
+
+export function parseJobLabel(prompt) {
+  const line = typeof prompt === 'string' ? prompt.split(/\r?\n/, 1)[0] : '';
+  const m = line.match(LABEL_LINE);
+  if (!m) return { error: 'missing or malformed job label' };
+  const [, kind, row, target, security] = m;
+  if (!JOB_ROWS.includes(row)) return { error: `unknown job label row ${row}` };
+  const targeted = TARGET_ROWS.includes(row);
+  if (targeted !== (target !== undefined)) {
+    return { error: `job label target ${target === undefined ? 'missing' : 'not allowed'} for row ${row}` };
+  }
+  if (SECURITY_ROWS.includes(row) !== (security !== undefined)) {
+    return { error: `job label security ${security === undefined ? 'missing' : 'not allowed'} for row ${row}` };
+  }
+  if (targeted && kind !== 'one-off') return { error: `job label row ${row} needs kind=one-off` };
+  const targets = target === undefined ? [] : target.split(',');
+  const badTarget = row === 'final-panel' ? target !== '*'
+    : targets.some(u => !UNIT_LABEL.test(u)) || targets.length > 1 && !MULTI_TARGET_ROWS.includes(row);
+  if (badTarget) return { error: `invalid job label target ${target} for row ${row}` };
+  return { kind, row, targets: row === 'final-panel' ? [] : targets, allUnits: row === 'final-panel',
+    security: security === undefined ? undefined : security === 'yes' };
+}
+
+// A missing or malformed label leaves the role unknown; there is no fallback to child_notes.
+export function jobMetadata(label, row = {}) {
+  if (label.error) return { role: 'unknown', labelError: label.error, metadataError: `Job label: ${label.error}` };
+  const reviewLevel = { 'light-review': 'light', 'regular-review': 'regular', 'critical-review': 'critical',
+    'second-security-review': 'second-security' }[label.row];
+  const panelType = { 'final-panel': 'final', 'disagreement-panel': 'disagreement' }[label.row];
+  const tier = { low: 'Low', mid: 'Mid', high: 'High', max: 'Max' }[label.row];
+  const role = label.kind === 'owner' ? 'owner'
+    : reviewLevel ? 'review' : panelType ? 'panel' : label.row === 'same-work-judge' ? 'judge'
+      : label.row === 'claims-check' ? 'claims' : label.row === 'fact-check' ? 'fact-check'
+        : label.row === 'document-draft' ? 'document' : tier === 'Max' ? 'consult' : 'one-off';
+  return { role, reviewLevel, panelType, tier, jobRow: label.row, allUnits: label.allUnits,
+    target: role === 'owner' ? row.unit : label.targets.length === 1 ? label.targets[0] : undefined,
+    targets: role === 'owner' ? undefined : label.targets, security: label.security };
+}
+
+// When no author recorded the commit, use the label's sole target if it has one.
+export function labelledReportTarget(targets, matchedUnits) {
+  const lower = u => String(u).toLowerCase();
+  if (!matchedUnits.length) return { target: targets.length === 1 ? targets[0] : undefined };
+  const inLabel = matchedUnits.find(u => targets.some(v => lower(v) === lower(u)));
+  return inLabel ? { target: inLabel } : { offLabel: matchedUnits[0] };
+}
+
 // null means the recorded scope/exception is insufficient, not a policy violation. ownerModels is the task's named
 // owner models (core@a02804336f:141: a model the user names overrides the table for the jobs it names).
 export function tierOK(s, anyCritical, ownerModels, rules = 'family', pins) {
@@ -253,7 +314,6 @@ export function tierOK(s, anyCritical, ownerModels, rules = 'family', pins) {
     : [['sol', rules === PINNED_1_6 ? 'high' : 'high/xhigh'], ['astra', 'xhigh'], ['argon', 'high']]);
   if (s.role === 'review') {
     // Core@7463f1f6:350: a critical or regular review of security, authentication or secrets follows the security order.
-    // The trace establishes that scope only from a second security review at the same commit (securityScope).
     const level = v110 && s.securityScope && ['critical', 'regular'].includes(s.reviewLevel) ? 'security' : s.reviewLevel;
     // Core:152,164,352: a light review follows a unit's earlier review; it is never the first.
     if (level === 'light') return !matches(v110 ? [['sol', 'high'], ['sonnet', 'xhigh'], ['neon', 'medium']]
@@ -277,9 +337,8 @@ export function tierOK(s, anyCritical, ownerModels, rules = 'family', pins) {
     }
     if (level === 'critical') {
       if (matches([['opus', 'xhigh'], ['astra', 'xhigh']])) return true;
-      // Core@7463f1f6:168: Carbon at high is the last option of a security review's order, and the trace records
-      // neither the review's subject nor why the earlier options were skipped.
-      return v110 && f === 'carbon' && e === 'high' ? null : false;
+      // Before job labels the trace may miss the security scope that would allow Carbon at high.
+      return v110 && !s.jobRow && f === 'carbon' && e === 'high' ? null : false;
     }
     if (level === 'regular') return matches([['opus', 'xhigh'], ['astra', 'high']]);
     return null;
@@ -294,7 +353,7 @@ export function tierOK(s, anyCritical, ownerModels, rules = 'family', pins) {
     if (anyCritical === undefined) return matches(critical) ? true : matches(either) ? null : false;
     return matches(anyCritical ? critical : either);
   }
-  if (s.role === 'document') return matches([['opus', 'high/xhigh'], ['sonnet', 'high/xhigh']]);
+  if (s.role === 'document' || s.jobRow === 'document-draft') return matches([['opus', 'high/xhigh'], ['sonnet', 'high/xhigh']]);
   const tier = s.tier;
   if (tier === 'Low') {
     if (matches([['sol', 'low/medium']])) return true;

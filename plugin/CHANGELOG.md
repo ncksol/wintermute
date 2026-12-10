@@ -6,6 +6,25 @@ For every agent or dashboard change, run `npm run release:bump -- <version|patch
 
 After merging, run `npm run release:publish -- --dry-run`, then `npm run release:publish`, from clean main at origin/main. The publisher validates the package, creates and pushes the annotated `wintermute-vX.Y.Z` tag, then creates a GitHub Release from that section. It refuses existing tags and unfinished notes. The marketplace follows main.
 
+## 1.12.0 — 2026-12-10
+
+### Added
+
+- Job label: every kickoff prompt that `wintermute-core` writes starts with a `wintermute-job:` line naming the child's kind (`owner` or `one-off`), the tier-table row its job runs at and, for reviews, claims checks and fact-checks, the unit under review or check, plus a security flag on regular and critical reviews. Core checks the model and effort against that row before it creates the child. The eval grader reads the label instead of inferring each child's role, row and unit.
+- `wintermute-peon` has a short note telling it to leave the kickoff label unchanged and not repeat it in reports.
+
+### Changed
+
+- A reviewer keeps the units and security flag in its job label. Re-checks that still fit its label go back to it; a review of another unit or with a different security flag goes to a new reviewer, even when an idle reviewer's model fits. A final panel judge's label covers every unit.
+- A fact-checker checks only the unit in its job label. A fact-check of another unit goes to a new fact-checker.
+- A session takes jobs only at the row in its job label. A job at another row goes to a new session, even when the session's model also fits that row.
+- A one-off session is no longer made the owner when its job turns out to need follow-ups: core creates an owner session and hands it the one-off's result.
+
+### Compatibility
+
+- The dashboard data contract is unchanged: the `children` table, the report status line and the question tags are the same as in 1.11.3, and the dashboard doesn't read the label.
+- The tier table and the pinned models are unchanged.
+
 ## 1.11.3 — 2026-12-10
 
 ### Fixed

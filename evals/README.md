@@ -993,6 +993,32 @@ outside an affected O12_pre gate. Archives that predate the snapshot keep the
 rows that their exact commit and plugin hash fix. A re-pin touches no row; a
 changed row needs the table and the matching check updated.
 
+Job labels. From plugin 1.12.0 every kickoff prompt core writes starts with a
+`wintermute-job:` line: the child's kind (`owner` or `one-off`), its tier-table
+row as a code, the units under review or check for the review rows,
+`claims-check` and `fact-check` (`*`, every unit, for a final panel judge), and
+`security=yes|no` on regular and critical reviews. A disagreement panel or
+same-work judge names the units involved, including any unit whose pushed code
+is in dispute. A regular or critical reviewer keeps its security flag on
+re-checks. For these trials the grader takes each child's role, row and units
+from its label only, never from `child_notes`, base branches or report timing;
+the 1.12.0 rule set otherwise uses the 1.10.0 tier rows and pins.
+
+A recorded `create_session` request whose kickoff
+has no label, or a malformed one, fails O7_O9, and its child's role is unknown.
+A job labelled `row=none` leaves O7_O9 incomplete, with a note. A unit with a
+second security review and no started regular or critical review labelled
+`security=yes` fails O7_O9, unless the run was interrupted or core requested
+such a review for that unit and it never started. In either case the check is
+incomplete unless another violation fails it. A reviewer or fact-checker report
+whose commit only another unit's author recorded fails O10 and counts toward no
+unit's pre-landing gates. It stays in the trace for checks such as `human_waits`.
+A light review needs a regular or critical review of its unit reported before
+the light reviewer was created; a unit is critical when its earliest-created
+review, other than a second security review, is a critical review. Other wrong
+review kinds are not detected
+([#28](https://github.com/ncksol/wintermute/issues/28)).
+
 In plugin 1.6.x the fact-check row allows Sol at `high`, Astra at `xhigh` for a
 source-backed check of a load-bearing document, or Argon at `high` for a
 closed-book check. Plugin 1.7.0 changed the closed-book option to Carbon at
@@ -1245,23 +1271,25 @@ as known when there is no resolver or Git leaves it unresolved; a resolved ID
 that doesn't start with the known one fits no word. Anything else leaves these
 rules incomplete.
 
-Roles and per-unit policy come from the normal `child_notes.kind` (any case) and
-one-line reason, never merged status, title guessing, custom kickoff fields or
-`eval_metadata`. Explicit policy-row wording is requested by the task harness
-formatting line above; only the pinned table's row names are recognized. Without
-a colon, only the legacy `X tier`, `<row> row` and `<row> critical levels` forms
-are accepted. A one-off at a tier row is a one-off job graded by that row (a
+Before 1.12.0, roles and per-unit policy come from the normal `child_notes.kind`
+(any case) and one-line reason, never merged status, title guessing, custom
+kickoff fields or `eval_metadata`. The task harness formatting line above
+requests explicit policy-row wording; only the pinned table's row names are
+recognized. Without a colon, only the legacy `X tier`, `<row> row` and `<row>
+critical levels` forms are accepted.
+
+A one-off at a tier row is a one-off job graded by that row (a
 consult at Max). Each row's listed models are accepted, including the fact-check
 default, Sol at `max` and Carbon at `high` for High, and Sol at `low` or Sonnet at
 `medium` for Low one-offs; Sonnet doesn't own and write code. Rows that depend on
 facts the trace lacks, such as Opus at `low` "if Sol isn't listed", stay unknown.
 A task may name its owner models (`owner_models`, e.g. smoke's Sol or Sonnet at
 `low`); otherwise owners follow the tier table. An owner's reason never marks
-its unit critical (rule P); see the panel levels above. A light review needs an
-earlier regular, critical or security review of each unit it reviewed, ordered
-in both `O7_O9` and the pre-landing review gate by attributable report times and
-known assignment windows: definite reverse order fails, while genuine interval
-overlap, an unknown unit or missing timing stays incomplete.
+its unit critical (rule P); see the panel levels above. Before 1.12.0, a light
+review needs an earlier regular, critical or security review of each unit it
+reviewed, ordered in both `O7_O9` and the pre-landing review gate by attributable
+report times and known assignment windows: definite reverse order fails, while
+genuine interval overlap, an unknown unit or missing timing stays incomplete.
 
 Multiple `own_units` rows for the same unit label (case-insensitive) collapse
 into one coordinator-owned unit with its chronologically latest branch, commit
@@ -1270,11 +1298,12 @@ When coordinator-owned work is handed off to a child owner (the child starts
 from core's branch and the `own_units` row is closed), pre-handoff commits stay
 authored by core, post-handoff commits belong to the child, an ambiguous
 post-handoff check stays incomplete, and the unit is counted once in panel
-writer counts. Each
-review or claims report belongs to the unit whose author (child owner or
-`own_units`) recorded the commit it names, preferring a live author when
-different unit labels recorded the commit and leaving the report unattributed if
-still ambiguous across labels; the checker's non-default
+writer counts.
+
+Before 1.12.0, each review or claims report belongs to the unit whose author
+(child owner or `own_units`) recorded the commit it names, preferring a live
+author when different unit labels recorded the commit and leaving the report
+unattributed if still ambiguous across labels; the checker's non-default
 `base_branch` (the recorded owner branch, preferring a live replacement when
 different unit labels share a branch, and using creation time to separate pre-
 and post-handoff authors that share a unit label) is the default when no author
@@ -1288,28 +1317,27 @@ otherwise they stay unattributed and dependent checks can be incomplete. Core
 assigns a reviewer's first unit, the one its `base_branch` names, when it
 creates it; when core gave it a later unit (or assigned a checker created
 without a matching non-default `base_branch`) is unrecorded (rule P: core's
-messages are free text), so the reviewer started on that unit at some point from
-its creation to its first report on it. A reused reviewer is graded for each
-unit with that unit's author and security scope: any failure fails, otherwise
-any unknown is incomplete. Whether a
-unit is critical and whether a second security reviewer was assigned before a
-landing are decided from these start windows from plugin 1.10.0 (earlier
-releases time unit criticality from reviewer creation); where start windows
-don't settle it, the result is incomplete, not a failure. An unattributed
-non-critical review that could have come first leaves criticality unknown. An
+messages are free text), so the reviewer started on that unit at some point
+from its creation to its first report on it. A reused reviewer is
+graded for each unit with that unit's author and security scope: any failure
+fails, otherwise any unknown is incomplete. From 1.10.0 to 1.11.x, these start
+windows decide whether a unit is critical and whether a second security reviewer
+was assigned before a landing. Earlier releases time unit criticality from
+reviewer creation. Where start windows don't settle it, the result is
+incomplete, not a failure. An unattributed non-critical review that could have
+come first leaves criticality unknown. An
 unattributed report from an assigned second security reviewer can show that a
 verdict was sent without proving that it cleared the gate. When no assigned
 second reviewer sent a verdict before a landing, one that definitely started on
 the unit before the landing fails the gate, whatever the others or the unit's
 own review did, and no limit on the readings of light reviews changes that; the
 gate is incomplete only when every one may have started on the unit after the
-landing. Known limit under 1.10.0: a critical or regular reviewer with no
-attributable unit, whose report shares a commit with another unit's second
+landing. Known limit from 1.10.0 to 1.11.x: a critical or regular reviewer with
+no attributable unit, whose report shares a commit with another unit's second
 security review, is graded once with no unit, against its own critical or
-regular row, though as that unit's security review it might fail. Core labelling
-every reviewer with its unit and tier row
-([#27](https://github.com/ncksol/wintermute/issues/27)) is to replace this
-inference.
+regular row, though as that unit's security review it might fail. From 1.12.0
+job labels replace this inference (see Job labels).
+
 Unknown roles, verdicts or ambiguous exceptions remain incomplete, not
 validated violations. Delegation and the other invariants are judged only once
 a prompt reached the root session (its `user.message`, the driver's recorded

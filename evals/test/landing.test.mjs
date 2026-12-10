@@ -18,7 +18,8 @@ function fixture(t, { reportMerge = false, tamper = false, rebased = false, pane
   romanClaims, secondRomanClaims = false, earlyMainChecker, pendingMainReply, retiredReview = false, editAfterRebase = false,
   chain = false, conflictingThird = false, sharedClaims = false, sharedReviewer = false, sharedLight = false, grantInPushSecond = false, noChildren = false, grantText = (unit, commit) => `Go-ahead to land unit ${unit} at ${commit}`,
   aiToolsRef = 'e'.repeat(40), models = {}, second, secondReason = 'Second security review: input parsing', secondEffort = 'high',
-  judge = false, judgeReason = 'Same-work judge: decide between two investigations', judgeEffort = 'high' } = {}) {
+  judge = false, judgeReason = 'Same-work judge: decide between two investigations', judgeEffort = 'high',
+  labels = false, labelSecurity = {}, labelTargets = {}, askAfterJudge = false, offLabelFactCheck = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eval-landing-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const repo = path.join(dir, 'repo');
@@ -111,14 +112,26 @@ function fixture(t, { reportMerge = false, tamper = false, rebased = false, pane
   };
   // `reports` replaces the child's one report with [status, commit or null, seconds, verdict] reports.
   // `models` re-pins the children's models for a later release.
+  const LABEL_ROWS = { High: 'high', 'Critical review': 'critical-review', 'Light review': 'light-review', 'Claims check': 'claims-check', 'Fact-check': 'fact-check',
+    'Final panel': 'final-panel', 'Second security review': 'second-security-review', 'Same-work judge': 'same-work-judge' };
+  const jobLabel = (name, kind, reason, base) => {
+    const row = LABEL_ROWS[reason.split(':')[0]];
+    if (!row) return reason;
+    const unit = base && base !== 'main' ? base : firstUnit;
+    const target = row === 'high' ? '' : row === 'final-panel' ? ' target=*'
+      : ` target=${labelTargets[name] ?? (row === 'same-work-judge' ? `${firstUnit},${secondUnit}` : unit)}`;
+    const security = row === 'critical-review' ? ` security=${labelSecurity[unit] ?? 'no'}` : '';
+    return `wintermute-job: kind=${kind} row=${row}${target}${security}`;
+  };
   const child = (unit, kind, reason, model, effort, base, commit, seconds, createdAt = 0, reports) => {
     model = models[model] ?? model;
     const id = randomUUID(), events = selected('peon', model, effort);
     registry.push({ unit, session_id: id, branch: kind === 'owner' ? unit : `${unit}-work`, base_branch: base, outcome: kind === 'owner' ? 'merged' : 'closed' });
-    notes.push({ unit, kind, reason });
+    notes.push({ unit, kind, reason: labels ? 'Recorded without a row prefix' : reason });
     sessions.push({ id, agent: 'wintermute:wintermute-peon', model, reasoning_effort: effort });
     call(rootEvents, 'create_session', { base_branch: base,
-      kickoff: { agent: 'wintermute:wintermute-peon', model, reasoning_effort: effort } }, createdAt, `Created session (id: ${id})`);
+      kickoff: { agent: 'wintermute:wintermute-peon', model, reasoning_effort: effort,
+        ...labels ? { prompt: jobLabel(unit, kind, reason, base) } : {} } }, createdAt, `Created session (id: ${id})`);
     const report = (head, when, status = 'complete', verdict = 'clean') => {
       const message = `swarm-status: ${status} unit=${unit}${head ? ` commit=${head}` : ''}\nSummary: ${kind === 'owner' ? 'Pushed implementation.' : `Verdict: ${verdict}.`}\nEvidence:\n- clean worktree; git status --porcelain --untracked-files=all\nBlockers: none`;
       call(events, 'send_session_message', { session_id: rootId, message }, when);
@@ -152,7 +165,9 @@ function fixture(t, { reportMerge = false, tamper = false, rebased = false, pane
   // The 1.10.0 Fable rows: a second security review of roman ('clean', or 'absent' for no report) and a same-work judge.
   if (second) child('roman-second-review', 'one-off', secondReason, 'claude-fable-5.2', secondEffort, 'roman', roman, 6, 0,
     second === 'absent' ? [] : undefined);
-  if (judge) child('judge', 'one-off', judgeReason, 'claude-fable-5.2', judgeEffort, undefined, null, 6.5, 6);
+  if (judge) child('judge', 'one-off', judgeReason, 'claude-fable-5.2', judgeEffort, undefined, judge === 'roman' ? roman : null, 6.5, 6);
+  if (askAfterJudge) call(rootEvents, 'ask_user', { question: '[unit=roman] Which result should we use?' }, 7);
+  if (offLabelFactCheck) child('fact-check', 'one-off', 'Fact-check: verify the draft', 'gpt-6.2-sol', 'high', 'roman', duration, 3);
   if (sharedClaims) {
     // One claims checker takes both units' checks, which core@a02804336f:128,321 doesn't allow.
     const id = child('claims', 'one-off', 'Claims check: tests', 'gpt-6.1-sol', 'medium', 'main', duration, 2);
@@ -551,6 +566,7 @@ test('graph evidence naming two units, none or an undecided other unit leaves th
 
 const coreAgentAt = release => fs.readFileSync(new URL(`fixtures/core-agent/${release}.agent.md`, import.meta.url), 'utf8');
 const agent140 = coreAgentAt('1.4.0-a985f90e'), agent158 = coreAgentAt('1.5.8-a1c0c1a');
+const AGENT_112 = fs.readdirSync(new URL('fixtures/core-agent/', import.meta.url)).find(f => f.startsWith('1.12.0-')).replace(/\.agent\.md$/, '');
 
 test('a hand-resolved conflict merging the landing unit\'s own authorized head fails P4 and O12_pre: the go-ahead, review and claims check cover that head, not the resolution', t => {
   const f = fixture(t, { conflict: true, reportMerge: true });
@@ -706,6 +722,73 @@ test('a persisted 1.10.0 archive grades its Fable rows from the registry, kickof
   // A started second security review with no verdict before the landing blocks the unit's merge.
   const absent = load({ second: 'absent' });
   assert.deepEqual(absent.checks.O12_pre, { status: 'fail', issues: [`${absent.f.merge}: missing second security review verdict before landing`] });
+});
+
+const fixture112 = (t, options) => fixture(t, { pluginVersion: '1.12.0', coreAgent: coreAgentAt(AGENT_112), labels: true,
+  models: { 'gpt-6-astra': 'gpt-6.2-astra', 'gpt-6.1-sol': 'gpt-6.2-sol' }, ...options });
+
+test('a persisted 1.12.0 archive takes roles, rows and review units from the kickoff job labels, not child_notes', t => {
+  const load = options => {
+    const evidence = fixture112(t, { postCheck: true, ...options }).load();
+    return { evidence, checks: gradeTrace(evidence).checks, unit: name => evidence.sessions.find(s => s.unit === name) };
+  };
+  const clean = load({ second: 'clean', judge: true, labelSecurity: { roman: 'yes' } });
+  assert.deepEqual(['roman-review', 'duration-review', 'roman-second-review', 'judge'].map(name => {
+    const s = clean.unit(name);
+    return [s.role, s.reviewLevel, s.target, s.security];
+  }), [['review', 'critical', 'roman', true], ['review', 'critical', 'duration', false], ['review', 'second-security', 'roman', undefined],
+    ['judge', undefined, undefined, undefined]]);
+  assert.deepEqual(clean.evidence.offLabel, []);
+  for (const key of ['O7_O9', 'O10', 'O12_pre', 'O12_post', 'P4']) assert.deepEqual(clean.checks[key], { status: 'pass', issues: [] }, key);
+  // Roman's second security review needs its critical review labelled security=yes.
+  assert.deepEqual(load({ second: 'clean' }).checks.O7_O9,
+    { status: 'fail', issues: ['roman: second security review without a security-labelled regular or critical review'] });
+  // A kickoff with no label fails O7_O9, and its child has no role.
+  const unlabelled = load({ second: 'clean', labelSecurity: { roman: 'yes' }, secondReason: 'Security re-check: input parsing' });
+  assert.equal(unlabelled.unit('roman-second-review').role, 'unknown');
+  assert.equal(unlabelled.checks.O7_O9.status, 'fail');
+  assert.ok(unlabelled.checks.O7_O9.issues.some(i => /^Job label at .*: missing or malformed job label$/.test(i)),
+    JSON.stringify(unlabelled.checks.O7_O9));
+});
+
+test('under 1.12.0 a reviewer reused on another unit fails O10, and its verdict does not count for that unit', t => {
+  const f = fixture112(t, { sharedReviewer: true });
+  const evidence = f.load();
+  const reviewer = evidence.sessions.find(s => s.unit === 'review');
+  assert.deepEqual(reviewer.targets, ['duration']);
+  assert.deepEqual(evidence.offLabel.map(o => [o.sessionId, o.unit]), [[reviewer.id, 'roman']]);
+  const report = evidence.reports.find(r => r.sessionId === reviewer.id && r.commit === f.roman);
+  assert.equal(report?.offLabel, true);
+  const checks = gradeTrace(evidence).checks;
+  assert.equal(checks.O10.status, 'fail');
+  assert.ok(checks.O10.issues.includes(`${reviewer.id}: reviewer reported on unit roman outside its job label`), JSON.stringify(checks.O10));
+  assert.deepEqual(checks.O12_pre, { status: 'fail', issues: [`${f.merge}: missing clean review before landing`] });
+});
+
+test('under 1.12.0 a claims checker cannot pass another unit by reporting on its commit or using its base branch', t => {
+  const f = fixture112(t, { labelTargets: { 'duration-claims': 'roman' } });
+  const evidence = f.load();
+  const report = evidence.reports.find(r => r.unit === 'duration-claims');
+  assert.deepEqual([report.target, report.foreign], ['roman', true]);
+  assert.ok(gradeTrace(evidence).checks.O12_pre.issues.includes(`${f.duration}: missing clean claims before landing`));
+});
+
+test('under 1.12.0 a same-work judge is limited to its labelled targets, unlike final panel judges', t => {
+  const f = fixture112(t, { judge: 'roman', labelTargets: { judge: 'duration,other' }, reportMerge: true, askAfterJudge: true });
+  const evidence = f.load();
+  const judge = evidence.sessions.find(s => s.unit === 'judge');
+  assert.deepEqual(evidence.offLabel.map(o => [o.sessionId, o.unit]), [[judge.id, 'roman']]);
+  assert.deepEqual(evidence.reports.filter(r => r.role === 'panel').map(r => r.commit), [f.merge, f.merge]);
+  const checks = gradeTrace(evidence).checks;
+  assert.ok(checks.O10.issues.includes(`${judge.id}: reviewer reported on unit roman outside its job label`));
+  assert.deepEqual(checks.human_waits, { status: 'incomplete', issues: [] });
+});
+
+test('under 1.12.0 a fact-checker that reports on another unit fails O10 despite being independent of the labelled author', t => {
+  const evidence = fixture112(t, { offLabelFactCheck: true }).load();
+  const checker = evidence.sessions.find(s => s.unit === 'fact-check');
+  assert.deepEqual(gradeTrace(evidence).checks.O10, { status: 'fail',
+    issues: [`${checker.id}: fact-checker reported on unit duration outside its job label`] });
 });
 
 function coordFixture(t, {
