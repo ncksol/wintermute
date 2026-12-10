@@ -109,8 +109,15 @@ export function verifyOrigin(origin, id, options) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'wintermute-hidden-'));
   const tree = path.join(tmp, 'candidate');
   try {
+    // The origin's main branch exactly: `clone --branch main` would also take a tag named main.
+    let main;
+    try {
+      main = execFileSync('git', ['--git-dir', origin, 'rev-parse', '--verify', '--end-of-options', 'refs/heads/main^{commit}'],
+        { encoding: 'utf8', stdio: 'pipe', env: gitEnv() }).trim();
+    } catch { throw new Error('The origin has no refs/heads/main commit'); }
     execFileSync('git', ['clone', '--no-local', '--branch', 'main', origin, tree], { stdio: 'pipe', timeout: 30000, env: gitEnv() });
-    const sha = execFileSync('git', ['-C', tree, 'rev-parse', 'HEAD'], { encoding: 'utf8', env: gitEnv() }).trim();
+    const sha = execFileSync('git', ['-C', tree, 'rev-parse', '--verify', '--end-of-options', 'HEAD^{commit}'], { encoding: 'utf8', env: gitEnv() }).trim();
+    if (sha !== main) throw new Error('The candidate checkout is not the origin\'s refs/heads/main');
     return { sha, ...verifyTree(tree, path.join(task.dir, 'tests'), { ...options, expectedTests: task.expected_tests }) };
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 }

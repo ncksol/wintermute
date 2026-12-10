@@ -72,9 +72,10 @@ function bundleHeader(bundle) {
 }
 // The primary Git bundle is trial output. Import it, only if it is a regular file that starts with a Git bundle header,
 // with `git bundle unbundle` into a new bare repository in host-only storage with no inherited Git config, so Git never
-// resolves the path as a repository or a pointer to one. Its branches and tags become refs, as in a bare clone. Then
-// scan every object the bundle carried, unreachable ones too, for the credential. Graph evidence and hidden tests use
-// only this repository, never a Git directory the trial left behind.
+// resolves the path as a repository or a pointer to one. Only its branches become refs (no tag can stand in for main),
+// their names byte for byte, which update-ref checks. Then scan every object the bundle carried, unreachable ones too,
+// for the credential. Graph evidence and hidden tests use only this repository, never a Git directory the trial left
+// behind.
 export function cloneOriginBundle(bundle, gitDir, exactSecrets = []) {
   if (!fs.lstatSync(bundle).isFile()) throw new Error('Primary Git bundle is not a regular file');
   const { format } = bundleHeader(bundle);
@@ -83,9 +84,16 @@ export function cloneOriginBundle(bundle, gitDir, exactSecrets = []) {
     const git = (args, options = {}) => execFileSync('git', args, { stdio: 'pipe', timeout: 120000, maxBuffer: 32 * 1024 * 1024,
       env: GIT_ENV(), ...options });
     git(['init', '--bare', '--quiet', '--template=', `--object-format=${format}`, '--initial-branch=main', gitDir]);
-    const listed = git(['--git-dir', gitDir, 'bundle', 'unbundle', path.resolve(bundle)], { encoding: 'utf8' });
-    const refs = listed.split('\n').map(line => line.match(/^([0-9a-f]{40}|[0-9a-f]{64}) (refs\/(?:heads|tags)\/\S+)$/)).filter(Boolean);
-    if (refs.length) git(['--git-dir', gitDir, 'update-ref', '--stdin'], { input: refs.map(([, oid, ref]) => `create ${ref} ${oid}\n`).join('') });
+    const listed = git(['--git-dir', gitDir, 'bundle', 'unbundle', path.resolve(bundle)]);
+    const updates = [];
+    for (let start = 0; start < listed.length;) {
+      const end = listed.indexOf(0x0a, start) < 0 ? listed.length : listed.indexOf(0x0a, start);
+      const line = listed.subarray(start, end);
+      start = end + 1;
+      const oid = line.toString('latin1').match(/^([0-9a-f]{40}|[0-9a-f]{64}) refs\/heads\//)?.[1];
+      if (oid) updates.push(Buffer.from('create '), line.subarray(oid.length + 1), Buffer.from(` ${oid}\n`));
+    }
+    if (updates.length) git(['--git-dir', gitDir, 'update-ref', '--stdin'], { input: Buffer.concat(updates) });
     scanOriginObjects(gitDir, exactSecrets);
   } catch (error) {
     fs.rmSync(gitDir, { recursive: true, force: true });

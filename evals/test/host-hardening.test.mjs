@@ -6,7 +6,7 @@ import path from 'node:path';
 import { randomInt, randomUUID } from 'node:crypto';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
-import { ROOT, taskConfig } from '../lib/tasks.mjs';
+import { ROOT, taskConfig, verifyOrigin } from '../lib/tasks.mjs';
 import { loadEvidence, cloneOriginBundle } from '../lib/evidence.mjs';
 import { attemptSpend } from '../lib/retry.mjs';
 import { TRIAL_TASK_FIELDS } from '../lib/launch.mjs';
@@ -431,6 +431,29 @@ test('grade prints trial text, and its own failures, with no workflow command th
   assert.notEqual(failed.status, 0);
   assert.match(failed.stderr, /^Grading failed: /m);
   assert.deepEqual(runnerCommands(failed.stdout + failed.stderr), []);
+}));
+
+test('hidden tests run only on the origin\'s main branch, never a tag of that name', () => withTmp(tmp => {
+  const { git, commit } = gitRepo(path.join(tmp, 'repo'));
+  commit('f.txt', 'main\n', 'on main');
+  git('branch', 'other\u00a0branch');
+  const bundle = path.join(tmp, 'branches.bundle');
+  git('bundle', 'create', '--quiet', bundle, '--all');
+  const imported = cloneOriginBundle(bundle, path.join(tmp, 'branches.git'));
+  // Branches keep their names byte for byte; tags are not imported.
+  assert.deepEqual(execFileSync('git', ['--git-dir', imported, 'for-each-ref', '--format=%(refname)'], { encoding: 'utf8' }).trim().split('\n'),
+    ['refs/heads/main', 'refs/heads/other\u00a0branch']);
+
+  git('tag', 'main');
+  git('checkout', '--quiet', '-b', 'unrelated');
+  commit('f.txt', 'unrelated\n');
+  git('branch', '-D', 'main');
+  const tagged = path.join(tmp, 'tagged.bundle');
+  git('bundle', 'create', '--quiet', tagged, '--all');
+  const origin = cloneOriginBundle(tagged, path.join(tmp, 'tagged.git'));
+  assert.throws(() => verifyOrigin(origin, 'fixture'), /no refs\/heads\/main/);
+  // A repository the host didn't import is checked the same way.
+  assert.throws(() => verifyOrigin(path.join(tmp, 'repo/.git'), 'fixture'), /no refs\/heads\/main/);
 }));
 
 test('session ids from trial evidence never become paths outside its session-state folder', () => withTmp(tmp => {
