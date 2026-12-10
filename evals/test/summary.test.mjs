@@ -98,3 +98,17 @@ test('an error message that quotes trial text prints as one line with no workflo
     assert.deepEqual(runnerCommands(line), [], line);
   }
 });
+
+test('malformed diagnostics from the trial never stop the summary', () => {
+  for (const run of [{ sessionErrors: 'oops' }, { sessionErrors: [null, 5, 'x'] }, { sessionError: 'x', spendUnknown: 7, teardown: 'late' }]) {
+    const { summary } = render({ reason: 'infra_error', error: 'App failure', ...run });
+    assert.match(summary, /- Session errors in order: none\n/, JSON.stringify(run));
+    assert.match(summary, /- Teardown \(not in wall time\): none\n/, JSON.stringify(run));
+  }
+  // A diagnostic the summary can't format leaves the rest of the summary, the result's table and verdict.
+  const { result } = render({ reason: 'infra_error', error: 'App failure' });
+  result.sessionDetails[0].agents = null;
+  const summary = trialSummary(result, { taskId: 'smoke', trial: 1, arm: 'a', resultsPath: '/r/results.json' });
+  assert.match(summary, /^\| infra_error \| failed \|/m);
+  assert.match(summary, /\*\*Diagnostics\*\* could not be formatted/);
+});

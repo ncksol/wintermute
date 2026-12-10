@@ -10,15 +10,19 @@ const short = id => cell(id).slice(0, 8);
 // An error's first line as one safe cell: its message can quote trial text.
 export const errorLine = error => cell(String(error?.message ?? error).split(/\r\n|\n|\r/)[0]);
 const fixed = (v, digits) => typeof v === 'number' ? v.toFixed(digits) : cell(v);
+// The driver's fields come from the trial's run-result.json: only an object, or a list of them, is read; anything else
+// counts as none.
+const record = v => v && typeof v === 'object' && !Array.isArray(v) ? v : null;
+const records = v => Array.isArray(v) ? v.filter(record) : [];
 
 function diagnostics(result) {
-  const d = result.driver ?? {};
-  const se = d.sessionError;
-  const errors = (d.sessionErrors ?? []).map(e => `${cell(e.errorType ?? 'untyped')} → ${cell(e.category)}, status ${cell(e.status)}, ` +
+  const d = record(result.driver) ?? {};
+  const se = record(d.sessionError);
+  const errors = records(d.sessionErrors).map(e => `${cell(e.errorType ?? 'untyped')} → ${cell(e.category)}, status ${cell(e.status)}, ` +
     `session ${short(e.session)}`);
-  const su = d.spendUnknown;
+  const su = record(d.spendUnknown);
   const flags = [d.protocolError && 'non-JSON App frame', d.humanWait && 'human wait'].filter(Boolean);
-  const td = d.teardown;
+  const td = record(d.teardown);
   const teardown = !td ? 'none' : td.error ? `error (${cell(td.error)})`
     : `waited ${fixed(td.waitedSeconds, 1)} s for ${cell(td.pendingAtStart)} in-flight compaction(s)${td.timedOut ? `, ${cell(td.pendingAtEnd)} still running` : ''}`;
   const cost = result.costStatus === 'incomplete_shutdown_cancel'
@@ -40,6 +44,13 @@ function diagnostics(result) {
     `- Children: ${result.childCount ?? 'unknown'}\n\n` +
     '| Session | Role | Agent | Model | Effort | USD | Usage |\n|---|---|---|---|---|---|---|\n' +
     (rows.length ? `${rows.join('\n')}\n` : '| none | | | | | | |\n') + '\n';
+}
+
+// The diagnostics are a help, not the result: when they can't be formatted, the summary keeps its table and verdict.
+function formattedDiagnostics(result) {
+  if (!Array.isArray(result.sessionDetails)) return '';
+  try { return diagnostics(result); }
+  catch { return '**Diagnostics** could not be formatted; see `results.json`.\n\n'; }
 }
 
 function attemptNote(a) {
@@ -73,7 +84,7 @@ export function trialSummary(result, { taskId, trial, arm, resultsPath }) {
           'Run the account preflight (`preflight_only: true`) before another trial.\n\n'
         : (result.driverFailure ? `**Trial failed:** ${cell(result.driverFailure.reason)}.\n\n` : '') +
           `Invariants: ${Object.entries(result.trace.checks).map(([id, check]) => `${id}: ${check.status}`).join('; ') || 'no usable trace evidence'}.\n\n`) +
-    (Array.isArray(result.sessionDetails) ? diagnostics(result) : '') +
+    formattedDiagnostics(result) +
     `Results: \`${resultsPath}\`\n\n`;
 }
 

@@ -522,6 +522,15 @@ test('retained results are refused anywhere in the public checkout, including th
   }
 }));
 
+test('a malformed diagnostic in the driver result never costs the trial its published grade', () => withHost(({ host, fixture }) => {
+  const dir = infraFixture(fixture('diagnostics'));
+  writeJSON(path.join(dir, 'run-result.json'), runResult({ sessionErrors: [null] }));
+  const { run, result, read } = host(dir);
+  assert.equal(run.status, 1, run.stderr);
+  assert.equal(result().status, 'infra_error', run.stderr);
+  assert.match(read('summary.md'), /- Session errors in order: none\n/);
+}));
+
 test('trial output over the host import budget is an infrastructure failure and nothing of it is retained', () => withHost(({ host, fixture }) => {
   const { run, trialDir, result, read } = host(infraFixture(fixture('budget')), { FAKE_SPARSE: String(IMPORT_LIMITS.bytes + 1) });
   assert.equal(run.status, 1, run.stderr);
