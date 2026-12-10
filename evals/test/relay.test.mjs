@@ -85,10 +85,12 @@ test('status prints fixed job labels and conclusions only', () => {
   assert.equal(jobLabel('eval / run (check, , 0)'), 'run (check)');
   assert.equal(jobLabel('eval / gate'), 'gate');
   assert.equal(jobLabel('report'), 'report');
-  for (const bad of ['Set up job', 'eval / gate\n::warning::x', null]) assert.equal(jobLabel(bad), null);
-  for (const unexpanded of ['eval / run (x; echo)', 'run (fixture_1)',
+  for (const bad of ['Set up job', 'eval / gate\n::warning::x', null, 'eval / run (x; echo)', 'run (fixture_1)',
     'run (smoke_1, other, 1)', 'run (smoke_1, smoke, 2)', 'run (check, smoke, 0)',
-    `run (${'x'.repeat(64)}_1)`]) assert.equal(jobLabel(unexpanded), 'run');
+    `run (${'x'.repeat(64)}_1)`]) assert.equal(jobLabel(bad), null);
+  for (const unexpanded of ['run', 'eval / run (matrix.key)', 'run (${{ matrix.key }})'])
+    assert.equal(jobLabel(unexpanded), 'run');
+  assert.equal(jobLabel('eval / run (other format)', 'skipped'), 'run');
   assert.deepEqual(statusLines({ id: 5, status: 'completed', conclusion: 'failure' }, [
     { name: 'eval / gate', status: 'completed', conclusion: 'success' },
     { name: 'eval / run (smoke_1, smoke, 1)', status: 'completed', conclusion: 'success' },

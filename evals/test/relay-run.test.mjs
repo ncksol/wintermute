@@ -90,6 +90,16 @@ test('cancellation before matrix expansion leaves the trial budget untouched', a
   }
 });
 
+test('unknown run-job formats refuse admission unless the job skipped', async () => {
+  for (const name of ['eval / run (smoke_1, smoke, 1, x)', 'run smoke_1']) {
+    for (const conclusion of ['cancelled', 'success']) {
+      const h = holdout({ runs: [done(1, tenTrials, undefined, conclusion)], jobs: { 1: [job(name, conclusion)] } });
+      assert.equal((await relay(h)).code, 'history_unavailable', `${name}: ${conclusion}`);
+      assert.deepEqual(h.state.dispatched, []);
+    }
+  }
+});
+
 test('a failed or unconfirmed dispatch never repeats the POST or includes response text', async () => {
   const failed = await relay(holdout({ sent: { status: 'dispatch_failed', http: 422 } }));
   assert.deepEqual(failed.lines, ['relay: dispatch_failed', 'action: request', 'request: req-0001-abc', 'http: 422']);

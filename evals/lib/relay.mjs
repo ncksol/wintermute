@@ -60,7 +60,7 @@ export function admission({ request, runs, admitted, now }) {
   return null;
 }
 
-export function jobLabel(name) {
+export function jobLabel(name, conclusion) {
   if (typeof name !== 'string') return null;
   const label = name.startsWith('eval / ') ? name.slice('eval / '.length) : name;
   if (['gate', 'report', 'reject'].includes(label)) return label;
@@ -68,8 +68,9 @@ export function jobLabel(name) {
   const m = /^run \(([^,()]+)(?:, ([^,()]*), ([0-5]))?\)$/.exec(label);
   if (m && PATTERNS.key.test(m[1]) && (m[2] === undefined ||
     (m[1] === 'check' ? m[2] === '' && m[3] === '0' : `${m[2]}_${m[3]}` === m[1]))) return `run (${m[1]})`;
-  // Cancellation or rejection before matrix expansion leaves no key to charge or print.
-  return label.startsWith('run') ? 'run' : null;
+  // Only known unexpanded names or skipped run jobs prove no trial ran; an unfamiliar format must fail closed.
+  if (['run', 'run (matrix.key)', 'run (${{ matrix.key }})'].includes(label)) return 'run';
+  return conclusion === 'skipped' && label.startsWith('run') ? 'run' : null;
 }
 
 export const admittedFromJobs = jobs => jobs.some(job => job.conclusion !== 'skipped' && jobLabel(job.name)?.startsWith('run ('));
@@ -80,7 +81,7 @@ export function statusLines(run, jobs) {
   const lines = [`status: ${state}`, `run: ${run.id}`];
   if (state === 'completed') lines.push(`conclusion: ${CONCLUSIONS.includes(run.conclusion) ? run.conclusion : 'unknown'}`);
   for (const job of jobs) {
-    const label = jobLabel(job.name);
+    const label = jobLabel(job.name, job.conclusion);
     if (label) lines.push(`job: ${label} ${CONCLUSIONS.includes(job.conclusion) ? job.conclusion :
       job.status === 'completed' ? 'unknown' : 'pending'}`);
   }
@@ -128,7 +129,7 @@ export async function runRelay({ env, holdout, headOf, now = Date.now, sleep = p
       }
       const expected = new Set(matrixFor(title, true).include.map(row => `run (${row.key})`));
       for (const job of jobs) {
-        const label = jobLabel(job.name);
+        const label = jobLabel(job.name, job.conclusion);
         if (!label || (job.conclusion !== 'skipped' && label.startsWith('run (') && !expected.has(label)))
           return out('history_unavailable');
       }
