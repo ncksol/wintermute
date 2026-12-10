@@ -1,5 +1,5 @@
 import { PATTERNS } from './eval-run-codes.mjs';
-import { parseTasks } from './gate.mjs';
+import { matrixFor, parseTasks } from './gate.mjs';
 
 export const HOLDOUT = 'alan-purring/wintermute-holdout';
 export const EVAL_WORKFLOW = 'eval.yml';
@@ -43,17 +43,21 @@ export function parseRequest(env) {
 const DAY = 86400000;
 export const utcDayStart = ms => Math.floor(ms / DAY) * DAY;
 export const historySince = ms => new Date(utcDayStart(ms) - (CAPS.historyDays - 1) * DAY).toISOString();
+// The id is the first field. A truncated task list must not release an id or hide its run from status.
+const carriesId = (run, id) => typeof run.display_title === 'string' && run.display_title.startsWith(`eval|req=${id}|`);
 
 // runs covers the 30-day window; admitted(id) reports whether the gate let any run job start.
 export function admission({ request, runs, admitted, now }) {
   if (runs.some(r => r.status !== 'completed')) return 'busy';
-  const rows = runs.map(run => ({ run, title: parseTitle(run.display_title) }));
-  if (rows.some(r => r.title?.requestId === request.requestId)) return 'duplicate_request';
-  const today = rows.filter(r => Date.parse(r.run.created_at) >= utcDayStart(now));
+  if (runs.some(r => carriesId(r, request.requestId))) return 'duplicate_request';
+  const today = runs.filter(r => Date.parse(r.created_at) >= utcDayStart(now));
   if (today.length >= CAPS.runsPerDay) return 'cap_reached';
   if (request.mode === 'trials') {
-    const used = today.reduce((sum, { run, title }) => sum + (title === null ? CAPS.trialsPerDay :
-      title.mode === 'trials' && admitted(run.id) ? title.tasks.length * title.trials : 0), 0);
+    const used = today.reduce((sum, run) => {
+      const title = parseTitle(run.display_title);
+      return sum + (title === null ? CAPS.trialsPerDay :
+        title.mode === 'trials' && admitted(run.id, title) ? title.tasks.length * title.trials : 0);
+    }, 0);
     if (used + request.tasks.length * request.trials > CAPS.trialsPerDay) return 'cap_reached';
   }
   return null;
@@ -80,4 +84,69 @@ export function statusLines(run, jobs) {
       job.status === 'completed' ? 'unknown' : 'pending'}`);
   }
   return lines;
+}
+
+export class RelayFailure extends Error {
+  constructor(code) { super(code); this.code = code; }
+}
+
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+const positiveId = id => Number.isSafeInteger(id) && id > 0;
+
+export async function runRelay({ env, holdout, headOf, now = Date.now, sleep = pause }) {
+  const { valid, request } = parseRequest(env);
+  const out = (code, ...fields) => ({ code, lines: [`relay: ${code}`, `action: ${request.action ?? 'n/a'}`,
+    `request: ${request.requestId ?? 'n/a'}`, ...fields] });
+  if (!valid) return out('invalid_input');
+  try {
+    if (request.action === 'status') {
+      const runs = await holdout.runs(historySince(now()));
+      const found = runs.filter(r => carriesId(r, request.requestId))
+        .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.id - a.id)[0];
+      if (!found) return out('not_found');
+      const [state, ...jobs] = statusLines(found, await holdout.jobs(found.id));
+      return out(state.slice('status: '.length), ...jobs);
+    }
+
+    const sha = headOf(request.branch);
+    if (sha === null) return out('branch_not_found');
+    if (typeof sha !== 'string' || !PATTERNS.sha.test(sha)) return out('relay_error');
+    if (await holdout.hasActiveRun()) return out('busy');
+    const at = now(), runs = await holdout.runs(historySince(at));
+    // Apply refusals that need no job reads first. Only inspect the runs whose admission could affect the trial cap.
+    const candidates = [];
+    const check = admitted => admission({ request, runs, admitted, now: at });
+    const refused = check((id, title) => { candidates.push({ id, title }); return false; });
+    if (refused) return out(refused);
+    const admitted = new Set();
+    for (const { id, title } of candidates) {
+      const jobs = await holdout.jobs(id, { allAttempts: true });
+      const expected = new Set(matrixFor(title, true).include.map(row => `run (${row.key})`));
+      const labels = jobs.map(j => jobLabel(j.name));
+      if (!jobs.length || labels.some(label => !label || (label.startsWith('run (') && !expected.has(label))))
+        return out('history_unavailable');
+      if (admittedFromJobs(jobs)) admitted.add(id);
+    }
+    if (admitted.size && check(id => admitted.has(id))) return out('cap_reached');
+
+    const sent = await holdout.dispatch({ sha, branch: request.branch, pr: '', mode: request.mode,
+      tasks: request.tasks.join(','), trials: String(request.trials), baseline: 'false', request_id: request.requestId });
+    if (sent.status === 'dispatch_failed' && Number.isInteger(sent.http) && sent.http >= 100 && sent.http <= 599)
+      return out('dispatch_failed', `http: ${sent.http}`);
+    const unknown = () => out('dispatch_unknown', `sha: ${sha}`);
+    if (sent.status !== 'dispatched' || !positiveId(sent.runId)) return unknown();
+
+    // Keep the request slot until the next admission check can see the dispatch. After a POST, never suggest retrying.
+    const since = new Date(utcDayStart(at)).toISOString(), signal = AbortSignal.timeout(30000);
+    try {
+      for (let i = 0; i <= 10 && !signal.aborted; i++) {
+        if ((await holdout.runs(since, { signal })).some(r => r.id === sent.runId))
+          return out('dispatched', `sha: ${sha}`, `branch: ${request.branch}`, `run: ${sent.runId}`);
+        if (i < 10) await sleep(3000);
+      }
+    } catch { return unknown(); }
+    return unknown();
+  } catch (error) {
+    return out(error instanceof RelayFailure && error.code === 'history_unavailable' ? 'history_unavailable' : 'relay_error');
+  }
 }
