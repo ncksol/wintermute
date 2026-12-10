@@ -331,9 +331,10 @@ How the requester reads `status` when there is no comment:
   `branch`, `requestId` and `kit`.
 - Kit comparison: the report job fetches the tested `sha` with
   `git fetch --depth 1` (no checkout) and diffs it against the pin over the
-  pinned kit paths: `evals/` except `evals/test/` and `evals/README.md`,
-  plus `.github/workflows/eval-run.yml`. Harness and task Markdown count
-  because trials use them as inputs.
+  pinned kit paths: `evals/` except `evals/test/`, `evals/README.md`, and
+  `evals/vally/`, plus `.github/workflows/eval-run.yml`. Harness and task
+  Markdown count because trials use them as inputs; scored runs don't use
+  the Vally suite.
   The result (`same`, `differs` or `unknown` when the fetch fails) is stored in
   `run.json`, so the comment step renders it. `differs` adds a row: "this run
   used the pin's eval kit and tasks, not the tested commit's". A failed fetch
