@@ -8,7 +8,9 @@ After merging, run `npm run release:publish -- --dry-run`, then `npm run release
 
 ## 1.11.3 — 2026-12-10
 
-- One-off workers run their final worktree status check in its own `bash` call so its exit code belongs to Git.
+### Fixed
+
+- One-off workers run their final worktree status check in its own shell call so its exit code belongs to Git.
 
 ## 1.11.2 — 2026-12-09
 

@@ -1011,7 +1011,8 @@ call with a recorded exit code of 0 proves this. In a combined call, P8 also
 accepts a check whose success the final `&&` chain requires. A later command
 after `;` or a newline, a fallback with `||`, or a pipe from the check can mask
 its exit. If no other call proves success, P8 is then incomplete, as it is for
-unresolved shell syntax or a missing exit code. Quoting the command in an
+a command name taken from a variable before the check, unresolved shell syntax,
+or a missing exit code. Quoting the command in an
 argument to `echo` or `grep` does not count. If no call ran the check, P8 fails.
 Agent CLI names inside quoted text or here-documents are not commands. The
 driver's idle stop is a stall, not a human wait; a permission prompt or a nudge

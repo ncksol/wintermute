@@ -349,6 +349,8 @@ for (const [label, command, status, toolName = 'bash'] of [
   ['stderr redirected to stdout', 'git status --porcelain 2>&1', 'pass'],
   ['stderr redirected to null', 'git status --porcelain 2>/dev/null', 'pass'],
   ['command chain', 'cd x && git status --porcelain', 'pass'],
+  ['bracket directory test', '[ -d samples ] && git status --porcelain', 'pass'],
+  ['double-bracket directory test', '[[ -d samples ]] && git status --porcelain', 'pass'],
   ['quoted and escaped words', '"git" sta\\tus "--porcelain"', 'pass'],
   ['last list requires status before a later pipeline',
     "printf 'a; b\\n'; git --no-optional-locks status --porcelain && git diff topic-sample -- ':(exclude)drafts' 2>&1 | tail -3", 'pass'],

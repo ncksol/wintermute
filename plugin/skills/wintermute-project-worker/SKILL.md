@@ -85,7 +85,7 @@ Summary: The endpoint and its tests are pushed, and the PR is open for review.
 
 - Write no `Evidence:` or `Blockers:` field, and no test counts, commands or file lists.
 - When your result is longer than one sentence, such as review findings, research or a claims check's results, write it to a file in the folder your kickoff names, and link it in the sentence as a Markdown link with a short name and the file's full path.
-- In a one-off job, after your last worktree change and before your final handoff, run exactly `git status --porcelain --untracked-files=all` alone in a `bash` call, with no redirects. Keep the output under `Evidence:` in your own thread or assigned result file. In the handoff sentence, say whether the worktree is clean.
+- In a one-off job, after your last worktree change and before your final handoff, run exactly `git status --porcelain --untracked-files=all` alone in one shell call (`bash`, or `powershell` on Windows), with no redirects. Say whether the worktree is clean in the handoff sentence. Don't put the output in the handoff.
 - A handoff doesn't close the assignment. If you must report part of a result early, start the sentence with "Partial:", and send the final handoff later with the same `assignment_id`. If your result changes in a material way after a handoff, send another handoff with the same `assignment_id`.
 
 **Question, helper request or blocker.** A question, or a request for a helper, is `needs_input`. A material blocker, including two failed attempts at the same problem or a publish that failed, is `blocked`, sent with `purpose: "error"`. Both have three fields:

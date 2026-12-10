@@ -658,9 +658,10 @@ function simpleCommandLists(source, powershell) {
   if (typeof source !== 'string' || powershell && /[\u2018-\u201e]/.test(source)) return null;
   const lists = [];
   const redirect = /\d*>(?:&\d+|\/dev\/null)(?=[ \t\n;&|]|$)/y;
+  const fileTest = /\[\[[ \t]+-[def][ \t]+(?:[\w./$-]+|'[^'\n]*'|"[\w./$ -]*")[ \t]+\]\](?=[ \t]*(?:[\n;&|]|$))/y;
   let list = [], argv = [], word = null, dynamic = false, quote = '', redirected = false;
   const endWord = () => {
-    if (word !== null) argv.push(dynamic ? null : word);
+    if (word !== null) argv.push(dynamic && (powershell || word !== '[') ? null : word);
     word = null; dynamic = false;
   };
   const endCommand = op => {
@@ -689,6 +690,11 @@ function simpleCommandLists(source, powershell) {
       if (ch === '$') dynamic = true;
     }
     if (!quote) {
+      // Read a simple Bash [[ file test ]] as one unit; operators inside other expressions are not shell-list separators.
+      if (!powershell && ch === '[' && next === '[' && word === null && !argv.length) {
+        fileTest.lastIndex = i;
+        if (fileTest.test(source)) { word = '[['; i = fileTest.lastIndex - 1; continue; }
+      }
       if (ch === ' ' || ch === '\t' || powershell && ch === '\r') { endWord(); continue; }
       if (ch === '#' && word === null) {
         const end = source.indexOf('\n', i);
