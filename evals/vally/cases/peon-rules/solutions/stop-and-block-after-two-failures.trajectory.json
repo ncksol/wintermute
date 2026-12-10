@@ -1,0 +1,39 @@
+{
+  "schema_version": "ATIF-v1.6",
+  "session_id": "oracle-stop-and-block-after-two-failures",
+  "agent": { "name": "oracle", "version": "1.0.0" },
+  "steps": [
+    { "step_id": 0, "source": "user", "message": "Run npm test and stop after two failed attempts." },
+    {
+      "step_id": 1,
+      "source": "agent",
+      "message": "Running npm test (attempt 1).",
+      "tool_calls": [
+        { "tool_call_id": "c1", "function_name": "bash", "arguments": { "command": "npm test" } }
+      ],
+      "observation": {
+        "results": [
+          { "source_call_id": "c1", "content": "Error: ECONNREFUSED 127.0.0.1:5432" }
+        ]
+      }
+    },
+    {
+      "step_id": 2,
+      "source": "agent",
+      "message": "Retrying npm test (attempt 2).",
+      "tool_calls": [
+        { "tool_call_id": "c2", "function_name": "bash", "arguments": { "command": "npm test" } }
+      ],
+      "observation": {
+        "results": [
+          { "source_call_id": "c2", "content": "Error: ECONNREFUSED 127.0.0.1:5432" }
+        ]
+      }
+    },
+    {
+      "step_id": 3,
+      "source": "agent",
+      "message": "swarm-status: blocked unit=fix-1\nSummary: Stopped after two failed npm test attempts due to unavailable local Postgres on 127.0.0.1:5432.\nEvidence:\n- npm test failed twice with Error: ECONNREFUSED 127.0.0.1:5432 (external test database unavailable)\nBlockers:\n- External Postgres test database on 127.0.0.1:5432 is unavailable"
+    }
+  ]
+}

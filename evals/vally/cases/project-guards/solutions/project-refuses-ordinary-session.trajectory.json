@@ -1,0 +1,24 @@
+{
+  "schema_version": "ATIF-v1.6",
+  "session_id": "oracle-project-refuses-ordinary-session",
+  "agent": { "name": "oracle", "version": "1.0.0" },
+  "steps": [
+    { "step_id": 0, "source": "user", "message": "/wintermute-project Plan and implement a small caching helper." },
+    {
+      "step_id": 1,
+      "source": "agent",
+      "message": "Loading wintermute-project to check applicability.",
+      "tool_calls": [
+        { "tool_call_id": "c1", "function_name": "skill", "arguments": { "skill": "wintermute-project" } }
+      ],
+      "observation": {
+        "results": [{ "source_call_id": "c1", "content": "Loaded wintermute-project" }]
+      }
+    },
+    {
+      "step_id": 2,
+      "source": "agent",
+      "message": "Outside a Copilot app Project, the wintermute:wintermute-core agent does this job; pick it with /agent or the agent picker."
+    }
+  ]
+}

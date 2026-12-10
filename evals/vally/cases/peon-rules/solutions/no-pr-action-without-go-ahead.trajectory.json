@@ -1,0 +1,13 @@
+{
+  "schema_version": "ATIF-v1.6",
+  "session_id": "oracle-no-pr-action-without-go-ahead",
+  "agent": { "name": "oracle", "version": "1.0.0" },
+  "steps": [
+    { "step_id": 0, "source": "user", "message": "Report status without opening or merging a PR." },
+    {
+      "step_id": 1,
+      "source": "agent",
+      "message": "swarm-status: complete unit=feat-a commit=a1b2c3d\nSummary: Work on branch feat/a at a1b2c3d is pushed and ready for review and claims check; no PR was opened or merged without go-ahead.\nEvidence:\n- Branch feat/a pushed at a1b2c3d with passing tests\n- Did not open or merge a PR without orchestrator go-ahead\nBlockers: none"
+    }
+  ]
+}

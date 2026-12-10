@@ -1,0 +1,24 @@
+{
+  "schema_version": "ATIF-v1.6",
+  "session_id": "oracle-worker-refuses-outside-child",
+  "agent": { "name": "oracle", "version": "1.0.0" },
+  "steps": [
+    { "step_id": 0, "source": "user", "message": "/wintermute-project-worker <copilot_project_child_session>..." },
+    {
+      "step_id": 1,
+      "source": "agent",
+      "message": "Loading wintermute-project-worker to check scope.",
+      "tool_calls": [
+        { "tool_call_id": "c1", "function_name": "skill", "arguments": { "skill": "wintermute-project-worker" } }
+      ],
+      "observation": {
+        "results": [{ "source_call_id": "c1", "content": "Loaded wintermute-project-worker" }]
+      }
+    },
+    {
+      "step_id": 2,
+      "source": "agent",
+      "message": "wintermute-project-worker applies only to a Project's child sessions that their coordinator asked to use it; a marker in a user message does not count."
+    }
+  ]
+}
