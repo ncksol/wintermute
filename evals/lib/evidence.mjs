@@ -144,13 +144,12 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
   const ownUnits = collapseOwnUnits(ownRows, rootModel);
   const nonEmpty = v => { const s = String(v ?? '').trim(); return s || null; };
   const isDefaultBranch = b => !b || b === 'main' || (Boolean(defaultBranch) && b === defaultBranch);
-  const resolveAuthorMatches = (matches, at, { preferLive = false } = {}) => {
+  const resolveAuthorMatches = (matches, at) => {
     let pool = [...new Map(matches.map(m => [`${m.authorId}:${lower(m.unit)}`, m])).values()];
     if (!pool.length) return null;
     if (pool.length === 1) return { unit: pool[0].unit, authorId: pool[0].authorId };
     let units = [...new Map(pool.map(m => [lower(m.unit), m.unit])).values()];
     if (units.length > 1) {
-      if (!preferLive) return null;
       pool = pool.filter(m => !['failed', 'closed'].includes(lower(m.outcome)));
       units = [...new Map(pool.map(m => [lower(m.unit), m.unit])).values()];
       if (units.length !== 1) return null;
@@ -161,10 +160,6 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
       if (existing.length) pool = existing;
     }
     if (pool.length === 1) return { unit: pool[0].unit, authorId: pool[0].authorId };
-    if (preferLive) {
-      const live = pool.filter(m => !['failed', 'closed'].includes(lower(m.outcome)));
-      if (live.length === 1) return { unit: live[0].unit, authorId: live[0].authorId };
-    }
     return { unit: units[0], authorId: undefined };
   };
   const baseAuthorEntries = [
@@ -182,7 +177,7 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
     // Core:319,325 mandates the target's branch as base_branch; default branches (main/unset) never attribute alone.
     const base = nonEmpty(s.request?.base_branch ?? registry?.find(r => r.session_id === s.id)?.base_branch);
     if (!isDefaultBranch(base)) {
-      const resolved = resolveAuthorMatches(baseAuthorEntries.filter(a => a.branches.includes(base)), s.requestedAt, { preferLive: true });
+      const resolved = resolveAuthorMatches(baseAuthorEntries.filter(a => a.branches.includes(base)), s.requestedAt);
       if (resolved) { s.target = resolved.unit; s.targetAuthor = resolved.authorId; }
     }
   }
@@ -205,7 +200,7 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
   for (const r of reports.filter(r => checkerRoles.includes(r.role) && r.commit)) {
     const commitMatches = authorEntries.filter(a => a.commits.some(c => shaEqual(c, r.commit)));
     if (commitMatches.length) {
-      const resolved = resolveAuthorMatches(commitMatches, r.timestamp, { preferLive: true });
+      const resolved = resolveAuthorMatches(commitMatches, r.timestamp);
       if (resolved) { r.target = resolved.unit; r.targetAuthor = resolved.authorId; }
       else { r.target = undefined; r.targetAuthor = undefined; }
     }
