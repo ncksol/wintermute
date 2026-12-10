@@ -289,6 +289,25 @@ test('reflog ids from the trial reach Git only as full object ids', () => withTm
   assert.equal(fs.existsSync(marker), false, 'a reflog id reached Git as an option');
 }));
 
+test('graph evidence reads the verified origin with no Git config or object store from the host environment', () => withTmp(tmp => {
+  const marker = path.join(tmp, 'PWNED');
+  const dir = mergeDriverFixture(path.join(tmp, 'trial'), marker);
+  const clean = path.join(tmp, 'clean.git');
+  execFileSync('git', ['clone', '--quiet', '--bare', path.join(dir, 'origin-check.git'), clean], { stdio: 'pipe' });
+  fs.writeFileSync(path.join(tmp, 'attributes'), '* merge=pwn\n');
+  const keys = ['GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0', 'GIT_CONFIG_KEY_1', 'GIT_CONFIG_VALUE_1'];
+  const saved = Object.fromEntries(keys.map(k => [k, process.env[k]]));
+  try {
+    Object.assign(process.env, { GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: 'core.attributesFile', GIT_CONFIG_VALUE_0: path.join(tmp, 'attributes'),
+      GIT_CONFIG_KEY_1: 'merge.pwn.driver', GIT_CONFIG_VALUE_1: `touch '${marker}'; false` });
+    const evidence = loadEvidence(dir, TASK, TOOLS, { originGitDir: clean });
+    assert.equal(evidence.authorizedLanding({ commit: evidence.grants[0].commit }, evidence.landings[0]), false, 'the heads conflict');
+    assert.equal(fs.existsSync(marker), false, 'graph evidence ran a merge driver named by the host environment');
+  } finally {
+    for (const k of keys) if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k];
+  }
+}));
+
 test('run-host and grade never run Git in a trial-made origin-check.git', () => withHost(({ host, tmp, fixture }) => {
   const marker = path.join(tmp, 'PWNED');
   const dir = mergeDriverFixture(fixture('merge-driver'), marker);

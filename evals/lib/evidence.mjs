@@ -257,8 +257,9 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
       .filter(p => p.ok && p.end);
   });
   const gitErrors = new Set();
-  // Graph checks must not run user-configured merge drivers or text converters.
-  const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  // Graph checks read only the verified origin: no merge drivers, text converters or object stores from host config
+  // or the host environment.
+  const gitEnv = GIT_ENV();
   const gitAt = (gitDir, args, options = {}) => {
     if (!gitDir) throw Object.assign(new Error('No verified origin repository'), { code: 'no verified origin' });
     return execFileSync('git', ['--git-dir', gitDir, ...args], { stdio: 'pipe', timeout: 10000, env: gitEnv, ...options });
