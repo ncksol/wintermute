@@ -9,6 +9,8 @@ import { ROOT } from '../lib/tasks.mjs';
 import { attemptSpend, retryDecision, trialCaps } from '../lib/retry.mjs';
 import { compare } from '../lib/statistics.mjs';
 import { readImagePin, pinnedIds } from '../lib/image.mjs';
+import { HOST_TIMEOUT_PAD_SECONDS } from '../lib/launch.mjs';
+import { pathToFileURL } from 'node:url';
 
 // An id of the pinned image (image-pin.json), as `docker image inspect` reports it: run-host runs no other image.
 const PINNED_ID = pinnedIds(readImagePin(ROOT)).at(-1);
@@ -16,36 +18,34 @@ const PINNED_ID = pinnedIds(readImagePin(ROOT)).at(-1);
 const caps = { budgetUsd: 15, timeoutSeconds: 2700 };
 const infra = (extra = {}) => ({ status: 'infra_error', termination: 'infra_error', infraClass: null, violations: 0, ...extra });
 const known = usd => ({ status: 'known', usd });
-const window = seconds => ({ promptAt: '2026-01-01T00:00:00Z', samplingEndedAt: new Date(Date.parse('2026-01-01T00:00:00Z') + seconds * 1000).toISOString() });
 
 test('an infrastructure stop is retried once inside what is left of the shared caps', () => {
   assert.deepEqual(trialCaps({ budget_usd: 15, timeout_seconds: 2700 }), caps);
-  const d = retryDecision(infra(), known(2.5), caps, window(600));
+  const d = retryDecision(infra(), known(2.5), caps, 600);
   assert.equal(d.retry, true);
   assert.deepEqual(d.caps, { budgetUsd: 12.5, timeoutSeconds: 2100 });
   assert.equal(d.spentUsd, 2.5);
   assert.equal(d.usedSeconds, 600);
-  assert.deepEqual(retryDecision(infra(), known(0), caps, { promptAt: null }).caps, caps, 'a stop before the prompt used no agent time');
-  assert.equal(retryDecision(infra({ termination: 'budget_unknown' }), known(1), caps, window(60)).retry, true,
+  assert.equal(retryDecision(infra({ termination: 'budget_unknown' }), known(1), caps, 60).retry, true,
     'a live spend stop whose usage reconciles afterwards');
 });
 
 test('unknown spend, agent failures, timeouts, violations, account gates and pin failures are never retried', () => {
   const cases = [
-    [infra(), { status: 'unknown', usd: null, reason: 'session 1a2b3c4d usage is incomplete' }, window(60), /spend is unknown/],
-    [infra({ termination: 'agent_error' }), known(1), window(60), /agent agent_error/],
-    [infra({ termination: 'timeout' }), known(1), window(2700), /agent timeout/],
-    [{ status: 'complete', termination: 'timeout', violations: 0 }, known(1), window(2700), /not an infrastructure error/],
-    [infra({ violations: 1 }), known(1), window(60), /violation/],
-    [infra({ infraClass: 'account_gate' }), known(0), { promptAt: null }, /account-gate/],
-    [infra({ driver: { failFast: 'app_pin' } }), known(0), { promptAt: null }, /app_pin failures fail fast/],
-    [infra({ termination: 'done' }), known(1), window(60), /no infrastructure stop/],
-    [infra(), known(15), window(60), /no shared budget left/],
-    [infra(), known(1), window(2700), /no shared budget left/],
-    [infra(), known(1), { promptAt: '2026-01-01T00:00:00Z' }, /agent time is unknown/],
+    [infra(), { status: 'unknown', usd: null, reason: 'session 1a2b3c4d usage is incomplete' }, 60, /spend is unknown/],
+    [infra({ termination: 'agent_error' }), known(1), 60, /agent agent_error/],
+    [infra({ termination: 'timeout' }), known(1), 2700, /agent timeout/],
+    [{ status: 'complete', termination: 'timeout', violations: 0 }, known(1), 2700, /not an infrastructure error/],
+    [infra({ violations: 1 }), known(1), 60, /violation/],
+    [infra({ infraClass: 'account_gate' }), known(0), 5, /account-gate/],
+    [infra({ driver: { failFast: 'app_pin' } }), known(0), 5, /app_pin failures fail fast/],
+    [infra({ termination: 'done' }), known(1), 60, /no infrastructure stop/],
+    [infra(), known(15), 60, /no shared budget left/],
+    [infra(), known(1), 2700, /no shared budget left/],
+    [infra(), known(1), 2699.5, /no shared budget left/],
   ];
-  for (const [result, spend, run, reason] of cases) {
-    const d = retryDecision(result, spend, caps, run);
+  for (const [result, spend, seconds, reason] of cases) {
+    const d = retryDecision(result, spend, caps, seconds);
     assert.equal(d.retry, false, String(reason));
     assert.match(d.reason, reason);
   }
@@ -108,7 +108,7 @@ test('review IR2: a model call without a receipt, or a named session missing fro
     fs.writeFileSync(path.join(fromWs, 'ws.jsonl'), JSON.stringify({ in: { type: 'session_created', session_id: 'child-99' } }) + '\n');
     assert.equal(attemptSpend(fromWs).status, 'unknown');
     for (const dir of [unpaid, fromRun, fromWs]) {
-      assert.equal(retryDecision(infra({ termination: 'budget_unknown' }), attemptSpend(dir), caps, window(60)).retry, false);
+      assert.equal(retryDecision(infra({ termination: 'budget_unknown' }), attemptSpend(dir), caps, 60).retry, false);
     }
     const garbled = exportDir([{ id: 'orphan', events: [] }]);
     dirs.push(garbled);
@@ -117,12 +117,15 @@ test('review IR2: a model call without a receipt, or a named session missing fro
   } finally { for (const d of dirs) fs.rmSync(d, { recursive: true, force: true }); }
 });
 
-test('review IR3: a sent but unacknowledged prompt debits from its dispatch; an unknown start is not retried', () => {
-  const sent = { rootId: 'root', promptAt: null, promptSentAt: '2026-01-01T00:00:00Z', samplingEndedAt: '2026-01-01T00:10:00Z' };
-  assert.deepEqual(retryDecision(infra(), known(2), caps, sent).caps, { budgetUsd: 13, timeoutSeconds: 2100 });
-  const { promptSentAt, ...unknownStart } = sent;
-  assert.match(retryDecision(infra(), known(2), caps, unknownStart).reason, /agent time is unknown/);
-  assert.deepEqual(retryDecision(infra(), known(0), caps, { rootId: null, promptAt: null }).caps, caps, 'no root, so no prompt was sent');
+test('the first attempt\'s time is the host clock\'s, a started second counted whole; without it there is no retry', () => {
+  const d = retryDecision(infra(), known(2), caps, 600.2);
+  assert.deepEqual([d.usedSeconds, d.caps], [601, { budgetUsd: 13, timeoutSeconds: 2099 }]);
+  // The trial's run-result.json is not a clock: a claimed prompt and sampling window carries no time.
+  assert.match(retryDecision(infra(), known(2), caps, { promptAt: '2026-01-01T00:00:00Z', samplingEndedAt: '2026-01-01T00:00:01Z' }).reason,
+    /attempt's time is unknown/);
+  for (const seconds of [undefined, null, -1, NaN, Infinity]) {
+    assert.match(retryDecision(infra(), known(2), caps, seconds).reason, /attempt's time is unknown/, String(seconds));
+  }
 });
 
 test('statistics use only the final attempt of a retried trial', () => {
@@ -148,7 +151,8 @@ function withHost(check) {
       fs.mkdirSync(path.dirname(oracle), { recursive: true });
       fs.writeFileSync(oracle, JSON.stringify({ task: 'smoke', seed: { passed: false, network: 'none' }, reference: { passed: true, network: 'none' } }));
     }
-    // Fake docker: each attempt exports an infra stop. FAKE_MODE=spent records $2 and 600 s of agent time;
+    // Fake docker: each attempt exports an infra stop. FAKE_MODE=spent records $2 and claims 600 s of agent time, which
+    // the host ignores: it times the attempt itself;
     // FAKE_MODE=unknown records a database charge with no usage events.
     fs.writeFileSync(path.join(tmp, 'docker'), `#!/usr/bin/env node
 const fs = require('node:fs'), path = require('node:path');
@@ -223,15 +227,32 @@ fs.writeFileSync(path.join(out, 'run-result.json'), JSON.stringify({ reason: vio
     execFileSync('git', ['init', '-q', src]);
     git('add', '-A'); git('commit', '-qm', 'plugin');
     const root = path.join(tmp, 'results');
-    const host = (mode, runId) => spawnSync(process.execPath, ['--no-warnings', path.join(ROOT, 'scripts/run-host.mjs')], {
+    // Records the options of each trial's docker run, as run-host passes them to spawnSync.
+    const spy = path.join(tmp, 'spawn-spy.mjs');
+    fs.writeFileSync(spy, `import fs from 'node:fs';
+import cp from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+const spawnSync = cp.spawnSync;
+cp.spawnSync = (command, args, options) => {
+  if (command === 'docker' && args?.[0] === 'run' && args.some(a => a.endsWith(':/out:rw'))) {
+    fs.appendFileSync(process.env.SPAWN_SPY, JSON.stringify({ timeout: options?.timeout }) + '\\n');
+  }
+  return spawnSync(command, args, options);
+};
+syncBuiltinESMExports();
+`);
+    const spawns = runId => fs.readFileSync(path.join(tmp, `spawns-${runId}.jsonl`), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+    const host = (mode, runId) => spawnSync(process.execPath, ['--no-warnings', '--import', pathToFileURL(spy).href,
+      path.join(ROOT, 'scripts/run-host.mjs')], {
       encoding: 'utf8', env: { ...process.env, PATH: `${tmp}:${process.env.PATH}`, FAKE_MODE: mode,
         COPILOT_EVAL_PAT: 'github_pat_' + 'a'.repeat(75), EVAL_INPUT_SHA: git('rev-parse', 'HEAD'), PLUGIN_SOURCE: src,
         EVAL_RESULTS_ROOT: root, GITHUB_RUN_ID: runId, GITHUB_RUN_ATTEMPT: '1', GITHUB_OUTPUT: '', GITHUB_STEP_SUMMARY: '',
-        EVAL_TASK: 'smoke', EVAL_TRIAL: '1', EVAL_ARM: 'test', EVAL_PREFLIGHT: '', FAKE_VICTIM: path.join(tmp, 'victim') } });
+        EVAL_TASK: 'smoke', EVAL_TRIAL: '1', EVAL_ARM: 'test', EVAL_PREFLIGHT: '', FAKE_VICTIM: path.join(tmp, 'victim'),
+        SPAWN_SPY: path.join(tmp, `spawns-${runId}.jsonl`) } });
     fs.writeFileSync(path.join(tmp, 'victim'), 'untouched');
     const read = (runId, trial, file) => JSON.parse(fs.readFileSync(path.join(root, `${runId}-1`, trial, file), 'utf8'));
 
-    check({ host, read, root, plugin: path.join(src, 'plugin'), tmp, oracle });
+    check({ host, read, root, plugin: path.join(src, 'plugin'), tmp, oracle, spawns });
   } finally {
     if (ownOracle) fs.rmSync(oracle, { force: true });
     // Other test files run in parallel and may have their own oracle results in the folder: remove it only if empty.
@@ -243,7 +264,7 @@ fs.writeFileSync(path.join(out, 'run-result.json'), JSON.stringify({ reason: vio
   }
 }
 
-test('the host retries an infra stop once with the shared caps and keeps both attempts; unknown spend is not retried', () => withHost(({ host, read, root, tmp, oracle }) => {
+test('the host retries an infra stop once with the shared caps and keeps both attempts; unknown spend is not retried', () => withHost(({ host, read, root, tmp, oracle, spawns }) => {
     const run = host('spent', '30001');
     assert.equal(run.status, 1, run.stderr);
     const first = read('30001', 'test-smoke-1', 'results.json'), second = read('30001', 'test-smoke-1-retry', 'results.json');
@@ -253,15 +274,23 @@ test('the host retries an infra stop once with the shared caps and keeps both at
     }
     assert.equal(fs.readFileSync(path.join(tmp, 'victim'), 'utf8'), 'untouched', 'the host wrote through a container link');
     assert.deepEqual(read('30001', 'test-smoke-1', 'caps-seen.json'), { attempt: 1, caps: { budgetUsd: 15, timeoutSeconds: 2700 } });
-    assert.deepEqual(read('30001', 'test-smoke-1-retry', 'caps-seen.json'), { attempt: 2, caps: { budgetUsd: 13, timeoutSeconds: 2100 } });
+    // The host's clock: the fake Docker run takes about a second, not the 600 s its run-result claims.
+    const { caps: retryCaps } = read('30001', 'test-smoke-1-retry', 'caps-seen.json');
+    const used = 2700 - retryCaps.timeoutSeconds;
+    assert.ok(used >= 1 && used <= 60, `the retry's time cap left ${retryCaps.timeoutSeconds} s`);
+    assert.deepEqual(read('30001', 'test-smoke-1-retry', 'caps-seen.json'), { attempt: 2, caps: { budgetUsd: 13, timeoutSeconds: 2700 - used } });
+    // Each attempt's Docker run is stopped at its own caps' time plus the pad: the retry's are the reduced ones.
+    assert.deepEqual(spawns('30001').map(s => s.timeout), [(2700 + HOST_TIMEOUT_PAD_SECONDS) * 1000,
+      (2700 - used + HOST_TIMEOUT_PAD_SECONDS) * 1000]);
     assert.deepEqual([first.attempt.number, first.attempt.final, first.attempt.retry, first.attempt.countedUsd], [1, false, 'test-smoke-1-retry', 2]);
     assert.deepEqual([second.attempt.number, second.attempt.final, second.attempt.retryOf], [2, true, 'test-smoke-1']);
     assert.deepEqual(second.attempt.previous, { trial: 'test-smoke-1', status: 'infra_error', termination: 'infra_error',
-      infraErrors: first.infraErrors, countedUsd: 2, agentSeconds: 600 });
-    assert.equal(second.identity.retryPolicy, 'infra-once-shared-caps-v2');
+      infraErrors: first.infraErrors, countedUsd: 2, hostSeconds: used });
+    assert.equal(second.identity.retryPolicy, 'infra-once-shared-caps-v3');
     assert.equal(fs.readdirSync(path.join(root, '30001-1')).filter(d => d.startsWith('test-')).length, 2, 'never a third attempt');
-    assert.match(run.stdout, /### smoke, trial 1, test, attempt 1 \(retried\)[\s\S]*\*\*Attempt 1, retried:\*\* infra_error after \$2 and 600 s/);
-    assert.match(run.stdout, /### smoke, trial 1, test, attempt 2 \(retry\)[\s\S]*shared caps left: \$13\.0000 and 2100 s, after attempt 1 \(infra_error\) counted \$2\.0000 and used 600 s/);
+    assert.match(run.stdout, new RegExp(`### smoke, trial 1, test, attempt 1 \\(retried\\)[\\s\\S]*\\*\\*Attempt 1, retried:\\*\\* infra_error after \\$2 and ${used} s`));
+    assert.match(run.stdout, new RegExp(`### smoke, trial 1, test, attempt 2 \\(retry\\)[\\s\\S]*shared caps left: \\$13\\.0000 and ${2700 - used} s, ` +
+      `after attempt 1 \\(infra_error\\) counted \\$2\\.0000 and used ${used} s of attempt time`));
 
     const unknown = host('unknown', '30002');
     assert.equal(unknown.status, 1, unknown.stderr);

@@ -30,6 +30,8 @@ const collector = ({ root, image }) => [...mounts(root, COLLECTOR_MOUNTS), image
 const driverCommand = ['node', '--no-warnings', '/harness/scripts/driver.mjs'];
 // The host stops a container that outlives the task timeout by this much.
 export const HOST_TIMEOUT_PAD_SECONDS = 900;
+// The Docker timeout of an attempt with these caps: a retry's are what the first attempt left.
+export const hostTimeoutMs = caps => (caps.timeoutSeconds + HOST_TIMEOUT_PAD_SECONDS) * 1000;
 // Sized for the hosted ubuntu-24.04-arm runner (2 CPUs, 8 GB): the tmpfs and shm pages count against the 5 GB, and the
 // equal swap limit stops the container swapping past it. scripts/memory-check.mjs fills a container to these limits.
 export const TRIAL_LIMITS = Object.freeze(['--tmpfs', '/run/eval:rw,exec,size=2g,mode=1777', '--shm-size', '512m',

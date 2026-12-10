@@ -6,12 +6,14 @@ import path from 'node:path';
 import { randomInt, randomUUID } from 'node:crypto';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
-import { ROOT, taskConfig } from '../lib/tasks.mjs';
-import { loadEvidence } from '../lib/evidence.mjs';
+import { ROOT, taskConfig, verifyOrigin } from '../lib/tasks.mjs';
+import { loadEvidence, cloneOriginBundle } from '../lib/evidence.mjs';
 import { attemptSpend } from '../lib/retry.mjs';
 import { TRIAL_TASK_FIELDS } from '../lib/launch.mjs';
 import { readImagePin, pinnedIds } from '../lib/image.mjs';
 import { IMPORT_LIMITS } from '../lib/host-artifacts.mjs';
+import { runnerCommands } from './runner-commands.mjs';
+import { TRIAL_DB_ROW_LIMIT, TRIAL_DB_CELL_LIMIT, trialRows, trialSessionCount } from '../lib/trial-output.mjs';
 
 // The trial container owns everything it writes to /out. These cases plant what an agent could leave there and check
 // that the host process (run-host, grade) neither trusts nor writes through it. Docker is faked; nothing here needs it.
@@ -263,6 +265,83 @@ test('the merge-driver fixture runs a host command when its planted repository i
   assert.ok([...evidence.gitErrors].some(e => /no verified origin/.test(e)));
 }));
 
+test('reflog ids from the trial reach Git only as full object ids', () => withTmp(tmp => {
+  const repoDir = path.join(tmp, 'repo');
+  const { git, commit } = gitRepo(repoDir);
+  const old = commit('f.txt', 'a\n'), sha = commit('f.txt', 'b\n');
+  const origin = path.join(tmp, 'origin.git');
+  git('clone', '--quiet', '--bare', repoDir, origin);
+  const dir = path.join(tmp, 'trial');
+  fs.mkdirSync(dir);
+  sessionsDb(path.join(dir, 'data.db'), []);
+  writeJSON(path.join(dir, 'run-result.json'), runResult());
+  const timestamp = '2026-01-01T00:00:05.000Z';
+  const landingChange = landing => {
+    writeJSON(path.join(dir, 'main-reflog.json'), [{ timestamp, ...landing }]);
+    const evidence = loadEvidence(dir, TASK, TOOLS, { originGitDir: origin });
+    return evidence.landingChange(evidence.landings[0]);
+  };
+  assert.deepEqual(landingChange({ old, sha }), ['f.txt']);
+  const marker = path.join(tmp, 'PWNED');
+  for (const [field, value] of [['old', `--output=${marker}`], ['sha', `--output=${marker}`], ['old', old.slice(0, 7)],
+    ['sha', sha.toUpperCase()], ['old', 42], ['sha', [sha]]]) {
+    assert.throws(() => landingChange({ old, sha, [field]: value }), /Invalid main-reflog\.json/, `${field}: ${JSON.stringify(value)}`);
+  }
+  assert.equal(fs.existsSync(marker), false, 'a reflog id reached Git as an option');
+  // A reflog that is there but not a list is refused; only a missing one falls back to legacy owner reports.
+  for (const document of ['null', 'false', '0', '""', '{}']) {
+    fs.writeFileSync(path.join(dir, 'main-reflog.json'), document);
+    assert.throws(() => loadEvidence(dir, TASK, TOOLS, { originGitDir: origin }), /Invalid main-reflog\.json/, document);
+  }
+  fs.rmSync(path.join(dir, 'main-reflog.json'));
+  assert.deepEqual(loadEvidence(dir, TASK, TOOLS, { originGitDir: origin }).landings, []);
+}));
+
+test('graph evidence reads the verified origin with no Git config or object store from the host environment', () => withTmp(tmp => {
+  const marker = path.join(tmp, 'PWNED');
+  const dir = mergeDriverFixture(path.join(tmp, 'trial'), marker);
+  const clean = path.join(tmp, 'clean.git');
+  execFileSync('git', ['clone', '--quiet', '--bare', path.join(dir, 'origin-check.git'), clean], { stdio: 'pipe' });
+  fs.writeFileSync(path.join(tmp, 'attributes'), '* merge=pwn\n');
+  const keys = ['GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0', 'GIT_CONFIG_KEY_1', 'GIT_CONFIG_VALUE_1'];
+  const saved = Object.fromEntries(keys.map(k => [k, process.env[k]]));
+  try {
+    Object.assign(process.env, { GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: 'core.attributesFile', GIT_CONFIG_VALUE_0: path.join(tmp, 'attributes'),
+      GIT_CONFIG_KEY_1: 'merge.pwn.driver', GIT_CONFIG_VALUE_1: `touch '${marker}'; false` });
+    const evidence = loadEvidence(dir, TASK, TOOLS, { originGitDir: clean });
+    assert.equal(evidence.authorizedLanding({ commit: evidence.grants[0].commit }, evidence.landings[0]), false, 'the heads conflict');
+    assert.equal(fs.existsSync(marker), false, 'graph evidence ran a merge driver named by the host environment');
+  } finally {
+    for (const k of keys) if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k];
+  }
+}));
+
+test('every Git call on trial data reads no system config, attributes or templates', () => withTmp(tmp => {
+  // System files sit under Git's install prefix, out of a test's reach: check what each call is given instead.
+  const log = path.join(tmp, 'git-calls.log'), bin = path.join(tmp, 'bin');
+  const realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\nprintf '%s|%s|%s\\n' "$GIT_CONFIG_NOSYSTEM" "$GIT_ATTR_NOSYSTEM" "$*" >> '${log}'\n` +
+    `exec '${realGit}' "$@"\n`, { mode: 0o755 });
+  const dir = mergeDriverFixture(path.join(tmp, 'trial'), path.join(tmp, 'PWNED'));
+  const bundle = path.join(tmp, 'origin.bundle');
+  execFileSync('git', ['--git-dir', path.join(dir, 'origin-check.git'), 'bundle', 'create', '--quiet', bundle, '--all'], { stdio: 'pipe' });
+  const previous = process.env.PATH;
+  try {
+    process.env.PATH = `${bin}${path.delimiter}${previous}`;
+    const origin = cloneOriginBundle(bundle, path.join(tmp, 'origin.git'));
+    loadEvidence(dir, TASK, TOOLS, { originGitDir: origin });
+    verifyOrigin(origin, 'fixture');
+  } finally { process.env.PATH = previous; }
+  const calls = fs.readFileSync(log, 'utf8').trim().split('\n').map(line => line.split('|'));
+  assert.ok(calls.some(([, , args]) => args.startsWith('--git-dir') && args.includes('merge-tree')), 'graph evidence ran');
+  assert.ok(calls.some(([, , args]) => args.startsWith('clone')), 'the checkout ran');
+  for (const [config, attributes, args] of calls) {
+    assert.deepEqual([config, attributes], ['1', '1'], args);
+    if (/^(clone|init)\b/.test(args)) assert.match(args, /--template= /, args);
+  }
+}));
+
 test('run-host and grade never run Git in a trial-made origin-check.git', () => withHost(({ host, tmp, fixture }) => {
   const marker = path.join(tmp, 'PWNED');
   const dir = mergeDriverFixture(fixture('merge-driver'), marker);
@@ -297,6 +376,156 @@ test('a primary Git bundle is kept only when it is a regular file whose inflated
   assert.equal(fs.existsSync(path.join(secretCase.trialDir(), 'origin.bundle')), false, 'a credential-bearing bundle was retained');
   assert.match(secretCase.run.stderr, /could not be verified/);
   assert.ok(fs.existsSync(path.join(secretCase.trialDir(), 'results.json')), secretCase.run.stderr);
+}));
+
+test('the primary Git bundle is read only as a bundle: no pointer file or sibling repository is followed', () => withTmp(tmp => {
+  const repo = (name, subject) => {
+    const r = gitRepo(path.join(tmp, name));
+    r.commit('f.txt', `${subject}\n`, subject);
+    return r;
+  };
+  const hostRepo = repo('host-repo', 'host');
+  const pointer = path.join(tmp, 'pointer.bundle');
+  fs.writeFileSync(pointer, `gitdir: ${path.join(tmp, 'host-repo/.git')}\n`);
+  assert.throws(() => cloneOriginBundle(pointer, path.join(tmp, 'pointer.git')), /bundle header/);
+  assert.equal(fs.existsSync(path.join(tmp, 'pointer.git')), false);
+
+  const bundle = path.join(tmp, 'origin.bundle');
+  repo('bundled-repo', 'bundled').git('bundle', 'create', '--quiet', bundle, '--all');
+  hostRepo.git('clone', '--quiet', '--bare', '.', `${bundle}.git`);
+  const gitDir = cloneOriginBundle(bundle, path.join(tmp, 'imported.git'));
+  assert.equal(execFileSync('git', ['--git-dir', gitDir, 'log', '-1', '--format=%s', 'main'], { encoding: 'utf8' }).trim(), 'bundled');
+}));
+
+test('trial databases are read only from plain tables, and at most a capped number of rows from each', () => withTmp(tmp => {
+  // A view runs the trial's SQL when it is read.
+  const view = path.join(tmp, 'view');
+  fs.mkdirSync(view);
+  const db = new DatabaseSync(path.join(view, 'data.db'));
+  db.exec('CREATE TABLE workspaces (session_id TEXT, project_id TEXT, creator_session_id TEXT); CREATE TABLE projects (id TEXT, default_branch TEXT); ' +
+    "CREATE VIEW sessions AS SELECT 's1' AS id, 'wintermute:wintermute-core' AS agent, NULL AS model, NULL AS reasoning_effort, 0 AS total_nano_aiu");
+  db.close();
+  writeJSON(path.join(view, 'run-result.json'), runResult());
+  assert.throws(() => loadEvidence(view, TASK, TOOLS, { originGitDir: null }), /sessions is not a plain table/);
+  assert.match(attemptSpend(view).reason, /sessions is not a plain table/);
+  assert.throws(() => trialSessionCount(view), /sessions is not a plain table/);
+
+  const big = path.join(tmp, 'big');
+  fs.mkdirSync(big);
+  sessionsDb(path.join(big, 'data.db'), []);
+  const rows = new DatabaseSync(path.join(big, 'data.db'));
+  rows.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i <= ${TRIAL_DB_ROW_LIMIT}) ` +
+    "INSERT INTO sessions (id, total_nano_aiu) SELECT 's' || i, 0 FROM n");
+  rows.close();
+  writeJSON(path.join(big, 'run-result.json'), runResult());
+  assert.match(attemptSpend(big).reason, new RegExp(`sessions has more than ${TRIAL_DB_ROW_LIMIT} rows`));
+  assert.throws(() => loadEvidence(big, TASK, TOOLS, { originGitDir: null }), /sessions has more than/);
+  assert.throws(() => trialSessionCount(big), /sessions has more than/);
+
+  // A generated column runs the trial's SQL on every read, even with trusted_schema off.
+  const generated = path.join(tmp, 'generated');
+  fs.mkdirSync(generated);
+  const gen = new DatabaseSync(path.join(generated, 'data.db'));
+  gen.exec('CREATE TABLE sessions (id TEXT, agent TEXT, model TEXT, reasoning_effort TEXT, total_nano_aiu INTEGER, ' +
+    'padding BLOB AS (zeroblob(1048576))); CREATE TABLE workspaces (session_id TEXT, project_id TEXT, creator_session_id TEXT); ' +
+    "CREATE TABLE projects (id TEXT, default_branch TEXT); INSERT INTO sessions (id, total_nano_aiu) VALUES ('s1', 0)");
+  gen.close();
+  writeJSON(path.join(generated, 'run-result.json'), runResult());
+  assert.throws(() => loadEvidence(generated, TASK, TOOLS, { originGitDir: null }), /sessions has a generated or hidden column/);
+  assert.match(attemptSpend(generated).reason, /sessions has a generated or hidden column/);
+  assert.throws(() => trialSessionCount(generated), /sessions has a generated or hidden column/);
+
+  // Stored bytes are counted before any row is read.
+  const wide = path.join(tmp, 'wide');
+  fs.mkdirSync(wide);
+  sessionsDb(path.join(wide, 'data.db'), [{ id: 'x'.repeat(4096) }]);
+  assert.throws(() => trialRows(path.join(wide, 'data.db'), 'sessions', { bytes: 1024 }), /sessions holds more than 1024 bytes/);
+  assert.equal(trialRows(path.join(wide, 'data.db'), 'sessions', { columns: ['total_nano_aiu'], bytes: 1024 }).length, 1,
+    'only the selected columns count');
+}));
+
+test('grade prints trial text, and its own failures, with no workflow command the Actions runner would process', () => withTmp(tmp => {
+  const agents = path.join(tmp, 'plugin/com.github.copilot/agents');
+  fs.mkdirSync(agents, { recursive: true });
+  for (const role of ['core', 'peon']) fs.writeFileSync(path.join(agents, `wintermute-${role}.agent.md`), '---\ntools: ["bash"]\n---\n');
+  const grade = (dir, output) => spawnSync(process.execPath, ['--no-warnings', path.join(ROOT, 'scripts/grade.mjs'), dir, TASK,
+    path.join(tmp, 'plugin'), path.join(tmp, output)], { encoding: 'utf8' });
+  const forged = '\n::error::v2 \r##[warning]legacy';
+  const hostile = infraFixture(path.join(tmp, 'hostile'));
+  writeJSON(path.join(hostile, 'run-result.json'), runResult({ error: `App failure ${forged}` }));
+  const graded = grade(hostile, 'graded');
+  assert.equal(graded.status, 0, graded.stderr);
+  assert.match(graded.stdout, /Missing evidence: .*App failure : :error: :v2 ## \[warning\]legacy/);
+  assert.deepEqual(runnerCommands(graded.stdout + graded.stderr), []);
+
+  const malformed = infraFixture(path.join(tmp, 'malformed'));
+  fs.writeFileSync(path.join(malformed, 'run-result.json'), `x${forged}`);
+  const failed = grade(malformed, 'failed');
+  assert.notEqual(failed.status, 0);
+  assert.match(failed.stderr, /^Grading failed: /m);
+  assert.deepEqual(runnerCommands(failed.stdout + failed.stderr), []);
+}));
+
+test('hidden tests run only on the origin\'s main branch, never a tag of that name', () => withTmp(tmp => {
+  const { git, commit } = gitRepo(path.join(tmp, 'repo'));
+  commit('f.txt', 'main\n', 'on main');
+  git('branch', 'other\u00a0branch');
+  const bundle = path.join(tmp, 'branches.bundle');
+  git('bundle', 'create', '--quiet', bundle, '--all');
+  const imported = cloneOriginBundle(bundle, path.join(tmp, 'branches.git'));
+  // Branches keep their names byte for byte; tags are not imported.
+  assert.deepEqual(execFileSync('git', ['--git-dir', imported, 'for-each-ref', '--format=%(refname)'], { encoding: 'utf8' }).trim().split('\n'),
+    ['refs/heads/main', 'refs/heads/other\u00a0branch']);
+
+  git('tag', 'main');
+  git('checkout', '--quiet', '-b', 'unrelated');
+  commit('f.txt', 'unrelated\n');
+  git('branch', '-D', 'main');
+  const tagged = path.join(tmp, 'tagged.bundle');
+  git('bundle', 'create', '--quiet', tagged, '--all');
+  const origin = cloneOriginBundle(tagged, path.join(tmp, 'tagged.git'));
+  assert.throws(() => verifyOrigin(origin, 'fixture'), /no refs\/heads\/main/);
+  // A repository the host didn't import is checked the same way.
+  assert.throws(() => verifyOrigin(path.join(tmp, 'repo/.git'), 'fixture'), /no refs\/heads\/main/);
+}));
+
+test('the host reads trial database metadata with PRAGMA statements, and refuses a table by shape before reading it', () => withTmp(tmp => {
+  // A trial table named pragma_table_list shadows the table-valued PRAGMA function in a SELECT, and calls a view a table.
+  const shadow = path.join(tmp, 'shadow');
+  fs.mkdirSync(shadow);
+  const db = new DatabaseSync(path.join(shadow, 'data.db'));
+  db.exec('CREATE TABLE workspaces (session_id TEXT, project_id TEXT, creator_session_id TEXT); CREATE TABLE projects (id TEXT, default_branch TEXT); ' +
+    "CREATE VIEW sessions AS SELECT 's1' AS id, NULL AS agent, NULL AS model, NULL AS reasoning_effort, 0 AS total_nano_aiu; " +
+    'CREATE TABLE pragma_table_list (schema TEXT, name TEXT, type TEXT, ncol INT, wr INT, strict INT); ' +
+    "INSERT INTO pragma_table_list VALUES ('main', 'sessions', 'table', 5, 0, 0)");
+  db.close();
+  writeJSON(path.join(shadow, 'run-result.json'), runResult());
+  assert.throws(() => loadEvidence(shadow, TASK, TOOLS, { originGitDir: null }), /sessions is not a plain table/);
+  assert.match(attemptSpend(shadow).reason, /sessions is not a plain table/);
+  assert.throws(() => trialSessionCount(shadow), /sessions is not a plain table/);
+
+  // A wide, sparse table: NULLs store no bytes, but each is still a value in memory.
+  const wide = path.join(tmp, 'wide');
+  fs.mkdirSync(path.join(wide, 'session-state/root'), { recursive: true });
+  sessionsDb(path.join(wide, 'data.db'), [{ id: 'root', agent: 'wintermute:wintermute-core' }]);
+  writeJSON(path.join(wide, 'run-result.json'), runResult({ rootId: 'root', sessions: ['root'] }));
+  const columns = 1000, rows = Math.floor(TRIAL_DB_CELL_LIMIT / columns) + 1;
+  const root = new DatabaseSync(path.join(wide, 'session-state/root/session.db'));
+  root.exec(`CREATE TABLE children (${Array.from({ length: columns }, (_, i) => `c${i}`).join(', ')}); ` +
+    `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${rows}) INSERT INTO children (c0) SELECT NULL FROM n`);
+  root.close();
+  assert.throws(() => loadEvidence(wide, TASK, TOOLS, { originGitDir: null }), new RegExp(`children has more than ${TRIAL_DB_CELL_LIMIT} values`));
+
+  // Rows past the cap are never visited: here the table's last page is corrupt, and only a full count would reach it.
+  const long = path.join(tmp, 'long.db');
+  const big = new DatabaseSync(long);
+  big.exec("CREATE TABLE t (v BLOB); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 400) " +
+    'INSERT INTO t SELECT zeroblob(1000) FROM n');
+  big.close();
+  const bytes = fs.readFileSync(long), page = 4096;
+  bytes.fill(0xff, bytes.length - page, bytes.length);
+  fs.writeFileSync(long, bytes);
+  assert.throws(() => trialRows(long, 't', { limit: 10 }), /t has more than 10 rows/);
 }));
 
 test('session ids from trial evidence never become paths outside its session-state folder', () => withTmp(tmp => {
@@ -356,6 +585,15 @@ test('retained results are refused anywhere in the public checkout, including th
     for (const dir of created) fs.rmSync(dir, { recursive: true, force: true });
     fs.chmodSync(ROOT, kitMode & 0o7777);
   }
+}));
+
+test('a malformed diagnostic in the driver result never costs the trial its published grade', () => withHost(({ host, fixture }) => {
+  const dir = infraFixture(fixture('diagnostics'));
+  writeJSON(path.join(dir, 'run-result.json'), runResult({ sessionErrors: [null] }));
+  const { run, result, read } = host(dir);
+  assert.equal(run.status, 1, run.stderr);
+  assert.equal(result().status, 'infra_error', run.stderr);
+  assert.match(read('summary.md'), /- Session errors in order: none\n/);
 }));
 
 test('trial output over the host import budget is an infrastructure failure and nothing of it is retained', () => withHost(({ host, fixture }) => {

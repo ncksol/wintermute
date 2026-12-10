@@ -1,19 +1,30 @@
 import { ACCOUNT_ID, describeGate } from './account.mjs';
 
 const yes = v => v === true ? 'yes' : v === false ? 'no' : 'not reported';
-const cell = v => String(v ?? 'none').replace(/[|`\s]+/g, ' ').trim().slice(0, 200) || 'none';
+// Every value from the trial goes through cell() before it is printed: a table cell with no line break, pipe or
+// backtick, so no trial text can start a line of the job log or step summary. The Actions runner also reads a
+// workflow command from `::` at a line's start and from `##[` anywhere in a line, so a space breaks up both.
+export const cell = v => String(v ?? 'none').replace(/[|`\s]+/g, ' ').slice(0, 200)
+  .replace(/##\[/g, '## [').replace(/:(?=:)/g, ': ').trim() || 'none';
 const short = id => cell(id).slice(0, 8);
+// An error's first line as one safe cell: its message can quote trial text.
+export const errorLine = error => cell(String(error?.message ?? error).split(/\r\n|\n|\r/)[0]);
+const fixed = (v, digits) => typeof v === 'number' ? v.toFixed(digits) : cell(v);
+// The driver's fields come from the trial's run-result.json: only an object, or a list of them, is read; anything else
+// counts as none.
+const record = v => v && typeof v === 'object' && !Array.isArray(v) ? v : null;
+const records = v => Array.isArray(v) ? v.filter(record) : [];
 
 function diagnostics(result) {
-  const d = result.driver ?? {};
-  const se = d.sessionError;
-  const errors = (d.sessionErrors ?? []).map(e => `${cell(e.errorType ?? 'untyped')} → ${cell(e.category)}, status ${cell(e.status)}, ` +
+  const d = record(result.driver) ?? {};
+  const se = record(d.sessionError);
+  const errors = records(d.sessionErrors).map(e => `${cell(e.errorType ?? 'untyped')} → ${cell(e.category)}, status ${cell(e.status)}, ` +
     `session ${short(e.session)}`);
-  const su = d.spendUnknown;
+  const su = record(d.spendUnknown);
   const flags = [d.protocolError && 'non-JSON App frame', d.humanWait && 'human wait'].filter(Boolean);
-  const td = d.teardown;
+  const td = record(d.teardown);
   const teardown = !td ? 'none' : td.error ? `error (${cell(td.error)})`
-    : `waited ${td.waitedSeconds.toFixed(1)} s for ${td.pendingAtStart} in-flight compaction(s)${td.timedOut ? `, ${td.pendingAtEnd} still running` : ''}`;
+    : `waited ${fixed(td.waitedSeconds, 1)} s for ${cell(td.pendingAtStart)} in-flight compaction(s)${td.timedOut ? `, ${cell(td.pendingAtEnd)} still running` : ''}`;
   const cost = result.costStatus === 'incomplete_shutdown_cancel'
     ? `incomplete_shutdown_cancel (a compaction cancelled at shutdown after the trial has no charge); at least $${result.costLowerBoundUsd.toFixed(4)}`
     : cell(result.costStatus);
@@ -35,11 +46,18 @@ function diagnostics(result) {
     (rows.length ? `${rows.join('\n')}\n` : '| none | | | | | | |\n') + '\n';
 }
 
+// The diagnostics are a help, not the result: when they can't be formatted, the summary keeps its table and verdict.
+function formattedDiagnostics(result) {
+  if (!Array.isArray(result.sessionDetails)) return '';
+  try { return diagnostics(result); }
+  catch { return '**Diagnostics** could not be formatted; see `results.json`.\n\n'; }
+}
+
 function attemptNote(a) {
   if (!a) return '';
   if (a.number > 1) return `**Attempt ${a.number} (final), retry of \`${cell(a.retryOf)}\`:** shared caps left: ` +
     `$${a.caps.budgetUsd.toFixed(4)} and ${a.caps.timeoutSeconds} s, after attempt 1 (${cell(a.previous?.termination)}) ` +
-    `counted $${(a.previous?.countedUsd ?? 0).toFixed(4)} and used ${a.previous?.agentSeconds ?? 0} s of agent time.\n\n`;
+    `counted $${(a.previous?.countedUsd ?? 0).toFixed(4)} and used ${a.previous?.hostSeconds ?? 0} s of attempt time.\n\n`;
   if (a.retry) return `**Attempt 1, retried:** ${cell(a.retryDecision)}. Statistics use the retry, \`${cell(a.retry)}\`.\n\n`;
   return '';
 }
@@ -53,7 +71,7 @@ export function trialSummary(result, { taskId, trial, arm, resultsPath }) {
   return `### ${taskId}, trial ${trial}, ${arm}${label}\n\n` +
     '| Status | Task | Hidden | USD | Final report s | Landing s | Trace violations |\n|---|---|---|---|---|---|---|\n' +
     `| ${gate ? 'infra_error (account gate)' : result.status} | ${notRun ? 'not run' : result.passed ? 'passed' : 'failed'} | ` +
-    `${gate ? 'not evaluated' : result.hidden ? `${result.hidden.pass}/${result.hidden.tests}` : 'not run'} | ` +
+    `${gate ? 'not evaluated' : result.hidden ? `${cell(result.hidden.pass)}/${cell(result.hidden.tests)}` : 'not run'} | ` +
     `${result.costUsd?.toFixed(4) ?? (result.costStatus === 'incomplete_shutdown_cancel'
       ? `≥ ${result.costLowerBoundUsd.toFixed(4)}` : 'not measured')} | ${result.wallSeconds?.toFixed(1) ?? 'not measured'} | ` +
     `${result.landingSeconds?.toFixed(1) ?? 'not measured'} | ` +
@@ -66,7 +84,7 @@ export function trialSummary(result, { taskId, trial, arm, resultsPath }) {
           'Run the account preflight (`preflight_only: true`) before another trial.\n\n'
         : (result.driverFailure ? `**Trial failed:** ${cell(result.driverFailure.reason)}.\n\n` : '') +
           `Invariants: ${Object.entries(result.trace.checks).map(([id, check]) => `${id}: ${check.status}`).join('; ') || 'no usable trace evidence'}.\n\n`) +
-    (Array.isArray(result.sessionDetails) ? diagnostics(result) : '') +
+    formattedDiagnostics(result) +
     `Results: \`${resultsPath}\`\n\n`;
 }
 
@@ -78,9 +96,22 @@ export function preflightSummary(result, { arm, resultsPath }) {
     `${!account ? 'not reported' : account.id === ACCOUNT_ID ? 'recognised' : 'other account'} | ` +
     `${yes(account?.hasCopilotAccess)} | ${yes(account?.copilotApp)} | ${result.sessions ?? 'no evidence'} |\n\n` +
     (result.passed
-      ? `**Account preflight passed:** App ${result.app?.version ?? ''} recognised the seeded fine-grained PAT account with Copilot and App access. ` +
+      ? `**Account preflight passed:** App ${cell(result.app?.version)} recognised the seeded fine-grained PAT account with Copilot and App access. ` +
         'No session or model call was started. This confirms the account gate only, not that a model call will succeed.\n\n'
-      : `**Account preflight failed (credential/infrastructure, not an agent result):** ${result.reasons.join('; ')}. ` +
+      : `**Account preflight failed (credential/infrastructure, not an agent result):** ${result.reasons.map(cell).join('; ')}. ` +
         'No Wintermute session or model call was started.\n\n') +
     `Results: \`${resultsPath}\`\n\n`;
+}
+
+// The summary `npm run grade` prints and writes for one re-graded trial.
+export function gradeSummary(result, { task, hidden, driverFailure }) {
+  const list = values => values.map(cell).join('; ');
+  return '| Task | Result | Hidden | Trace violations | USD | Final report s | Landing s | Children |\n|---|---|---|---|---|---|---|---|\n' +
+    `| ${cell(task)} | ${result.status}; ${result.passed ? 'task passed' : 'not passed'} | ${hidden ? `${cell(hidden.pass)}/${cell(hidden.tests)}` : 'missing'} | ` +
+    `${result.violations} | ${result.costUsd?.toFixed(4) ?? `incomplete (DB ${result.databaseUsd?.toFixed(4) ?? 'missing'})`} | ` +
+    `${result.wallSeconds?.toFixed(1) ?? 'missing'} | ${result.landingSeconds?.toFixed(1) ?? 'missing'} | ${result.childCount ?? 'missing'} |\n\n` +
+    (driverFailure ? `**Trial failed:** ${cell(driverFailure.reason)}.\n\n` : '') +
+    Object.entries(result.trace.checks).map(([k, v]) => `- ${k}: ${v.status}${v.issues.length ? ` — ${list(v.issues)}` : ''}` +
+      `${v.notes?.length ? ` (${list(v.notes)})` : ''}`).join('\n') +
+    (result.infraErrors.length ? `\n\nMissing evidence: ${result.infraErrors.map(cell).join(', ')}.\n` : '\n');
 }

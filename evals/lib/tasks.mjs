@@ -6,6 +6,10 @@ import { spawnSync, execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 
 export const ROOT = fileURLToPath(new URL('../', import.meta.url));
+// Git on the candidate checkout reads no host config or attributes, system ones included: no hooks, filters or replace
+// refs from the host.
+const gitEnv = () => ({ PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_ATTR_NOSYSTEM: '1',
+  GIT_NO_REPLACE_OBJECTS: '1' });
 
 export function taskConfig(id) {
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id)) throw new Error('Invalid task id');
@@ -32,7 +36,8 @@ export function verifyTree(tree, testsDir, { image, expectedTests, timeoutMs = 1
   if (!Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 110000 ||
       !Number.isInteger(outputLimitBytes) || outputLimitBytes < 1024 || outputLimitBytes > 1024 * 1024) throw new Error('Invalid verifier limits');
   const dest = path.join(tree, '.hidden-tests');
-  if (fs.existsSync(dest)) return { passed: false, tests: 0, pass: 0, expectedTests, failure: 'reserved_path',
+  // lstat: a link there, dangling or not, is the candidate's and is never followed.
+  if (fs.lstatSync(dest, { throwIfNoEntry: false })) return { passed: false, tests: 0, pass: 0, expectedTests, failure: 'reserved_path',
     output: 'Candidate contains reserved hidden-test directory' };
   fs.cpSync(testsDir, dest, { recursive: true, dereference: false });
   const testFiles = fs.readdirSync(dest).filter(f => f.endsWith('.mjs')).map(f => `.hidden-tests/${f}`);
@@ -106,8 +111,16 @@ export function verifyOrigin(origin, id, options) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'wintermute-hidden-'));
   const tree = path.join(tmp, 'candidate');
   try {
-    execFileSync('git', ['clone', '--no-local', '--branch', 'main', origin, tree], { stdio: 'pipe', timeout: 30000 });
-    const sha = execFileSync('git', ['-C', tree, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+    // The origin's main branch exactly: `clone --branch main` would also take a tag named main.
+    let main;
+    try {
+      main = execFileSync('git', ['--git-dir', origin, 'rev-parse', '--verify', '--end-of-options', 'refs/heads/main^{commit}'],
+        { encoding: 'utf8', stdio: 'pipe', env: gitEnv() }).trim();
+    } catch { throw new Error('The origin has no refs/heads/main commit'); }
+    // No template: a hook installed in Git's template folder would otherwise run on checkout.
+    execFileSync('git', ['clone', '--template=', '--no-local', '--branch', 'main', origin, tree], { stdio: 'pipe', timeout: 30000, env: gitEnv() });
+    const sha = execFileSync('git', ['-C', tree, 'rev-parse', '--verify', '--end-of-options', 'HEAD^{commit}'], { encoding: 'utf8', env: gitEnv() }).trim();
+    if (sha !== main) throw new Error('The candidate checkout is not the origin\'s refs/heads/main');
     return { sha, ...verifyTree(tree, path.join(task.dir, 'tests'), { ...options, expectedTests: task.expected_tests }) };
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 }

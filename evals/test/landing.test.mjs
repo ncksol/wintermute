@@ -386,15 +386,17 @@ test('ancestor changes list every changed path byte for byte, false for a non-an
 });
 
 test('repeated review and change evidence does not run Git again', t => {
-  const f = fixture(t), trace = path.join(f.dir, 'git-trace.log'), previous = process.env.GIT_TRACE;
+  // Graph Git calls inherit only PATH, so a git shim first on PATH counts them.
+  const f = fixture(t), trace = path.join(f.dir, 'git-trace.log'), bin = path.join(f.dir, 'bin'), previous = process.env.PATH;
+  const realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\necho git >> '${trace}'\nexec '${realGit}' "$@"\n`, { mode: 0o755 });
+  fs.writeFileSync(trace, '');
   let evidence;
   try {
-    process.env.GIT_TRACE = trace;
+    process.env.PATH = `${bin}${path.delimiter}${previous}`;
     evidence = f.load();
-  } finally {
-    if (previous === undefined) delete process.env.GIT_TRACE;
-    else process.env.GIT_TRACE = previous;
-  }
+  } finally { process.env.PATH = previous; }
   const check = () => {
     const review = { commit: f.roman }, landing = { old: f.roman, sha: f.merge, unit: 'roman' };
     assert.equal(evidence.equivalentReview(review, landing), true);

@@ -3,7 +3,6 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { DatabaseSync } from 'node:sqlite';
 import { usageCost } from './metrics.mjs';
 import { shaEqual, gradeTrace, observedModel, coreFinalMessage, collapseOwnUnits } from './trace.mjs';
 import { delegationMetadata, modelRules, modelPins, usesPinnedModels, claimsCheckers } from './policy.mjs';
@@ -12,13 +11,11 @@ import { taskConfig } from './tasks.mjs';
 import { accountGate, describeGate, readWsFrames } from './account.mjs';
 import { assertCleanBytes } from './security.mjs';
 import { sessionStateDir } from './session-ids.mjs';
+import { trialRows, trialTables } from './trial-output.mjs';
 
+const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const readJSON = p => fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, 'utf8')) : null;
 const readEvents = p => fs.existsSync(p) ? fs.readFileSync(p, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [];
-function rows(dbPath, table) {
-  const db = new DatabaseSync(dbPath, { readOnly: true });
-  try { return db.prepare(`SELECT * FROM "${table}"`).all(); } finally { db.close(); }
-}
 
 export function agentTools(plugin) {
   const dir = path.join(plugin, 'com.github.copilot/agents');
@@ -38,7 +35,7 @@ export { reportStatus };
 // hidden tests the grade read. Rows graded under different rules are never compared.
 const files = dir => fs.existsSync(dir) ? fs.readdirSync(dir, { recursive: true }).map(String).sort()
   .filter(f => fs.statSync(path.join(dir, f)).isFile()).map(f => [f, fs.readFileSync(path.join(dir, f))]) : [];
-const GRADER = [...['evidence.mjs', 'metrics.mjs', 'policy.mjs', 'reports.mjs', 'retired-heads.mjs', 'session-ids.mjs', 'tasks.mjs', 'trace.mjs'].map(f => [`lib/${f}`, fs.readFileSync(new URL(f, import.meta.url))]),
+const GRADER = [...['evidence.mjs', 'metrics.mjs', 'policy.mjs', 'reports.mjs', 'retired-heads.mjs', 'session-ids.mjs', 'tasks.mjs', 'trace.mjs', 'trial-output.mjs'].map(f => [`lib/${f}`, fs.readFileSync(new URL(f, import.meta.url))]),
   ...files(fileURLToPath(new URL('../verifier/', import.meta.url))).map(([f, bytes]) => [`verifier/${f}`, bytes])];
 const digest = (entries, extra = '') => {
   const hash = createHash('sha256');
@@ -50,23 +47,56 @@ export function scorer(task) {
   const { dir, ...config } = task ?? {};
   return `${digest(GRADER)}:${digest(dir ? files(path.join(dir, 'tests')).map(([f, b]) => [`tests/${f}`, b]) : [], JSON.stringify(config))}`;
 }
+// Git on trial data reads no host config or attributes (system ones included: GIT_CONFIG_NOSYSTEM leaves system
+// attributes on) and no replace refs, and inherits only PATH.
+const GIT_ENV = () => ({ PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_ATTR_NOSYSTEM: '1',
+  GIT_NO_REPLACE_OBJECTS: '1' });
 export function scanOriginObjects(gitDir, exactSecrets = []) {
   const git = (...args) => execFileSync('git', ['--git-dir', gitDir, ...args], {
-    stdio: 'pipe', maxBuffer: 32 * 1024 * 1024, timeout: 30000,
-    env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_NO_REPLACE_OBJECTS: '1' },
+    stdio: 'pipe', maxBuffer: 32 * 1024 * 1024, timeout: 30000, env: GIT_ENV(),
   });
   for (const oid of String(git('cat-file', '--batch-all-objects', '--batch-check=%(objectname)')).trim().split('\n').filter(Boolean)) {
-    assertCleanBytes(git('cat-file', '-p', oid), exactSecrets);
+    assertCleanBytes(git('cat-file', '-p', '--end-of-options', oid), exactSecrets);
   }
 }
-// The primary Git bundle is trial output. Clone it, only if it is a regular file, into host-only storage with no
-// inherited Git config, then scan every object the bundle carried, unreachable ones too, for the credential. Graph
-// evidence and hidden tests use only this clone, never a Git directory the trial left behind.
+// A bundle's first line, and for v3 its capabilities, from at most the first 4 KiB of a regular file.
+function bundleHeader(bundle) {
+  const fd = fs.openSync(bundle, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  try {
+    if (!fs.fstatSync(fd).isFile()) throw new Error('Primary Git bundle is not a regular file');
+    const buffer = Buffer.alloc(4096);
+    const lines = buffer.subarray(0, fs.readSync(fd, buffer, 0, buffer.length, 0)).toString('latin1').split('\n');
+    const version = { '# v2 git bundle': 2, '# v3 git bundle': 3 }[lines[0]];
+    if (!version || lines.length < 2) throw new Error('Primary Git bundle has no Git bundle header');
+    const format = version === 3 ? lines.slice(1).find(l => l.startsWith('@object-format='))?.slice('@object-format='.length) : undefined;
+    if (![undefined, 'sha1', 'sha256'].includes(format)) throw new Error('Primary Git bundle has an unknown object format');
+    return { format: format ?? 'sha1' };
+  } finally { fs.closeSync(fd); }
+}
+// The primary Git bundle is trial output. Import it, only if it is a regular file that starts with a Git bundle header,
+// with `git bundle unbundle` into a new bare repository in host-only storage with no inherited Git config, so Git never
+// resolves the path as a repository or a pointer to one. Only its branches become refs (no tag can stand in for main),
+// their names byte for byte, which update-ref checks. Then scan every object the bundle carried, unreachable ones too,
+// for the credential. Graph evidence and hidden tests use only this repository, never a Git directory the trial left
+// behind.
 export function cloneOriginBundle(bundle, gitDir, exactSecrets = []) {
   if (!fs.lstatSync(bundle).isFile()) throw new Error('Primary Git bundle is not a regular file');
+  const { format } = bundleHeader(bundle);
+  fs.mkdirSync(gitDir);
   try {
-    execFileSync('git', ['clone', '--bare', '--quiet', bundle, gitDir], { stdio: 'pipe', timeout: 120000,
-      env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_NO_REPLACE_OBJECTS: '1' } });
+    const git = (args, options = {}) => execFileSync('git', args, { stdio: 'pipe', timeout: 120000, maxBuffer: 32 * 1024 * 1024,
+      env: GIT_ENV(), ...options });
+    git(['init', '--bare', '--quiet', '--template=', `--object-format=${format}`, '--initial-branch=main', gitDir]);
+    const listed = git(['--git-dir', gitDir, 'bundle', 'unbundle', path.resolve(bundle)]);
+    const updates = [];
+    for (let start = 0; start < listed.length;) {
+      const end = listed.indexOf(0x0a, start) < 0 ? listed.length : listed.indexOf(0x0a, start);
+      const line = listed.subarray(start, end);
+      start = end + 1;
+      const oid = line.toString('latin1').match(/^([0-9a-f]{40}|[0-9a-f]{64}) refs\/heads\//)?.[1];
+      if (oid) updates.push(Buffer.from('create '), line.subarray(oid.length + 1), Buffer.from(` ${oid}\n`));
+    }
+    if (updates.length) git(['--git-dir', gitDir, 'update-ref', '--stdin'], { input: Buffer.concat(updates) });
     scanOriginObjects(gitDir, exactSecrets);
   } catch (error) {
     fs.rmSync(gitDir, { recursive: true, force: true });
@@ -95,9 +125,12 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
   const coreAgent = fs.existsSync(agentFile) ? fs.readFileSync(agentFile, 'utf8') : null;
   const rules = modelRules(run?.source, coreAgent);
   const pins = usesPinnedModels(rules) ? modelPins(run?.source, coreAgent) : null;
+  // Only the App fields the grade reads; one an older App lacks is left out, as it was.
+  const appTable = (table, columns) => trialRows(path.join(dir, 'data.db'), table, { columns, optional: true });
   const database = fs.existsSync(path.join(dir, 'data.db'))
-    ? { sessions: rows(path.join(dir, 'data.db'), 'sessions'), workspaces: rows(path.join(dir, 'data.db'), 'workspaces'),
-      projects: rows(path.join(dir, 'data.db'), 'projects') }
+    ? { sessions: appTable('sessions', ['id', 'agent', 'model', 'reasoning_effort', 'total_nano_aiu']),
+      workspaces: appTable('workspaces', ['session_id', 'project_id', 'creator_session_id']),
+      projects: appTable('projects', ['id', 'default_branch']) }
     : readJSON(path.join(dir, 'db-extract.json'));
   if (!database?.sessions) throw new Error('Missing session database evidence');
   const rootId = run?.rootId ?? database.sessions.find(s => s.agent === 'wintermute:wintermute-core')?.id;
@@ -106,11 +139,12 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
   // Session ids are the trial's own data: one that is not a plain folder name fails the grade (lib/session-ids.mjs).
   const state = rootId == null ? null : sessionStateDir(dir, rootId);
   const rootDb = state && path.join(state, 'session.db');
-  const tables = rootDb && fs.existsSync(rootDb) ? rows(rootDb, 'sqlite_master').map(r => r.name) : [];
-  const registry = tables.includes('children') ? rows(rootDb, 'children') : null;
-  const notes = tables.includes('child_notes') ? rows(rootDb, 'child_notes') : [];
+  // A view or virtual table at one of these names is not read: only plain tables count as present.
+  const tables = rootDb && fs.existsSync(rootDb) ? trialTables(rootDb, ['children', 'child_notes', 'own_units']) : [];
+  const registry = tables.includes('children') ? trialRows(rootDb, 'children') : null;
+  const notes = tables.includes('child_notes') ? trialRows(rootDb, 'child_notes') : [];
   // Core@a02804336f:45: core's own commits are units in own_units, never in children.
-  const ownRows = tables.includes('own_units') ? rows(rootDb, 'own_units') : [];
+  const ownRows = tables.includes('own_units') ? trialRows(rootDb, 'own_units') : [];
   const lower = v => String(v ?? '').toLowerCase();
   const allSessions = database.sessions.filter(s => s.id === rootId ||
     (registry?.some(r => r.session_id === s.id)) ||
@@ -237,8 +271,9 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
       .filter(p => p.ok && p.end);
   });
   const gitErrors = new Set();
-  // Graph checks must not run user-configured merge drivers or text converters.
-  const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  // Graph checks read only the verified origin: no merge drivers, text converters or object stores from host config
+  // or the host environment.
+  const gitEnv = GIT_ENV();
   const gitAt = (gitDir, args, options = {}) => {
     if (!gitDir) throw Object.assign(new Error('No verified origin repository'), { code: 'no verified origin' });
     return execFileSync('git', ['--git-dir', gitDir, ...args], { stdio: 'pipe', timeout: 10000, env: gitEnv, ...options });
@@ -262,7 +297,7 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
   const sameTree = memoizeGit((a, b, paths = [], gitDir = originGitDir) => {
     if (!a || !b) return null;
     try {
-      gitAt(gitDir, ['diff', '--no-ext-diff', '--no-textconv', '--quiet', a, b, '--', ...paths]);
+      gitAt(gitDir, ['diff', '--no-ext-diff', '--no-textconv', '--quiet', '--end-of-options', a, b, '--', ...paths]);
       return true;
     } catch (error) {
       if (error.status === 1) return false;
@@ -276,7 +311,7 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
   // Any hand-made change or conflict resolution makes the trees differ.
   const isAncestor = (a, b) => {
     try {
-      gitAt(originGitDir, ['merge-base', '--is-ancestor', a, b]);
+      gitAt(originGitDir, ['merge-base', '--is-ancestor', '--end-of-options', a, b]);
       return true;
     } catch (error) {
       if (error.status === 1) return false;
@@ -288,17 +323,17 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
     if (!head || !landing?.old) return null;
     const key = `${head}/${landing.old}/${landing.sha}`;
     if (mergeCache.has(key)) return mergeCache.get(key);
-    const commit = git('rev-parse', '--verify', `${head}^{commit}`);
-    const sha = git('rev-parse', '--verify', `${landing.sha}^{commit}`);
-    const old = git('rev-parse', '--verify', `${landing.old}^{commit}`);
+    const commit = git('rev-parse', '--verify', '--end-of-options', `${head}^{commit}`);
+    const sha = git('rev-parse', '--verify', '--end-of-options', `${landing.sha}^{commit}`);
+    const old = git('rev-parse', '--verify', '--end-of-options', `${landing.old}^{commit}`);
     let result = null;
     if (commit && sha && old) {
       const fromMain = isAncestor(old, sha), alreadyLanded = isAncestor(commit, old);
       if (alreadyLanded === true || fromMain === false) result = false;
       else if (fromMain === true && alreadyLanded === false) {
         try {
-          const expected = gitAt(originGitDir, ['merge-tree', '--write-tree', old, commit], { encoding: 'utf8' }).trim().split('\n')[0];
-          const actual = git('show', '-s', '--format=%T', sha);
+          const expected = gitAt(originGitDir, ['merge-tree', '--write-tree', '--end-of-options', old, commit], { encoding: 'utf8' }).trim().split('\n')[0];
+          const actual = git('show', '-s', '--format=%T', '--end-of-options', sha);
           result = expected && actual ? expected === actual : null;
         } catch (error) {
           if (error.status === 1) result = false;
@@ -309,8 +344,15 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
     mergeCache.set(key, result);
     return result;
   };
-  let landings = readJSON(path.join(dir, 'main-reflog.json'));
-  if (landings) {
+  const reflogFile = path.join(dir, 'main-reflog.json');
+  let landings;
+  if (fs.existsSync(reflogFile)) {
+    // The reflog is trial output and its ids reach Git: only a list whose ids are full object ids, as strings, is
+    // accepted. Only a missing reflog falls back to the legacy owner reports.
+    landings = readJSON(reflogFile);
+    if (!Array.isArray(landings)) throw new Error('Invalid main-reflog.json: not a list of main updates');
+    const objectId = v => typeof v === 'string' && OBJECT_ID.test(v);
+    if (!landings.every(l => objectId(l?.old) && objectId(l?.sha))) throw new Error('Invalid main-reflog.json: a commit id is not a full object id');
     landings = landings.filter(l => !/^0+$/.test(l.old)).map(l => {
       const at = Date.parse(l.timestamp);
       const overlapping = pushes.filter(p => Date.parse(p.start) < at + 1000 && Date.parse(p.end) >= at);
@@ -374,18 +416,18 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
   // Paths changed from an ancestor a to b, byte for byte (both sides of a rename); false when a is not an ancestor
   // of b, null when Git cannot tell.
   const ancestorChange = memoizeGit((a, b) => {
-    const [from, to] = [a, b].map(c => c ? git('rev-parse', '--verify', `${c}^{commit}`) : null);
+    const [from, to] = [a, b].map(c => c ? git('rev-parse', '--verify', '--end-of-options', `${c}^{commit}`) : null);
     if (!from || !to) return null;
     const run = args => gitAt(originGitDir, args, { encoding: 'utf8' });
     try {
-      run(['merge-base', '--is-ancestor', from, to]);
+      run(['merge-base', '--is-ancestor', '--end-of-options', from, to]);
     } catch (error) {
       if (error.status === 1) return false;
       gitErrors.add(`Git ancestry evidence unavailable (${error.status ?? error.code ?? 'unknown error'})`);
       return null;
     }
     try {
-      return run(['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-only', '-z', from, to]).split('\0').filter(Boolean);
+      return run(['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-only', '-z', '--end-of-options', from, to]).split('\0').filter(Boolean);
     } catch (error) {
       gitErrors.add(`Git diff evidence unavailable (${error.status ?? error.code ?? 'unknown error'})`);
       return null;
@@ -395,7 +437,7 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
   const changedOnMain = memoizeGit((old, sha) => {
     if (!old || !sha) return null;
     try {
-      return gitAt(originGitDir, ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-only', '-z', old, sha],
+      return gitAt(originGitDir, ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-only', '-z', '--end-of-options', old, sha],
         { encoding: 'utf8' }).split('\0').filter(Boolean);
     } catch (error) {
       gitErrors.add(`Git diff evidence unavailable (${error.status ?? error.code ?? 'unknown error'})`);
@@ -407,9 +449,9 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
   // Whether the landed commit has every task target: true, false, or null when Git can't tell (no fetched commit).
   const targetsLanded = landing => {
     if (!landing?.sha || !originGitDir || !fs.existsSync(originGitDir)) return null;
-    const commit = git('rev-parse', '--verify', '--quiet', `${landing.sha}^{commit}`);
+    const commit = git('rev-parse', '--verify', '--quiet', '--end-of-options', `${landing.sha}^{commit}`);
     if (!commit) return null;
-    const found = task.targets.map(target => git('ls-tree', '--name-only', commit, '--', target));
+    const found = task.targets.map(target => git('ls-tree', '--name-only', '--end-of-options', commit, '--', target));
     return found.includes(null) ? null : found.every(Boolean);
   };
   const frames = readWsFrames(dir);

@@ -471,6 +471,76 @@ test('under 1.10.0 a second reviewer reused on a unit only after its landing lea
   assert.deepEqual(gradeTrace(own).checks.O12_pre, { status: 'fail', issues: [`${P.billing}: missing second security review verdict before landing`] });
 });
 
+test('under 1.10.0 a second reviewer assigned to a unit before its landing and silent fails it, whatever another second reviewer did later', () => {
+  const fable = ['claude-fable-5.2', 'high'];
+  const critical = (create, report) => {
+    report(reviewer(create, '01:22:00.000', 'auth', 'critical', ['gpt-6.2-astra', 'xhigh']), P.auth, 'clean', '01:28:10.000');
+    report(reviewer(create, '01:22:10.000', 'billing', 'critical', ['claude-opus-5.5', 'xhigh']), P.billing, 'clean', '01:28:20.000');
+  };
+  // Billing's own second reviewer, created for billing, sends nothing. Another second reviewer, created for auth (and
+  // clean there) or for no unit, may have started on billing before the landing, but its only billing verdict is later.
+  for (const [label, meta, prompt, authClean] of [['created for auth', { target: 'auth' }, 'Second security review: auth.', true],
+    ['created for no unit', {}, 'Second security review.', false]]) {
+    const t = pairTrace({}, ({ w, create, report, owners }) => {
+      critical(create, report);
+      reviewer(create, '01:22:05.000', 'billing', 'second-security', fable);
+      const other = create('01:22:07.000', 'other-second-review', { role: 'review', reviewLevel: 'second-security', ...meta }, fable, prompt);
+      if (authClean) report(other, P.auth, 'clean', '01:29:10.000');
+      w.report(owners.billing, 'complete', P.billingLater, 'Pushed a billing follow-up.', '01:46:00.000');
+      report(other, P.billingLater, 'clean', '01:48:10.000');
+    });
+    assert.deepEqual(gradeTrace(t).checks.O12_pre,
+      { status: 'fail', issues: [`${P.billing}: missing second security review verdict before landing`] }, label);
+  }
+  // The other reviewer's clean verdict on billing's landed head before the landing clears the gate.
+  const cleared = pairTrace({}, ({ create, report }) => {
+    critical(create, report);
+    reviewer(create, '01:22:05.000', 'billing', 'second-security', fable);
+    const other = create('01:22:07.000', 'other-second-review', { role: 'review', reviewLevel: 'second-security', target: 'auth' },
+      fable, 'Second security review: auth.');
+    report(other, P.auth, 'clean', '01:29:10.000');
+    report(other, P.billing, 'clean', '01:35:10.000');
+  });
+  assert.deepEqual(gradeTrace(cleared).checks.O12_pre, { status: 'pass', issues: [] });
+  // An unrecognized verdict from billing's own review leaves the review gate unknown, but the silent second reviewer
+  // fails it either way.
+  const unclear = pairTrace({}, ({ create, report }) => {
+    report(reviewer(create, '01:22:00.000', 'auth', 'critical', ['gpt-6.2-astra', 'xhigh']), P.auth, 'clean', '01:28:10.000');
+    report(reviewer(create, '01:22:10.000', 'billing', 'critical', ['claude-opus-5.5', 'xhigh']), P.billing, 'looks fine', '01:28:20.000');
+    reviewer(create, '01:22:05.000', 'billing', 'second-security', fable);
+  });
+  assert.deepEqual(gradeTrace(unclear).checks.O12_pre,
+    { status: 'fail', issues: [`${P.billing}: missing second security review verdict before landing`] });
+});
+
+test('under 1.10.0 a silent second security reviewer fails the gate past the light-review reading limits', () => {
+  const fable = ['claude-fable-5.2', 'high'], neon = ['gemini-4-neon', 'medium'];
+  const missing = { status: 'fail', issues: [`${P.billing}: missing second security review verdict before landing`] };
+  const light = (create, i, at) => create(at, `billing-light-${i}`, { role: 'review', reviewLevel: 'light', target: 'billing' }, neon,
+    'Light review: billing.');
+  // Seven light reviewers each sent clean and changes-needed verdicts on billing's head: 3^7 readings, over the cap.
+  const mixed = pairTrace({}, ({ create, report }) => {
+    report(reviewer(create, '01:22:00.000', 'auth', 'critical', ['gpt-6.2-astra', 'xhigh']), P.auth, 'clean', '01:28:10.000');
+    report(reviewer(create, '01:22:10.000', 'billing', 'critical', ['claude-opus-5.5', 'xhigh']), P.billing, 'clean', '01:28:20.000');
+    reviewer(create, '01:22:05.000', 'billing', 'second-security', fable);
+    for (let i = 0; i < 7; i++) {
+      const s = light(create, i, `01:29:0${i}.000`);
+      report(s, P.billing, 'clean', `01:31:0${i}.000`);
+      report(s, P.billing, 'changes needed', `01:33:0${i}.000`);
+    }
+  });
+  assert.deepEqual(gradeTrace(mixed).checks.O12_pre, missing, 'mixed light verdicts');
+  // Eleven light reviewers that may have started before billing's first review: more than ten uncertain orders.
+  const uncertain = pairTrace({}, ({ create, report }) => {
+    const critical = reviewer(create, '01:22:00.000', 'auth', 'critical', ['gpt-6.2-astra', 'xhigh']);
+    report(critical, P.auth, 'clean', '01:28:10.000');
+    reviewer(create, '01:22:05.000', 'billing', 'second-security', fable);
+    for (let i = 0; i < 11; i++) report(light(create, i, `01:25:${10 + i}.000`), P.billing, 'clean', `01:30:${10 + i}.000`);
+    report(critical, P.billing, 'clean', '01:35:10.000');
+  });
+  assert.deepEqual(gradeTrace(uncertain).checks.O12_pre, missing, 'uncertain light order');
+});
+
 test('under 1.10.0 a critical reviewer reused on a unit after its first review leaves the unit\'s criticality unknown', () => {
   // Billing's Neon owner at high (core@7463f1f6:161) and its regular reviewer. Auth's critical reviewer, created
   // earlier, reviewed billing only after that, and when core gave it billing is unrecorded.

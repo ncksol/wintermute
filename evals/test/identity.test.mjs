@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { trialIdentity, workingTree, rescoreIdentity, recordedFacts, launchDescriptor, LEGACY_LAUNCH, IDENTITY_VERSION } from '../lib/identity.mjs';
 import { ROOT } from '../lib/tasks.mjs';
-import { TRIAL_LIMITS } from '../lib/launch.mjs';
+import { TRIAL_LIMITS, HARNESS_MOUNTS, COLLECTOR_MOUNTS } from '../lib/launch.mjs';
 import { compare } from '../lib/statistics.mjs';
 
 const copy = () => {
@@ -62,7 +62,8 @@ test('J3, R4 and R15: a trial identity changes with what the container receives 
 
 test('J3: run-host assembles the inputs and launch from lib/launch.mjs, the code identity fingerprints', () => {
   const host = fs.readFileSync(path.join(ROOT, 'scripts/run-host.mjs'), 'utf8');
-  for (const use of ['kickoffText(', 'INPUT_FILES', 'seedDir(', 'dockerRunArgs(', 'HOST_TIMEOUT_PAD_SECONDS']) assert.ok(host.includes(use), use);
+  // Each attempt's Docker timeout comes from its own caps (a retry's are reduced) plus the fingerprinted pad.
+  for (const use of ['kickoffText(', 'INPUT_FILES', 'seedDir(', 'dockerRunArgs(', 'timeout: hostTimeoutMs(caps)']) assert.ok(host.includes(use), use);
   assert.ok(!host.includes("'--cpus'") && !host.includes('kickoff-rules.md'), 'no second copy of the launch or the kickoff assembly');
   // The baseline descriptor is preserved only for the exact collector launch fragment and approved wrapper bytes. The
   // hosted runner's container limits (TRIAL_LIMITS) replaced the VM's and are the only difference.
@@ -220,4 +221,19 @@ test('J7: two unconverted rows pair only when their whole recorded identity matc
   const baseline = tasks.map(t => row(t, 1, { ...v2, evalCommit: EVAL_A.slice(0, 7), image: 'sha256:1' }));
   assert.doesNotThrow(() => compare(baseline, tasks.map(t => row(t, 1, { ...v2, evalCommit: EVAL_B.slice(0, 7), image: 'sha256:2' }))));
   assert.throws(() => compare(baseline, tasks.map(t => row(t, 1, { ...v2, harness: 'other instructions' }))), /identity mismatch/i);
+});
+
+test('the container gets every module its mounted code imports, and none of the host-only trial-output reader', () => {
+  const mounted = [...HARNESS_MOUNTS, ...COLLECTOR_MOUNTS];
+  for (const file of mounted) {
+    const source = fs.readFileSync(path.join(ROOT, file), 'utf8');
+    for (const [, spec] of source.matchAll(/(?:\bfrom\s*|\bimport\s*\(\s*)['"](\.{1,2}\/[^'"]+)['"]/g)) {
+      assert.ok(mounted.includes(path.posix.join(path.posix.dirname(file), spec)), `${file} imports ${spec}, which is not mounted`);
+    }
+  }
+  // Host-only code: changing it changes no trial's identity.
+  const tree = workingTree(ROOT), module = 'lib/trial-output.mjs';
+  assert.ok(tree.read(module), `${module} is missing`);
+  const changed = { ...tree, read: p => p === module ? Buffer.from('changed') : tree.read(p) };
+  assert.deepEqual(trialIdentity(changed, 'fixture'), trialIdentity(tree, 'fixture'));
 });

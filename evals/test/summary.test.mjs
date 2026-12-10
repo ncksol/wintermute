@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { gradeEvidence } from '../lib/evidence.mjs';
-import { trialSummary } from '../lib/summary.mjs';
+import { trialSummary, gradeSummary, preflightSummary, errorLine } from '../lib/summary.mjs';
+import { runnerCommands } from './runner-commands.mjs';
 
 const ROOT = '3a7b9c1d-0000-4000-8000-000000000000', CHILD = '7c1d2e3f-0000-4000-8000-000000000001';
 const usage = (id, model, reasoningEffort) => ({ id, type: 'session.usage_record', data: { usage: { model, reasoningEffort,
@@ -68,4 +69,48 @@ test('a shutdown-cancelled compaction shows as a cost lower bound, and teardown 
   assert.match(summary, /- Cost status: incomplete_shutdown_cancel \(.*\); at least \$2\.0000\n/);
   assert.match(summary, /- Teardown \(not in wall time\): waited 12\.5 s for 1 in-flight compaction\(s\)\n/);
   assert.match(summary, /\| 7c1d2e3f \| owner \(alpha\) \| .* \| incomplete_shutdown_cancel \|\n/);
+});
+
+test('trial text in the summaries holds no workflow command the Actions runner would process', () => {
+  const forged = '\n::error::v2 \r  ::warning::cr ##[error]legacy ###[set-output name=x;]y :::notice::z';
+  assert.deepEqual(runnerCommands(forged).map(c => c.command), ['error', 'warning'], 'the forged text holds commands');
+  assert.deepEqual(runnerCommands('::stop-commands::t0k3n\n::error::x\n##[warning]y\n::t0k3n::\n::notice::z').map(c => c.command),
+    ['stop-commands', 't0k3n', 'notice'], 'stop-commands pauses both syntaxes until its token');
+  assert.deepEqual(runnerCommands(`cell ${forged.replaceAll(/[\r\n]/g, ' ').replaceAll('::', '')}`).map(c => c.command), ['error'],
+    'and a legacy command mid-line');
+  const { result, summary } = render({ reason: 'infra_error', error: `App failure${forged}`,
+    teardown: { waitedSeconds: `1${forged}`, pendingAtStart: forged, timedOut: true, pendingAtEnd: forged } });
+  assert.deepEqual(runnerCommands(summary), []);
+  assert.match(summary, /- Teardown \(not in wall time\): waited 1 : :error: :v2 : :warning: :cr ## \[error\]legacy ### \[set-output name=x;\]y : : :notice: :z s for /);
+  result.trace.checks.O7_O9 = { status: 'fail', issues: [`Missing explicit peon/model/effort at ${forged}`], notes: [forged] };
+  const graded = gradeSummary(result, { task: 'smoke', hidden: null, driverFailure: { reason: `Trial driver ended${forged}` } });
+  assert.deepEqual(runnerCommands(graded), []);
+  assert.match(graded, /^- O7_O9: fail — Missing explicit peon\/model\/effort at : :error: :v2 /m);
+  const preflight = preflightSummary({ status: 'infra_error', passed: false, reasons: [`driver: ${forged}`], app: { version: forged },
+    accountGate: { status: 'unknown' }, sessions: 0 }, { arm: 'a', resultsPath: '/r/results.json' });
+  assert.deepEqual(runnerCommands(preflight), []);
+});
+
+test('an error message that quotes trial text prints as one line with no workflow command', () => {
+  // As Node words a failed removal, a failed JSON parse and an error with a multi-line message.
+  for (const error of [new Error("EACCES: permission denied, unlink '/tmp/t/raw/locked ##[error]forged\n::warning::x/kept'"),
+    new SyntaxError('Unexpected token \'x\', "x\n::error::forged" is not valid JSON'), '##[set-output name=a;]b\r::error::c']) {
+    const line = `Trial cleanup failed at /tmp/t: ${errorLine(error)}`;
+    assert.doesNotMatch(line, /[\r\n]/);
+    assert.deepEqual(runnerCommands(line), [], line);
+  }
+});
+
+test('malformed diagnostics from the trial never stop the summary', () => {
+  for (const run of [{ sessionErrors: 'oops' }, { sessionErrors: [null, 5, 'x'] }, { sessionError: 'x', spendUnknown: 7, teardown: 'late' }]) {
+    const { summary } = render({ reason: 'infra_error', error: 'App failure', ...run });
+    assert.match(summary, /- Session errors in order: none\n/, JSON.stringify(run));
+    assert.match(summary, /- Teardown \(not in wall time\): none\n/, JSON.stringify(run));
+  }
+  // A diagnostic the summary can't format leaves the rest of the summary, the result's table and verdict.
+  const { result } = render({ reason: 'infra_error', error: 'App failure' });
+  result.sessionDetails[0].agents = null;
+  const summary = trialSummary(result, { taskId: 'smoke', trial: 1, arm: 'a', resultsPath: '/r/results.json' });
+  assert.match(summary, /^\| infra_error \| failed \|/m);
+  assert.match(summary, /\*\*Diagnostics\*\* could not be formatted/);
 });
