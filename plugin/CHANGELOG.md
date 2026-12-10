@@ -6,6 +6,23 @@ For every agent or dashboard change, run `npm run release:bump -- <version|patch
 
 After merging, run `npm run release:publish -- --dry-run`, then `npm run release:publish`, from clean main at origin/main. The publisher validates the package, creates and pushes the annotated `wintermute-vX.Y.Z` tag, then creates a GitHub Release from that section. It refuses existing tags and unfinished notes. The marketplace follows main.
 
+## 1.12.0 — 2026-12-10
+
+### Added
+
+- Job label: every kickoff prompt that `wintermute-core` writes starts with a `wintermute-job:` line naming the child's kind (`owner` or `one-off`), the tier-table row its job runs at and, for reviews, claims checks and fact-checks, the unit under review or check, plus a security flag on regular and critical reviews. Core checks the model and effort against that row before it creates the child. The eval grader reads the label instead of inferring each child's role, row and unit.
+
+### Changed
+
+- A reviewer reviews only the units in its job label. Its re-checks of them still go back to it, but a review of any other unit goes to a new reviewer, even when an idle reviewer's model fits. A final panel judge's label covers every unit.
+- A session takes jobs only at the row in its job label. A job at another row goes to a new session, even when the session's model also fits that row.
+- A one-off session is no longer made the owner when its job turns out to need follow-ups: core creates an owner session and hands it the one-off's result.
+
+### Compatibility
+
+- The dashboard data contract is unchanged: the `children` table, the report status line and the question tags are the same as in 1.11.3, and the dashboard doesn't read the label.
+- The tier table and the pinned models are unchanged.
+
 ## 1.11.3 — 2026-12-10
 
 ### Fixed
