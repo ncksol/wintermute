@@ -7,14 +7,16 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createApi, createGit, decide, gateOutputs, matrixFor, parseInputs, postsRejection, readTrackingIssue, recheck }
   from '../lib/gate.mjs';
-import { GATE_CODES, REJECTION_CODES, SILENT_CODES } from '../lib/eval-run-codes.mjs';
+import { GATE_CODES, PATTERNS, REJECTION_CODES, SILENT_CODES } from '../lib/eval-run-codes.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const REPO = 'ncksol/wintermute';
 
-// A local stand-in for ncksol/wintermute: main (two commits), a `feature` branch, an `other` branch on top of it, and
-// two commits no branch holds: `gone` (its branch was deleted) and `fork` (an unrelated root, as a fork's commit).
-// createGit fetches only main from it, so `feature`, `other`, `gone` and `fork` commits are not on main.
+// A local stand-in for ncksol/wintermute: main (two commits), a `stable` branch at main's first commit, a `feature`
+// branch, an `other` branch on top of it, a `pr+only` branch whose name isn't a valid branch input (so only its PR can
+// prove its head), and two commits no branch holds: `gone` (its branch was deleted) and `fork` (an unrelated root, as a
+// fork's commit). createGit fetches only main from it, so `feature`, `other`, `prOnly`, `gone` and `fork` commits are
+// not on main.
 function remote() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eval-gate-remote-'));
   const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid',
@@ -26,13 +28,16 @@ function remote() {
   const feature = commit('feature');
   git('checkout', '-q', '-b', 'other');
   const other = commit('other');
+  git('checkout', '-q', '-b', 'pr+only', 'main');
+  const prOnly = commit('pr only');
   git('checkout', '-q', '-b', 'gone', 'main');
   const gone = commit('gone');
   git('checkout', '-q', '--orphan', 'fork');
   const fork = commit('fork');
   git('checkout', '-q', 'main');
   git('branch', '-q', '-D', 'gone', 'fork');
-  return { dir, url: pathToFileURL(dir).href, main1, main2, feature, other, gone, fork };
+  git('branch', '-q', 'stable', main1);
+  return { dir, url: pathToFileURL(dir).href, main1, main2, feature, other, prOnly, gone, fork };
 }
 
 const R = remote();
@@ -40,6 +45,7 @@ test.after(() => fs.rmSync(R.dir, { recursive: true, force: true }));
 
 const pull = (number, sha, { ref = 'feature', state = 'open', repo = REPO } = {}) =>
   ({ number, state, head: { sha, ref, repo: repo === null ? null : { full_name: repo } } });
+const prOnly = (number, options = {}) => pull(number, R.prOnly, { ref: 'pr+only', ...options });
 
 // A stub of the REST reads the gate makes: GET /repos/ncksol/wintermute/pulls/<n>, and the PRs associated with a commit
 // (GET /repos/ncksol/wintermute/commits/<sha>/pulls), which for a commit off main lists its open and merged PRs.
@@ -90,8 +96,10 @@ test('parseInputs keeps each valid input and nulls each invalid one without echo
   const bad = {
     EVAL_INPUT_SHA: ['', R.main1.slice(0, 39), R.main1.toUpperCase(), `${R.main1}\n`],
     EVAL_INPUT_PR: ['0', '-1', '1.5', 'abc', '1234567890'],
-    EVAL_INPUT_BRANCH: ['HEAD', '-x', '.x', 'a..b', 'a//b', 'a/', 'x.lock', 'a b', 'a~1', 'a:b', 'a'.repeat(81)],
-    EVAL_INPUT_REQUEST_ID: ['short', 'Req-0001-abc', '-req-0001', 'a'.repeat(41), 'req 0001 abc', 'req_0001_abc'],
+    EVAL_INPUT_BRANCH: ['HEAD', '-x', '.x', 'a..b', 'a//b', 'a/', 'x.lock', 'a b', 'a~1', 'a:b', 'a'.repeat(81), 'a/.b',
+      'a.lock/b', 'a.', 'n/a'],
+    EVAL_INPUT_REQUEST_ID: ['short', 'Req-0001-abc', '-req-0001', 'a'.repeat(41), 'req 0001 abc', 'req_0001_abc',
+      ' req-0001-abc ', 'req-0001-abc\n', ' '],
     EVAL_INPUT_MODE: ['', 'Check', 'scored'],
     EVAL_INPUT_TASKS: ['', 'fixture', 'smoke,smoke', 'Smoke', '../x', 'a,b,c,d,e,f,g,h,i,j,k', 'smoke,', 'a--b', 'a-', '-a',
       'a'.repeat(64), 'smoke, smoke'],
@@ -111,6 +119,27 @@ test('parseInputs keeps each valid input and nulls each invalid one without echo
   assert.equal(parseInputs(env({ EVAL_INPUT_PR: 'x' })).prValid, false);
   // A PR and a branch together are refused, even when the branch is main.
   for (const branch of ['feature', 'main']) assert.equal(parseInputs(env({ EVAL_INPUT_PR: '5', EVAL_INPUT_BRANCH: branch })).valid, false);
+});
+
+test('PATTERNS.branch refuses every name git check-ref-format refuses', () => {
+  const git = name => spawnSync('git', ['check-ref-format', `refs/heads/${name}`]).status === 0;
+  const accepted = ['main', 'feature/x-1', 'a/b/c', 'v1.2', 'a.b/c_d', 'x/-y', 'a/_b', 'a./b', 'a/b.locks', 'a.lock.b',
+    'lock.a', 'a'.repeat(80)];
+  // A component starting with a dot or ending in .lock, `..`, `//`, a trailing slash or dot.
+  const refused = ['a/.b', 'a/b/.c', '.a', 'a/..b', 'a..b', 'a/b..c', 'a.lock', 'a.lock/b', 'a/b.lock', 'a/.lock', 'a//b',
+    'a/', 'a.', 'a/b.'];
+  for (const name of accepted) {
+    assert.equal(git(name), true, `git refuses ${name}`);
+    assert.equal(PATTERNS.branch.test(name), true, name);
+  }
+  for (const name of refused) {
+    assert.equal(git(name), false, `git accepts ${name}`);
+    assert.equal(PATTERNS.branch.test(name), false, name);
+  }
+  // Stricter than Git: HEAD, `n/a` (the report's word for no branch), a first character that isn't a letter or digit,
+  // and more than 80 characters.
+  for (const name of ['HEAD', 'n/a', '-x', '_x', 'a'.repeat(81)]) assert.equal(PATTERNS.branch.test(name), false, name);
+  for (const name of ['n/ab', 'n/a/b', 'xn/a']) assert.equal(PATTERNS.branch.test(name), true, name);
 });
 
 test('matrixFor gives one check job, or one job per task and trial in order, and nothing when rejected', () => {
@@ -134,16 +163,22 @@ test('the pin is checked first: a rejected pin is silent and never reaches the P
   }
 });
 
-test('a pin off main is proven by an open same-repository PR, else as the current head of a branch', async () => {
-  const proven = await run({ EVAL_PIN_SHA: R.feature }, { stub: api({ pulls: [pull(9, R.feature)] }) });
-  assert.equal(proven.gate.code, 'accepted');
-  assert.deepEqual(proven.gate.pin, { sha: R.feature, onMain: false, pr: 9, branch: null });
-  // A PR that doesn't prove the pin leaves the branch-head proof.
-  for (const pulls of [[], [pull(9, R.feature, { repo: 'fork/wintermute' })], [pull(9, R.feature, { repo: null })],
-    [pull(9, R.feature, { ref: 'other' })], [pull(9, R.feature, { state: 'closed' })]]) {
-    const { gate } = await run({ EVAL_PIN_SHA: R.feature }, { stub: api({ pulls }) });
-    assert.equal(gate.code, 'accepted', JSON.stringify(pulls));
+test('a pin off main is proven as the current head of a branch, else by an open same-repository PR', async () => {
+  // A branch head proves the pin from Git alone: the PR API isn't read, so its refusal can't void the pin.
+  for (const stub of [api({ pulls: [pull(9, R.feature)] }), api({ fail: '/commits/' })]) {
+    const { gate } = await run({ EVAL_PIN_SHA: R.feature }, { stub });
+    assert.equal(gate.code, 'accepted');
     assert.deepEqual(gate.pin, { sha: R.feature, onMain: false, pr: null, branch: 'feature' });
+    assert.ok(!stub.calls.some(c => c.includes('/commits/')));
+  }
+  // A head branch whose name isn't a valid branch input is proven by its open PR.
+  const proven = await run({ EVAL_PIN_SHA: R.prOnly }, { stub: api({ pulls: [prOnly(9)] }) });
+  assert.equal(proven.gate.code, 'accepted');
+  assert.deepEqual(proven.gate.pin, { sha: R.prOnly, onMain: false, pr: 9, branch: null });
+  for (const pulls of [[], [prOnly(9, { repo: 'fork/wintermute' })], [prOnly(9, { repo: null })],
+    [prOnly(9, { ref: 'other' })], [prOnly(9, { state: 'closed' })]]) {
+    const { gate } = await run({ EVAL_PIN_SHA: R.prOnly }, { stub: api({ pulls }) });
+    assert.equal(gate.code, 'pin_not_allowed', JSON.stringify(pulls));
   }
   // Not on main, no PR and no branch: a commit only a deleted branch held, or a fork's.
   for (const pin of [R.gone, R.fork]) assert.equal((await run({ EVAL_PIN_SHA: pin })).gate.code, 'pin_not_allowed');
@@ -157,12 +192,12 @@ test('a pin off main is proven by an open same-repository PR, else as the curren
 });
 
 test('the pin lookup reads the PRs of the pin commit itself, through every page, with no cap on open PRs', async () => {
-  const many = Array.from({ length: 250 }, (_, i) => pull(1000 + i, R.feature, { state: i === 249 ? 'open' : 'closed' }));
-  const { gate, stub } = await run({ EVAL_PIN_SHA: R.feature }, { stub: api({ associated: () => many }) });
+  const many = Array.from({ length: 250 }, (_, i) => prOnly(1000 + i, { state: i === 249 ? 'open' : 'closed' }));
+  const { gate, stub } = await run({ EVAL_PIN_SHA: R.prOnly }, { stub: api({ associated: () => many }) });
   assert.equal(gate.code, 'accepted');
   assert.equal(gate.pin.pr, 1249);
   assert.deepEqual(stub.calls.filter(c => c.includes('/commits/')), [1, 2, 3].map(page =>
-    `/repos/ncksol/wintermute/commits/${R.feature}/pulls?per_page=100&page=${page}`));
+    `/repos/ncksol/wintermute/commits/${R.prOnly}/pulls?per_page=100&page=${page}`));
   assert.ok(!stub.calls.some(c => c.includes('state=open')), 'the repository-wide open PR list is not read');
 });
 
@@ -202,10 +237,11 @@ test('inputs rejected by a proven pin are posted, to the PR when it exists, else
     assert.deepEqual(matrix, { include: [] });
     assert.equal(postsRejection(gate), true);
   }
-  // A baseline from a pin that is only a PR head is refused too.
-  const prPin = await run({ EVAL_PIN_SHA: R.feature, EVAL_INPUT_BASELINE: 'true' },
-    { stub: api({ pulls: [pull(9, R.feature)] }) });
-  assert.equal(prPin.gate.code, 'baseline_not_allowed');
+  // A baseline from a pin off main, a PR head or a branch head, is refused too.
+  for (const [pin, pulls] of [[R.prOnly, [prOnly(9)]], [R.feature, []]]) {
+    const offMain = await run({ EVAL_PIN_SHA: pin, EVAL_INPUT_BASELINE: 'true' }, { stub: api({ pulls }) });
+    assert.equal(offMain.gate.code, 'baseline_not_allowed', pin);
+  }
 });
 
 test('accepted runs carry the proofs, the keys and the matrix', async () => {
@@ -228,7 +264,7 @@ test('accepted runs carry the proofs, the keys and the matrix', async () => {
 
 test('an API failure propagates so that the script reports gate_error', async () => {
   await assert.rejects(run({ EVAL_INPUT_PR: '5' }, { stub: api({ fail: 'pulls/5' }) }));
-  await assert.rejects(run({ EVAL_PIN_SHA: R.feature }, { stub: api({ fail: '/commits/' }) }));
+  await assert.rejects(run({ EVAL_PIN_SHA: R.prOnly }, { stub: api({ fail: '/commits/' }) }));
   const responses = [new Response('{}', { status: 500 }), new Response('', { status: 404 }), new Response('', { status: 422 }),
     new Response('{"number":1}', { status: 200 })];
   const real = createApi({ token: 't', fetchImpl: async () => responses.shift() });
@@ -279,6 +315,20 @@ test('without a PR, a branch run needs the branch\'s current head; main or no br
   }
   // A baseline on main may name the branch main.
   assert.equal((await run({ EVAL_INPUT_BRANCH: 'main', EVAL_INPUT_BASELINE: 'true' })).gate.code, 'accepted');
+  // A branch other than main is never a baseline, even when its head is a commit on main.
+  const stable = await run({ EVAL_INPUT_SHA: R.main1, EVAL_INPUT_BRANCH: 'stable' });
+  assert.equal(stable.gate.code, 'accepted');
+  assert.deepEqual(stable.gate.sha, { onMain: true, pr: null, branch: 'stable' });
+  const stableBaseline = await run({ EVAL_INPUT_SHA: R.main1, EVAL_INPUT_BRANCH: 'stable', EVAL_INPUT_BASELINE: 'true' });
+  assert.equal(stableBaseline.gate.code, 'baseline_not_allowed');
+  assert.deepEqual(stableBaseline.matrix, { include: [] });
+  assert.deepEqual(stableBaseline.gate.keys, []);
+  // A name git check-ref-format refuses is invalid input and is not echoed; a well-formed missing branch is not allowed.
+  const malformed = await run({ EVAL_INPUT_SHA: R.feature, EVAL_INPUT_BRANCH: 'a/.b' });
+  assert.equal(malformed.gate.code, 'invalid_input');
+  assert.equal(malformed.gate.inputs.branch, null);
+  assert.ok(!JSON.stringify(malformed).includes('a/.b'));
+  assert.equal(postsRejection(malformed.gate), true);
   // The branch moved on after the gate: the run job's recheck stops.
   assert.deepEqual(await rechecked({ EVAL_INPUT_SHA: R.feature, EVAL_INPUT_BRANCH: 'other' }), { ok: false, code: 'head_mismatch' });
   assert.deepEqual(await rechecked({ EVAL_INPUT_SHA: R.feature, EVAL_INPUT_BRANCH: 'feature' }), { ok: true, code: 'accepted' });
@@ -306,8 +356,11 @@ test('the pin-only recheck proves only the pin, for the report job', async () =>
   const moved = await rechecked({ EVAL_INPUT_SHA: R.feature, EVAL_INPUT_PR: '5' },
     { stub: api({ pulls: [pull(5, R.other, { ref: 'other' })] }), pinOnly: true });
   assert.deepEqual(moved, { ok: true, code: 'accepted' });
-  const prPin = await rechecked({ EVAL_PIN_SHA: R.feature }, { stub: api({ pulls: [pull(9, R.feature)] }), pinOnly: true });
+  const prPin = await rechecked({ EVAL_PIN_SHA: R.prOnly }, { stub: api({ pulls: [prOnly(9)] }), pinOnly: true });
   assert.deepEqual(prPin, { ok: true, code: 'accepted' });
+  // A branch-head pin needs no API read, so a refused API (a rate limit, say) doesn't void it.
+  assert.deepEqual(await rechecked({ EVAL_PIN_SHA: R.feature }, { stub: api({ fail: '/commits/' }), pinOnly: true }),
+    { ok: true, code: 'accepted' });
   assert.deepEqual(await rechecked({ EVAL_PIN_SHA: R.feature }, { pinOnly: true }), { ok: true, code: 'accepted' });
   for (const overrides of [{ EVAL_PIN_SHA: R.gone }, { EVAL_WORKFLOW_REPOSITORY: 'someone/wintermute' }, { EVAL_PIN_SHA: '' }]) {
     assert.deepEqual(await rechecked(overrides, { pinOnly: true }), { ok: false, code: 'pin_not_allowed' }, JSON.stringify(overrides));

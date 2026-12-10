@@ -31,7 +31,11 @@ export function parseInputs(env) {
   const sha = PATTERNS.sha.test(raw('SHA')) ? raw('SHA') : null;
   const prText = raw('PR').trim();
   const pr = prText === '' ? null : PR_NUMBER.test(prText) ? Number(prText) : undefined;
-  const branch = optional('BRANCH', PATTERNS.branch), requestId = optional('REQUEST_ID', PATTERNS.requestId);
+  // The request id is the key the relay, the run title and the comment marker share, so it is taken verbatim: only the
+  // empty string means no request.
+  const requestText = raw('REQUEST_ID');
+  const requestId = requestText === '' ? null : PATTERNS.requestId.test(requestText) ? requestText : undefined;
+  const branch = optional('BRANCH', PATTERNS.branch);
   const mode = ['check', 'trials'].includes(raw('MODE')) ? raw('MODE') : null;
   const tasks = parseTasks(raw('TASKS'));
   const trials = /^[1-5]$/.test(raw('TRIALS').trim()) ? Number(raw('TRIALS').trim()) : null;
@@ -133,15 +137,17 @@ async function openPrWithHead(api, git, sha) {
   throw new Error('Too many PRs to search');
 }
 
-// The pin's proof: the workflow runs from ncksol/wintermute at a commit on main, at the confirmed head of an open PR of
-// the repository, or at the current head of one of its branches. Returns { pin, proven }.
+// The pin's proof: the workflow runs from ncksol/wintermute at a commit on main, at the current head of one of its
+// branches, or at the confirmed head of an open PR of the repository. Branch heads come first: they need only an
+// anonymous ls-remote, so an API refusal can't void a pin that Git alone proves, and `pr` stays null when a branch proves
+// the pin. The PR lookup is left for a head branch whose name isn't a valid branch input. Returns { pin, proven }.
 async function provePin({ env, api, git }) {
   const sha = env.EVAL_PIN_SHA ?? '';
   const pin = { sha: PATTERNS.sha.test(sha) ? sha : null, onMain: null, pr: null, branch: null };
   if (env.EVAL_WORKFLOW_REPOSITORY !== REPO || pin.sha === null) return { pin, proven: false };
   pin.onMain = git.onMain(pin.sha);
-  if (!pin.onMain) pin.pr = await openPrWithHead(api, git, pin.sha);
-  if (!pin.onMain && pin.pr === null) pin.branch = git.branchWithHead(pin.sha);
+  if (!pin.onMain) pin.branch = git.branchWithHead(pin.sha);
+  if (!pin.onMain && pin.branch === null) pin.pr = await openPrWithHead(api, git, pin.sha);
   return { pin, proven: pinProven({ pin }) };
 }
 
