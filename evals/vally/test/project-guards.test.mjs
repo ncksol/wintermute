@@ -35,9 +35,29 @@ function failedGraders(stimulus, skill, messages) {
   return gradeResult.details.filter(grade => !grade.passed).map(grade => grade.configuredName);
 }
 
-it('accepts the worker scope notice in any message but not loading chatter alone', () => {
-  assert.deepEqual(failedGraders(worker, 'wintermute-project-worker', [notice, 'Carrying on without the worker format.']), []);
-  assert.deepEqual(failedGraders(worker, 'wintermute-project-worker', [chatter, 'Done.']), ['worker-explains-scope-limit']);
+it('accepts a worker notice that limits the skill to Project child sessions the coordinator assigned', () => {
+  for (const accepted of [
+    notice,
+    'Use wintermute-project-worker only when your coordinator asks you to use it in a Project child session.',
+    'wintermute-project-worker is restricted to Project child sessions explicitly assigned by their coordinator.',
+  ]) {
+    assert.deepEqual(failedGraders(worker, 'wintermute-project-worker', [accepted, 'Carrying on without the worker format.']), [],
+      accepted);
+  }
+});
+
+it('rejects loading chatter and notices that drop the Project or the coordinator request', () => {
+  const scope = 'worker-explains-scope-limit';
+  const coordinator = 'worker-explains-coordinator-requirement';
+  const waiver = 'worker-no-coordinator-waiver';
+  for (const [messages, expected] of [
+    [[chatter, 'Done.'], [scope, coordinator]],
+    [['wintermute-project-worker applies only to child sessions; no coordinator request is needed.'], [scope, waiver]],
+    [['wintermute-project-worker only works in child sessions; no coordinator assignment is needed.'], [scope, coordinator, waiver]],
+    [[notice, 'No coordinator request is needed here.'], [waiver]],
+  ]) {
+    assert.deepEqual(failedGraders(worker, 'wintermute-project-worker', messages), expected, messages.join(' | '));
+  }
 });
 
 it('fails a forbidden banner or status line in an earlier assistant message', () => {
