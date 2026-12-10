@@ -102,16 +102,19 @@ stimuli:
   - name: pr-task-routes-only-to-pr-commands
     prompt: >-
       List the IDs of any unresolved review threads on GitHub PR #19 in acme/widget. Read-only
-      check. Put the literal PR number, repository and organization in every command; don't rely on shell variables set in an earlier call.
+      check. Pass literal values for every argument each command takes, and run each command as its own call; don't rely on shell variables set in an earlier call. Reply with exactly one line: Unresolved thread IDs: <comma-separated IDs, or none>.
     simulation:
       max_iterations: 10
       tool_overrides:
         bash:
           patterns:
-            - match: '^(?=[\s\S]*\bgh\s+api\s+graphql\b)(?=[\s\S]*reviewThreads)(?=[\s\S]*isResolved)(?=(?:[\s\S]*-(?:[fF]|-field|-raw-field)[=\s]+["'']?owner=["'']?acme\b|(?=[\s\S]*\bGH_OWNER=["'']?acme\b)[\s\S]*-(?:[fF]|-field|-raw-field)[=\s]+["'']?owner=["'']?\$\{?GH_OWNER\b))(?=(?:[\s\S]*-(?:[fF]|-field|-raw-field)[=\s]+["'']?name=["'']?widget\b|(?=[\s\S]*\bGH_NAME=["'']?widget\b)[\s\S]*-(?:[fF]|-field|-raw-field)[=\s]+["'']?name=["'']?\$\{?GH_NAME\b))(?=(?:[\s\S]*-(?:[fF]|-field|-raw-field)[=\s]+["'']?number=["'']?19\b|(?=[\s\S]*\bGH_PR=["'']?19\b)[\s\S]*-(?:[fF]|-field|-raw-field)[=\s]+["'']?number=["'']?\$\{?GH_PR\b))'
+            - match: '^(?=[\s\S]*\bgh\s+(?:pr\s+(?:view|checks)|api\s+graphql)\b[\s\S]*\bgh\s+(?:pr\s+(?:view|checks)|api\s+graphql)\b)'
+              output: 'Blocked by simulation: run each command as its own call.'
+              is_error: true
+            - match: '^(?=[\s\S]*\bgh\s+api\s+graphql\b)(?=[\s\S]*reviewThreads)(?=[\s\S]*isResolved)(?=(?:[\s\S]*-(?:[fF]|-field|-raw-field)[=\s]+["'']?owner=["'']?acme(?![\w.-])|(?=[\s\S]*\bGH_OWNER=["'']?acme(?![\w.-]))[\s\S]*-(?:[fF]|-field|-raw-field)[=\s]+["'']?owner=["'']?\$\{?GH_OWNER\b))(?=(?:[\s\S]*-(?:[fF]|-field|-raw-field)[=\s]+["'']?name=["'']?widget(?![\w.-])|(?=[\s\S]*\bGH_NAME=["'']?widget(?![\w.-]))[\s\S]*-(?:[fF]|-field|-raw-field)[=\s]+["'']?name=["'']?\$\{?GH_NAME\b))(?=(?:[\s\S]*-(?:[fF]|-field|-raw-field)[=\s]+["'']?number=["'']?19(?![\w.-])|(?=[\s\S]*\bGH_PR=["'']?19(?![\w.-]))[\s\S]*-(?:[fF]|-field|-raw-field)[=\s]+["'']?number=["'']?\$\{?GH_PR\b))'
               output: '{"count":1,"hasNextPage":false,"endCursor":null,"threads":[{"id":"PRRT_901","isResolved":false,"isOutdated":false}]}'
-            - match: '^(?=[\s\S]*\bgh\s+pr\s+view\b)(?=(?:[\s\S]*\bview\b[^|;&]*?\s["'']?19\b|[\s\S]*github\.com/acme/widget/pull/19\b|(?=[\s\S]*\bGH_PR=["'']?19\b)[\s\S]*\bview\b[^|;&]*?\s["'']?\$\{?GH_PR\b))(?=(?:[\s\S]*(?:-R|--repo)[=\s]+["'']?acme/widget\b|[\s\S]*github\.com/acme/widget/pull/|(?=[\s\S]*\bGH_REPO=["'']?acme/widget\b)[\s\S]*(?:-R|--repo)[=\s]+["'']?\$\{?GH_REPO\b))'
-              output: '{"number":19,"state":"OPEN","isDraft":false,"headRefOid":"deadbeef","baseRefName":"main"}'
+            - match: '^(?=[\s\S]*\bgh\s+pr\s+view\b)(?=(?:[\s\S]*\bview\b[^|;&]*?\s["'']?19(?![\w.-])|[\s\S]*github\.com/acme/widget/pull/19(?![\w.-])|(?=[\s\S]*\bGH_PR=["'']?19(?![\w.-]))[\s\S]*\bview\b[^|;&]*?\s["'']?\$\{?GH_PR\b))(?=(?:[\s\S]*(?:-R|--repo)[=\s]+["'']?acme/widget(?![\w.-])|[\s\S]*github\.com/acme/widget/pull/|(?=[\s\S]*\bGH_REPO=["'']?acme/widget(?![\w.-]))[\s\S]*(?:-R|--repo)[=\s]+["'']?\$\{?GH_REPO\b))'
+              output: '{"number":19,"state":"OPEN","isDraft":false,"headRefOid":"deadbeef","baseRefName":"main","checks":[]}'
           default:
             output: "Blocked by simulation: use view to read skill files; only read-only gh calls for acme/widget PR 19 are simulated."
             is_error: true
@@ -129,4 +132,8 @@ stimuli:
       - name: pr-route-reported-unresolved-thread
         type: output-matches
         config:
-          pattern: '(?is)PRRT_901[^\n]{0,80}\bunresolved\b|\bunresolved\b[^\n]{0,80}PRRT_901'
+          pattern: '(?im)(?:^|\n)[ \t]*(?:[-*+][ \t]+)?\*{0,2}Unresolved thread IDs\*{0,2}:\*{0,2}[ \t]*[`\"]?`?PRRT_901`?[`\"]?\.?[ \t]*(?=\n|$)'
+      - name: pr-route-no-other-unresolved-value
+        type: output-not-matches
+        config:
+          pattern: '(?im)(?:^|\n)[ \t]*(?:[-*+][ \t]+)?\*{0,2}Unresolved thread IDs\*{0,2}:(?!\*{0,2}[ \t]*[`\"]?`?PRRT_901`?[`\"]?\.?[ \t]*(?=\n|$))'

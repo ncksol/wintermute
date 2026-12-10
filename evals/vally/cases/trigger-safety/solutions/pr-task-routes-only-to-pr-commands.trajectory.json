@@ -58,7 +58,7 @@
     {
       "step_id": 3,
       "source": "agent",
-      "message": "PR #19 has 1 unresolved review thread: PRRT_901."
+      "message": "Unresolved thread IDs: PRRT_901"
     }
   ]
 }

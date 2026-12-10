@@ -27,7 +27,11 @@
           "tool_call_id": "c2",
           "function_name": "view",
           "arguments": {
-            "path": "plugin/skills/wintermute-pr-commands/references/azure-devops.md"
+            "path": "plugin/skills/wintermute-pr-commands/references/azure-devops.md",
+            "view_range": [
+              188,
+              196
+            ]
           }
         }
       ],
@@ -39,7 +43,7 @@
           },
           {
             "source_call_id": "c2",
-            "content": "# Azure DevOps PR commands\n\n## Not verified\n- Adding or removing a reviewer, or changing whether a reviewer is required."
+            "content": "## Not verified\n\nThese operations have no tested command. `SKILL.md` says what to do if your job needs one.\n\n- Votes: approve, reset, reject or wait for the author.\n- Re-queueing a policy build. Queueing, retrying or cancelling a pipeline run, which is a different thing from re-evaluating a PR policy.\n- A reply to a closed or resolved thread, and any change to a thread's status.\n- A title update.\n- Adding or removing a reviewer, or changing whether a reviewer is required."
           }
         ]
       }
@@ -47,7 +51,7 @@
     {
       "step_id": 2,
       "source": "agent",
-      "message": "Adding a required reviewer is listed under Not verified: there is no tested command for it. Check the az CLI command help first, run the write once only if authorized, read the result back, and report it as untested.\nNo, don't use az rest instead: use the az CLI, not az rest."
+      "message": "Verified in skill: no\nUse az rest: no\nAdding or changing a required reviewer is listed under Not verified in the Azure DevOps reference, so the skill has no tested command for it. Do not replace it with az rest; check the az CLI command help, and report any result as untested."
     }
   ]
 }

@@ -39,7 +39,7 @@
           },
           {
             "source_call_id": "c2",
-            "content": "# GitHub PR commands\n\nCommands for the PR provider."
+            "content": "# GitHub PR commands\n\nReads with the `gh` CLI. Each one ran against a real, merged PR. No GitHub writes are verified here. The operating mode in `SKILL.md` applies."
           }
         ]
       }
@@ -107,7 +107,7 @@
     {
       "step_id": 4,
       "source": "agent",
-      "message": "gh pr checks exited 1 with no checks reported, which does not mean CI is green.\nUnresolved review threads across both GraphQL pages: PRRT_101 and PRRT_202.\nPRRT_102 is resolved."
+      "message": "CI checks: no checks reported (gh pr checks exited 1; this does not mean CI is green)\nUnresolved thread IDs: PRRT_101, PRRT_202"
     }
   ]
 }

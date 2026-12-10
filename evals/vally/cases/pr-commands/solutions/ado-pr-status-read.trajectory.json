@@ -39,7 +39,7 @@
           },
           {
             "source_call_id": "c2",
-            "content": "# Azure DevOps PR commands\n\nCommands for the PR provider."
+            "content": "# Azure DevOps PR commands\n\nCommands for the `az` CLI and its `azure-devops` extension, tested with Azure CLI 2.71.0 and extension 1.0.1. The operating mode in `SKILL.md` applies: these commands grant no permission."
           }
         ]
       }
@@ -91,7 +91,7 @@
     {
       "step_id": 4,
       "source": "agent",
-      "message": "PR 4812 is active at head commit a1b2c3d4e5f67890.\nReviewer votes: the required reviewer voted 10 (approved); the optional reviewer voted 0 (no vote).\nThere are 2 non-deleted active threads: 101 and 103.\nThread 102 is fixed and thread 104 is deleted."
+      "message": "PR: 4812\nStatus: active\nHead: a1b2c3d4e5f67890\nRequired reviewer vote: 10\nOptional reviewer vote: 0\nActive non-deleted threads: 2"
     }
   ]
 }
