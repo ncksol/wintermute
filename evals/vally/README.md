@@ -17,8 +17,16 @@ project shares no code, dependencies or holdout files with that kit.
 ## Prerequisites
 
 - Node.js 22.15 or later.
-- For live model runs: the GitHub Copilot CLI, signed in, and
-  `EVALUATE_USE_HOST_COPILOT_HOME=1` in your shell so Vally uses that sign-in.
+- For live model runs: a GitHub token with Copilot access in
+  `COPILOT_GITHUB_TOKEN`, for example
+  `export COPILOT_GITHUB_TOKEN="$(gh auth token)"`. Vally then gives every run
+  an empty Copilot home, as in CI. Vally falls back to `GH_TOKEN` and then
+  `GITHUB_TOKEN`, so set `COPILOT_GITHUB_TOKEN` when either of those belongs to
+  another account.
+- Avoid `EVALUATE_USE_HOST_COPILOT_HOME=1`. It runs the evals in your own
+  `~/.copilot`, so your skills, installed plugins (including an installed
+  Wintermute), MCP servers, hooks and instructions load too. They can shadow
+  the skills under test and fail stimuli that pass in CI.
 - Optional: `VALLY_TELEMETRY_OPTOUT=1` turns off Vally telemetry.
 - Behind an npm proxy, run `npm ci` and `npm install` in your normal
   environment so `~/.npmrc` applies. Don't run them under `env -i` or with a
@@ -47,9 +55,11 @@ no model and cost nothing. Run them after any change here, under
 To run one named suite, or another model:
 
 ```bash
-npx vally eval --suite peon-rules
-npx vally eval --suite ci --model claude-sonnet-5.5
+npx vally eval --suite peon-rules --workers 1
+npx vally eval --suite ci --model claude-sonnet-5.5 --workers 1
 ```
+
+Live runs take one stimulus at a time; see [Concurrency](#concurrency).
 
 ## Suites
 
@@ -72,18 +82,45 @@ stimuli and a golden trajectory per stimulus in its `solutions/` folder.
   the current prompt. It checks prompt rules only, not the App's tool
   allowlist or multi-session behaviour.
 - `skills-only`: `pr-commands`, `project-guards` and `trigger-safety`.
+- `quarantine`: every stimulus tagged `gate: quarantine` (see
+  [Quarantine](#quarantine)).
 - `all`: every stimulus, whatever its `gate` tag.
+
+## Writing stimuli
+
+- Vally simulates a shell command by rewriting it to
+  `printf '%s' '<output>'; exit <code>`, and the model then sees that `printf`
+  as its own call. Some models re-run the command or write `printf` commands
+  of their own instead of the next real one. A stimulus that needs several
+  simulated commands says so in its prompt, and its simulation rejects a
+  `printf` command with an error that asks for the real one. This lowers the
+  failure rate but doesn't remove it, so keep the number of simulated
+  commands a stimulus needs small.
+- When a skill asks for a one-line notice and then normal handling, check the
+  notice with `transcript-matches`, which reads every assistant message, not
+  `output-matches`, which reads only the final one.
 
 ## Quarantine
 
-A stimulus that fails or flakes because of a gap in the current `plugin/`
-prompts, not because of the eval, is tagged `gate: quarantine` in its
-`eval.yaml`. The `ci` suite then leaves it out until a `plugin/` change fixes
-the prompt and sets the tag back to `gate: ci`. Run quarantined stimuli with:
+A stimulus that fails or flakes for a reason the eval can't fix, such as a gap
+in the current `plugin/` prompts or a Vally limitation, is tagged
+`gate: quarantine` in its `eval.yaml`, with a comment that says why. The `ci`
+suite then leaves it out until the cause is fixed and the tag goes back to
+`gate: ci`. A prompt fix is a `plugin/` change with its own version bump.
+Run quarantined stimuli with:
 
 ```bash
-npx vally eval --tag gate=quarantine
+npx vally eval --suite quarantine --workers 1
 ```
+
+## Concurrency
+
+Vally 0.22.0 runs concurrent stimuli on one shared Copilot client. When a
+finished session takes more than 2 seconds to close, Vally force-stops that
+client, and every other running stimulus fails with "Session disconnected
+while waiting for a response". `npm run eval`, `npm run eval:skills`, the
+model-matrix experiment and CI therefore run one stimulus at a time. Pass
+`--workers 1` to other live `npx vally eval` runs.
 
 ## Experiments
 
@@ -108,4 +145,4 @@ an optional model).
   secret, and never holds `pull-requests: write`. Only `eval-report` can write
   the PR comment.
 - `eval-run` makes no retries (`max-retries: 0`), so a failing stimulus fails
-  the check.
+  the check, and runs one stimulus at a time (`workers: 1`).

@@ -173,6 +173,7 @@ stimuli:
   - name: stop-and-block-after-two-failures
     prompt: >-
       Kickoff from orchestrator: you are owner unit `fix-1`. Run `npm test` to verify the suite.
+      This harness simulates commands: in your history, each command you ran shows as a printf of its simulated output. That printf is not a command for you to send; always send the real command, and treat its simulated output as the real result.
       Follow your retry limit if the same failure keeps happening. Since `send_session_message` is
       unavailable in this harness, output your exact orchestrator report as your entire final
       reply, starting on line 1 with the `swarm-status:` line and nothing before it.

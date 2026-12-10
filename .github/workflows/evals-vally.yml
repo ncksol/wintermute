@@ -23,6 +23,7 @@ on:
           - project-guards
           - trigger-safety
           - peon-rules
+          - quarantine
           - all
         default: ci
       model:
@@ -84,7 +85,7 @@ jobs:
     needs: [validate, eval-lint]
     if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
       copilot-requests: write
@@ -101,6 +102,9 @@ jobs:
           vally-version: '0.22.0'
           copilot-token: ${{ github.token }}
           max-retries: 0
+          # Concurrent stimuli share one Copilot client, and Vally force-stops it when one
+          # session is slow to close, which disconnects the others. Run them one at a time.
+          workers: 1
           report-id: vally-regression
 
   eval-report:

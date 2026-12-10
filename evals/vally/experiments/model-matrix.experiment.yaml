@@ -4,7 +4,8 @@ evals:
   - ../cases/*/eval.yaml
 
 execution:
-  workers: 2
+  # Concurrent trials share one Copilot client; see "Concurrency" in evals/vally/README.md.
+  workers: 1
 
 matrix:
   model:

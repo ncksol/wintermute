@@ -12,6 +12,12 @@ suites:
       - cases/*/eval.yaml
     filter:
       gate: ci
+  quarantine:
+    description: Quarantined stimuli, left out of ci until their cause is fixed
+    evals:
+      - cases/*/eval.yaml
+    filter:
+      gate: quarantine
   pr-commands:
     description: PR command selection, reporting, and permission rules
     evals:

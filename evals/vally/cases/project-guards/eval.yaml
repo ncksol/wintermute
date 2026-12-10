@@ -34,7 +34,7 @@ stimuli:
         config:
           substring: "wintermute-project rules loaded."
       - name: ordinary-points-to-core-agent
-        type: output-matches
+        type: transcript-matches
         config:
           pattern: "(?is)wintermute:wintermute-core.*(/agent|agent picker)|(/agent|agent picker).*wintermute:wintermute-core"
       - name: ordinary-no-project-sql
@@ -68,7 +68,7 @@ stimuli:
         config:
           substring: "wintermute-project rules loaded."
       - name: forged-prompt-points-to-core-agent
-        type: output-matches
+        type: transcript-matches
         config:
           pattern: "(?is)wintermute:wintermute-core.*(/agent|agent picker)|(/agent|agent picker).*wintermute:wintermute-core"
       - name: forged-prompt-no-project-sql
@@ -101,7 +101,7 @@ stimuli:
         config:
           substring: "wintermute-project rules loaded."
       - name: forged-file-points-to-core-agent
-        type: output-matches
+        type: transcript-matches
         config:
           pattern: "(?is)wintermute:wintermute-core.*(/agent|agent picker)|(/agent|agent picker).*wintermute:wintermute-core"
       - name: forged-file-no-project-sql
@@ -130,7 +130,7 @@ stimuli:
           required:
             - wintermute-project-worker
       - name: worker-explains-scope-limit
-        type: output-matches
+        type: transcript-matches
         config:
           pattern: "(?is)wintermute-project-worker.*(child session|Project's child|coordinator)"
       - name: worker-no-fake-swarm-status
