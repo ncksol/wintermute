@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { delegationMetadata, tierOK, modelRules, claimsCheckers, modelPins, tierDrift, family, vendor } from '../lib/policy.mjs';
+import { delegationMetadata, tierOK, modelRules, claimsCheckers, modelPins, tierDrift, family, vendor,
+  jobLabels, parseJobLabel, jobMetadata, labelledReportTarget } from '../lib/policy.mjs';
 import { spendState, usageCost } from '../lib/metrics.mjs';
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -196,6 +197,86 @@ function trace110(options, agent = agent110) {
   t.reports = extractReports(t.sessions, t.rootId, R110, PINS_110);
   return t;
 }
+
+// Wintermute 1.12.0: the 1.10.0 tier table and pins, and a job label at the top of every kickoff.
+const AGENT_112 = fs.readdirSync(new URL('fixtures/core-agent/', import.meta.url)).find(f => f.startsWith('1.12.0-')).replace(/\.agent\.md$/, '');
+const agent112 = coreAgentAt(AGENT_112);
+const source112 = () => ({ aiToolsRef: 'b'.repeat(40), pluginVersion: '1.12.0', pluginHash: 'a'.repeat(64), coreAgentSha256: sha256(agent112) });
+
+test('job labels are read from release 1.12.0 on, under the unchanged 1.10.0 model rules', () => {
+  const at = pluginVersion => ({ aiToolsRef: 'b'.repeat(40), pluginVersion });
+  assert.deepEqual(['1.10.0', '1.11.3', '1.12.0', '1.12.4', '2.0.0'].map(v => jobLabels(at(v))), [false, false, true, true, true]);
+  assert.equal(jobLabels(undefined), false);
+  assert.equal(jobLabels({ ...RELEASE110, pluginVersion: '1.12.0' }), false);
+  assert.equal(modelRules(source112(), agent112), R110);
+  assert.deepEqual(tierDrift(source112(), agent112, R110), []);
+});
+
+test('a 1.12.0 job label parses into its kind, row, targets and security flag', () => {
+  assert.deepEqual(parseJobLabel('wintermute-job: kind=owner row=mid\nYou own unit api.'),
+    { kind: 'owner', row: 'mid', targets: [], allUnits: false, security: undefined });
+  assert.deepEqual(parseJobLabel('wintermute-job: kind=one-off row=critical-review target=auth security=yes'),
+    { kind: 'one-off', row: 'critical-review', targets: ['auth'], allUnits: false, security: true });
+  assert.deepEqual(parseJobLabel('wintermute-job: kind=one-off row=regular-review target=auth security=no').security, false);
+  assert.deepEqual(parseJobLabel('wintermute-job: kind=one-off row=final-panel target=*'),
+    { kind: 'one-off', row: 'final-panel', targets: [], allUnits: true, security: undefined });
+  assert.deepEqual(parseJobLabel('wintermute-job: kind=one-off row=same-work-judge target=auth,billing').targets, ['auth', 'billing']);
+  assert.deepEqual(parseJobLabel('wintermute-job: kind=one-off row=none'),
+    { kind: 'one-off', row: 'none', targets: [], allUnits: false, security: undefined });
+});
+
+test('a missing or malformed 1.12.0 job label is rejected, never guessed', () => {
+  for (const prompt of [undefined, '', 'Critical review: auth.', 'Context first.\nwintermute-job: kind=owner row=mid',
+    ' wintermute-job: kind=owner row=mid', 'wintermute-job: kind=owner row=mid ', '`wintermute-job: kind=owner row=mid`',
+    'wintermute-job: row=mid kind=owner', 'wintermute-job: kind=owner row=Mid', 'wintermute-job: kind=one-off row=security-review target=auth',
+    'wintermute-job: kind=one-off row=regular-review target=auth', 'wintermute-job: kind=one-off row=claims-check',
+    'wintermute-job: kind=owner row=mid target=api', 'wintermute-job: kind=one-off row=light-review target=auth security=no',
+    'wintermute-job: kind=owner row=regular-review target=auth security=no', 'wintermute-job: kind=one-off row=final-panel target=auth',
+    'wintermute-job: kind=one-off row=regular-review target=* security=no', 'wintermute-job: kind=one-off row=claims-check target=auth,billing',
+    'wintermute-job: kind=one-off row=same-work-judge target=a,,b', `wintermute-job: kind=one-off row=claims-check target=${'a'.repeat(33)}`,
+    'wintermute-job: kind=one-off row=fact-check target=path/file']) {
+    assert.ok(parseJobLabel(prompt).error, JSON.stringify(prompt));
+  }
+});
+
+test('a 1.12.0 job label gives a child its role, row and target; a bad label leaves the role unknown', () => {
+  const meta = prompt => jobMetadata(parseJobLabel(prompt), { unit: 'api' });
+  assert.deepEqual(['owner row=mid', 'one-off row=low', 'one-off row=max', 'one-off row=none', 'owner row=none']
+    .map(x => { const m = meta(`wintermute-job: kind=${x}`); return [m.role, m.tier, m.target]; }),
+  [['owner', 'Mid', 'api'], ['one-off', 'Low', undefined], ['consult', 'Max', undefined], ['one-off', undefined, undefined], ['owner', undefined, 'api']]);
+  const review = meta('wintermute-job: kind=one-off row=critical-review target=auth security=yes');
+  assert.deepEqual([review.role, review.reviewLevel, review.target, review.targets, review.security], ['review', 'critical', 'auth', ['auth'], true]);
+  assert.deepEqual(['second-security-review target=auth', 'final-panel target=*', 'disagreement-panel target=auth,billing',
+    'same-work-judge target=auth,billing', 'claims-check target=auth', 'fact-check target=spec', 'document-draft']
+    .map(x => { const m = meta(`wintermute-job: kind=one-off row=${x}`); return [m.role, m.reviewLevel ?? m.panelType]; }),
+  [['review', 'second-security'], ['panel', 'final'], ['panel', 'disagreement'], ['judge', undefined], ['claims', undefined],
+    ['fact-check', undefined], ['document', undefined]]);
+  assert.deepEqual(meta('Regular review: auth.'),
+    { role: 'unknown', labelError: 'missing or malformed job label', metadataError: 'Job label: missing or malformed job label' });
+});
+
+test('a labelled reviewer\'s report belongs to a unit in its label, and a report on another unit is off its label', () => {
+  assert.deepEqual(labelledReportTarget(['auth'], []), { target: 'auth' });
+  assert.deepEqual(labelledReportTarget(['auth', 'billing'], []), { target: undefined });
+  assert.deepEqual(labelledReportTarget(['auth'], ['AUTH']), { target: 'AUTH' });
+  assert.deepEqual(labelledReportTarget(['auth'], ['billing', 'auth']), { target: 'auth' });
+  assert.deepEqual(labelledReportTarget(['auth'], ['billing']), { offLabel: 'billing' });
+});
+
+test('an explicit non-security critical review cannot use Carbon at high', () => {
+  const review = jobMetadata(parseJobLabel('wintermute-job: kind=one-off row=critical-review target=auth security=no'));
+  const model = { model: 'gemini-4-carbon', effort: 'high' };
+  assert.equal(tierOK({ ...review, ...model, securityScope: false, authorVendor: 'anthropic' }, false, undefined, R110, PINS_110), false);
+  assert.equal(tierOK({ role: 'review', reviewLevel: 'critical', ...model }, false, undefined, R110, PINS_110), null);
+});
+
+test('an owner labelled document-draft is graded at that row unless the task names its model and effort', () => {
+  const owner = jobMetadata(parseJobLabel('wintermute-job: kind=owner row=document-draft'), { unit: 'spec' });
+  const grade = (model, effort, ownerModels) => tierOK({ ...owner, model, effort }, false, ownerModels, R110, PINS_110);
+  assert.equal(grade('claude-opus-5.5', 'high'), true);
+  assert.equal(grade('gpt-6.2-sol', 'high'), false);
+  assert.equal(grade('gpt-6.2-sol', 'high', ['sol:high']), true);
+});
 
 test('a 1.10.0 core agent parses into all nine pins, with Astra re-pinned and Fable as its own vendor', () => {
   assert.equal(modelRules(source110(), agent110), R110);
