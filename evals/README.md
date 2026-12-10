@@ -178,15 +178,22 @@ files claim (`IMPORT_LIMITS` in `lib/host-artifacts.mjs`). The task's oracle
 result (`oracle.json`), the logs and the grades are written only to that
 host-owned folder, which is the one retained, so no trial sees the oracle result,
 retries included. The host reads the trial's SQLite files (`data.db` and the
-root's `session.db`) read-only with `trusted_schema` off, from plain tables only
-(no views or virtual tables), and at most 100,000 rows of a table; more is an
+root's `session.db`) read-only with `trusted_schema` off, and only plain tables
+(`PRAGMA table_list`: no views, virtual or shadow tables) whose columns are all
+ordinary (`PRAGMA table_xinfo`: a generated or hidden column refuses the table,
+because reading it would run the trial's SQL). From `data.db` it reads only the
+App fields it grades. Before reading any row it checks that the table has at most
+100,000 rows and that the columns it reads store at most 64 MiB; more is an
 error, never a partial read. Its credential scans inflate a gzip file only up
 to the 2 GiB import limit, and a larger one fails the scan. That code is in
 `lib/trial-output.mjs`, which is host-only: the container's own
 `lib/security.mjs` and `lib/account.mjs` are unchanged, so the trial identity
 is too, and the container's scan of its own export has no inflation limit.
 Text from the trial goes into the job log and step summary only as a single
-table cell, so it can't start a line, and with it a workflow command. The trial has outbound model access; it is not a network-deny
+table cell: it can't start a line, and `::` and `##[` in it are broken up, so
+the Actions runner reads no workflow command from it in either syntax. A host or
+grade failure prints one such line, never the raw error, which can quote trial
+text. The trial has outbound model access; it is not a network-deny
 sandbox.
 
 The driver samples usage every 10 seconds, aborting at $15 or 45 minutes from the
@@ -243,14 +250,17 @@ The host checks the primary bundle again itself, on every exit. It imports the
 bundle only if it is a regular file that starts with a Git bundle header
 (`# v2 git bundle` or `# v3 git bundle`), with `git bundle unbundle` into a new
 bare repository in host-only storage with no inherited Git config, so Git never
-treats the path as a repository or a pointer to one. The bundle's branches and
-tags become refs, as in a bare clone; `npm run grade` imports a copy of the
-archive's bundle at a path it names. The host then scans every object the bundle
-carries, unreachable ones too. Graph evidence and hidden tests use only that
-repository, never a Git directory the trial left behind. The commit ids in the
-trial's `main-reflog.json` must be full object ids (40 or 64 lowercase hex
-digits), or grading fails as an infrastructure error, and every host Git command
-ends option parsing before the revisions it is given. A bundle that fails is discarded, not retained, and the trial
+treats the path as a repository or a pointer to one. Only the bundle's branches
+become refs, their names byte for byte, so no tag can stand in for `main`;
+`npm run grade` imports a copy of the archive's bundle at a path it names. The
+host then scans every object the bundle carries, unreachable ones too. Graph
+evidence and hidden tests use only that repository, never a Git directory the
+trial left behind, and Git reads it with only `PATH` from the host's environment:
+no Git config, attributes or object store of the host's applies. A
+`main-reflog.json` that exists must be a list whose commit ids are full object
+ids (strings of 40 or 64 lowercase hex digits), or grading fails as an
+infrastructure error; only a missing one falls back to owner reports. Every host
+Git command given a revision from the trial ends option parsing before it. A bundle that fails is discarded, not retained, and the trial
 is an infrastructure error without hidden-test results.
 Results and complete transcripts stay on the host that ran the trial; the kit
 uploads nothing.
@@ -281,8 +291,9 @@ collector cannot recover commits no longer in the origin's reflogs.
 This changes the scorer, not the trial identity. Re-grade both arms with
 `npm run grade` before running `npm run compare`.
 
-Hidden tests run against a fresh clone of `origin/main`, made with no host Git
-config, in a separate container
+Hidden tests run against a fresh clone of the origin's `refs/heads/main` (a tag
+named `main` doesn't count, and the checkout must be that commit), made with no
+host Git config, in a separate container
 with `--network none`, no credential and a read-only filesystem. The trusted
 Node test-runner parent owns a structured reporter file in container tmpfs,
 not on a host bind mount; test workers drop to
@@ -1283,12 +1294,13 @@ non-critical review that could have come first leaves criticality unknown. An
 unattributed report from an assigned second security reviewer can show that a
 verdict was sent without proving that it cleared the gate. When no assigned
 second reviewer sent a verdict before a landing, one that definitely started on
-the unit before the landing fails the gate, whatever the others did; the gate is
-incomplete only when every one may have started on the unit after the landing.
-A critical or regular reviewer with no unit at all, whose report shares a commit
-with a second security review, may be any unit's review, and so that unit's
-security review: it is graded under each unit's reading, with that unit's author
-and scope, and readings that disagree are incomplete.
+the unit before the landing fails the gate, whatever the others or the unit's
+own review did; the gate is incomplete only when every one may have started on
+the unit after the landing. A critical or regular reviewer with no unit at all,
+whose report shares a commit with a second security review, may have reviewed a
+different unit with each report, and been that unit's security review: every way
+to give its reports units is graded, with each unit's author and scope, and
+readings that disagree, or more than 256 of them, are incomplete.
 Unknown roles, verdicts or ambiguous exceptions remain incomplete, not
 validated violations. Delegation and the other invariants are judged only once
 a prompt reached the root session (its `user.message`, the driver's recorded
