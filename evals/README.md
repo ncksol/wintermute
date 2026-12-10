@@ -961,10 +961,13 @@ authored by core, post-handoff commits belong to the child, an ambiguous
 post-handoff check stays incomplete, and the unit is counted once in panel
 writer counts. Each
 review or claims report belongs to the unit whose author (child owner or
-`own_units`) recorded the commit it names; the checker's non-default
+`own_units`) recorded the commit it names, preferring a live author when
+different unit labels recorded the commit and leaving the report unattributed if
+still ambiguous across labels; the checker's non-default
 `base_branch` (the recorded owner branch, preferring a live replacement when
 different unit labels share a branch, and using creation time to separate pre-
-and post-handoff authors that share a unit label) is the default, so an idle
+and post-handoff authors that share a unit label) is the default when no author
+recorded the commit, so an idle
 reviewer reused for another unit counts for that unit. Default branches (`main`
 or the project's default branch) never attribute by branch alone: a review or
 claims checker without a matching non-default `base_branch` gets no
