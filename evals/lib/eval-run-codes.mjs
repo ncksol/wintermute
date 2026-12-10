@@ -50,11 +50,10 @@ export const SCHEMAS = freeze({ gate: 'wintermute-eval/gate@2', trial: 'wintermu
 
 export const PATTERNS = freeze({
   sha: /^[0-9a-f]{40}$/,
-  // A branch of ncksol/wintermute the relay and the gate accept: a letter or digit first, at most 80 characters, not HEAD
-  // or `n/a` (the report's word for no branch), and, like `git check-ref-format refs/heads/<name>`, no `..`, `//`,
-  // trailing `/` or `.`, path component starting with `.` or path component ending in `.lock`. Within this character set
-  // the pattern refuses every name Git refuses.
-  branch: /^(?!HEAD$)(?!n\/a$)(?!.*\.\.)(?!.*\/\/)(?!.*[/.]$)(?!.*\/\.)(?!.*\.lock(?:\/|$))[A-Za-z0-9][A-Za-z0-9._/-]{0,79}$/,
+  // A branch of ncksol/wintermute the relay and the gate accept: a letter or digit first, at most 80 characters, not HEAD,
+  // and, like `git check-ref-format refs/heads/<name>`, no `..`, `//`, trailing `/` or `.`, path component starting with
+  // `.` or path component ending in `.lock`. Within this character set the pattern refuses every name Git refuses.
+  branch: /^(?!HEAD$)(?!.*\.\.)(?!.*\/\/)(?!.*[/.]$)(?!.*\/\.)(?!.*\.lock(?:\/|$))[A-Za-z0-9][A-Za-z0-9._/-]{0,79}$/,
   // The relay's request id, chosen by the requester and unique for 30 days.
   requestId: /^[a-z0-9][a-z0-9-]{7,39}$/,
   runId: /^[1-9][0-9]{0,19}$/,

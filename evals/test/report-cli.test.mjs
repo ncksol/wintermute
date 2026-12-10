@@ -13,7 +13,7 @@ function rejected(code = 'head_mismatch', pr = 17) {
   g.ok = false; g.code = code; g.keys = []; g.sha = { onMain: null, pr: null, branch: null };
   return g;
 }
-function rejectionText(code, input, pr, { branch = 'n/a', request = null } = {}) {
+function rejectionText(code, input, pr, { branch = '-', request = null } = {}) {
   return `<!-- wintermute-eval run=${runId} attempt=2 request=${request ?? '-'} -->
 ### Wintermute eval: \`${code}\`
 

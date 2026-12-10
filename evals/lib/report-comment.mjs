@@ -20,6 +20,8 @@ const marker = (runId, runAttempt, requestId) =>
   `<!-- wintermute-eval run=${runId} attempt=${runAttempt} request=${requestId ?? '-'} -->`;
 const KIT_DIFFERS = "`differs`: this run used the pin's eval kit and tasks, not the tested commit's";
 const kitRow = kit => kit === 'differs' ? KIT_DIFFERS : code(KIT_STATES.includes(kit) ? kit : 'unknown');
+// `n/a` is a legal branch name, so an absent branch is `-`, which no branch input can be.
+const branchRow = branch => code(branch ?? '-');
 
 export function renderComment(run, published, env) {
   const { inputs } = run.gate;
@@ -29,7 +31,7 @@ export function renderComment(run, published, env) {
   field('Mode', code(inputs.mode));
   field('Input SHA', code(inputs.sha));
   field('PR', code(inputs.pr));
-  field('Branch', code(inputs.branch));
+  field('Branch', branchRow(inputs.branch));
   field('Request', code(inputs.requestId));
   field('Pin SHA', code(run.pinSha));
   field('Kit', kitRow(run.kit));
@@ -76,7 +78,7 @@ export function prepareRejection({ out, env }) {
   const r = rejectedContext(env);
   const body = [marker(r.runId, r.runAttempt, r.requestId), `### Wintermute eval: ${code(r.code)}`,
     '', '| Field | Value |', '| --- | --- |', `| Input SHA | ${code(r.inputSha)} |`, `| PR | ${code(r.pr)} |`,
-    `| Branch | ${code(r.branch)} |`, `| Request | ${code(r.requestId)} |`,
+    `| Branch | ${branchRow(r.branch)} |`, `| Request | ${code(r.requestId)} |`,
     `| Pin SHA | ${code(r.pinSha)} |`, `| Run | ${runLink(r, env)} |`, ''].join('\n');
   fs.mkdirSync(out, { recursive: true });
   fs.writeFileSync(path.join(out, 'rejection.json'), JSON.stringify(r, null, 2) + '\n');

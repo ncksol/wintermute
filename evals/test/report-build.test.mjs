@@ -253,5 +253,10 @@ test('the run record carries the branch, the request and the kit comparison; a b
     assert.equal(plain.kit, 'unknown', JSON.stringify(value));
     assert.match(comment(plain), / request=- -->/);
     assert.match(comment(plain), /\| Kit \| `unknown` \|/);
+    // No branch is `-`: `n/a` is a legal branch name.
+    assert.match(comment(plain), /\| Branch \| `-` \|/);
+    assert.match(comment(plain), /\| PR \| `n\/a` \|/);
   }
+  buildReport({ ...f, env: environment(gate({ branch: 'n/a' })), candidateBytes: noGit });
+  assert.match(comment(json(f, 'run.json')), /\| Branch \| `n\/a` \|/);
 });

@@ -97,7 +97,7 @@ test('parseInputs keeps each valid input and nulls each invalid one without echo
     EVAL_INPUT_SHA: ['', R.main1.slice(0, 39), R.main1.toUpperCase(), `${R.main1}\n`],
     EVAL_INPUT_PR: ['0', '-1', '1.5', 'abc', '1234567890'],
     EVAL_INPUT_BRANCH: ['HEAD', '-x', '.x', 'a..b', 'a//b', 'a/', 'x.lock', 'a b', 'a~1', 'a:b', 'a'.repeat(81), 'a/.b',
-      'a.lock/b', 'a.', 'n/a'],
+      'a.lock/b', 'a.'],
     EVAL_INPUT_REQUEST_ID: ['short', 'Req-0001-abc', '-req-0001', 'a'.repeat(41), 'req 0001 abc', 'req_0001_abc',
       ' req-0001-abc ', 'req-0001-abc\n', ' '],
     EVAL_INPUT_MODE: ['', 'Check', 'scored'],
@@ -124,7 +124,7 @@ test('parseInputs keeps each valid input and nulls each invalid one without echo
 test('PATTERNS.branch refuses every name git check-ref-format refuses', () => {
   const git = name => spawnSync('git', ['check-ref-format', `refs/heads/${name}`]).status === 0;
   const accepted = ['main', 'feature/x-1', 'a/b/c', 'v1.2', 'a.b/c_d', 'x/-y', 'a/_b', 'a./b', 'a/b.locks', 'a.lock.b',
-    'lock.a', 'a'.repeat(80)];
+    'lock.a', 'n/a', 'a'.repeat(80)];
   // A component starting with a dot or ending in .lock, `..`, `//`, a trailing slash or dot.
   const refused = ['a/.b', 'a/b/.c', '.a', 'a/..b', 'a..b', 'a/b..c', 'a.lock', 'a.lock/b', 'a/b.lock', 'a/.lock', 'a//b',
     'a/', 'a.', 'a/b.'];
@@ -136,10 +136,8 @@ test('PATTERNS.branch refuses every name git check-ref-format refuses', () => {
     assert.equal(git(name), false, `git accepts ${name}`);
     assert.equal(PATTERNS.branch.test(name), false, name);
   }
-  // Stricter than Git: HEAD, `n/a` (the report's word for no branch), a first character that isn't a letter or digit,
-  // and more than 80 characters.
-  for (const name of ['HEAD', 'n/a', '-x', '_x', 'a'.repeat(81)]) assert.equal(PATTERNS.branch.test(name), false, name);
-  for (const name of ['n/ab', 'n/a/b', 'xn/a']) assert.equal(PATTERNS.branch.test(name), true, name);
+  // Stricter than Git: HEAD, a first character that isn't a letter or digit, and more than 80 characters.
+  for (const name of ['HEAD', '-x', '_x', 'a'.repeat(81)]) assert.equal(PATTERNS.branch.test(name), false, name);
 });
 
 test('matrixFor gives one check job, or one job per task and trial in order, and nothing when rejected', () => {
