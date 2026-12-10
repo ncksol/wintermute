@@ -284,10 +284,17 @@ test('reflog ids from the trial reach Git only as full object ids', () => withTm
   assert.deepEqual(landingChange({ old, sha }), ['f.txt']);
   const marker = path.join(tmp, 'PWNED');
   for (const [field, value] of [['old', `--output=${marker}`], ['sha', `--output=${marker}`], ['old', old.slice(0, 7)],
-    ['sha', sha.toUpperCase()], ['old', 42]]) {
-    assert.throws(() => landingChange({ old, sha, [field]: value }), /Invalid commit id in main-reflog\.json/, `${field}: ${value}`);
+    ['sha', sha.toUpperCase()], ['old', 42], ['sha', [sha]]]) {
+    assert.throws(() => landingChange({ old, sha, [field]: value }), /Invalid main-reflog\.json/, `${field}: ${JSON.stringify(value)}`);
   }
   assert.equal(fs.existsSync(marker), false, 'a reflog id reached Git as an option');
+  // A reflog that is there but not a list is refused; only a missing one falls back to legacy owner reports.
+  for (const document of ['null', 'false', '0', '""', '{}']) {
+    fs.writeFileSync(path.join(dir, 'main-reflog.json'), document);
+    assert.throws(() => loadEvidence(dir, TASK, TOOLS, { originGitDir: origin }), /Invalid main-reflog\.json/, document);
+  }
+  fs.rmSync(path.join(dir, 'main-reflog.json'));
+  assert.deepEqual(loadEvidence(dir, TASK, TOOLS, { originGitDir: origin }).landings, []);
 }));
 
 test('graph evidence reads the verified origin with no Git config or object store from the host environment', () => withTmp(tmp => {

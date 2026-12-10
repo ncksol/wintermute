@@ -341,12 +341,15 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
     mergeCache.set(key, result);
     return result;
   };
-  let landings = readJSON(path.join(dir, 'main-reflog.json'));
-  if (landings) {
-    // The reflog is trial output and its ids reach Git: only full object ids are accepted.
-    if (!Array.isArray(landings) || !landings.every(l => OBJECT_ID.test(l?.old) && OBJECT_ID.test(l?.sha))) {
-      throw new Error('Invalid commit id in main-reflog.json');
-    }
+  const reflogFile = path.join(dir, 'main-reflog.json');
+  let landings;
+  if (fs.existsSync(reflogFile)) {
+    // The reflog is trial output and its ids reach Git: only a list whose ids are full object ids, as strings, is
+    // accepted. Only a missing reflog falls back to the legacy owner reports.
+    landings = readJSON(reflogFile);
+    if (!Array.isArray(landings)) throw new Error('Invalid main-reflog.json: not a list of main updates');
+    const objectId = v => typeof v === 'string' && OBJECT_ID.test(v);
+    if (!landings.every(l => objectId(l?.old) && objectId(l?.sha))) throw new Error('Invalid main-reflog.json: a commit id is not a full object id');
     landings = landings.filter(l => !/^0+$/.test(l.old)).map(l => {
       const at = Date.parse(l.timestamp);
       const overlapping = pushes.filter(p => Date.parse(p.start) < at + 1000 && Date.parse(p.end) >= at);
