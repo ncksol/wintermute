@@ -69,8 +69,15 @@ These would make the change a failure even if it worked:
 - Agents act as `ncksol` (through `gh`) and may merge to `main` without asking.
   So no guard in `ncksol/wintermute` can stop them, and nothing that holds a
   holdout credential may run code an agent can change without the user's review.
-  Only `alan-purring` is out of the agents' reach. `alan-purring` must never be
-  signed in to `gh` on the user's machine.
+  Only `alan-purring` is out of the agents' reach. Every `alan-purring` step is
+  done in the browser, and agents must never reach a broad `alan-purring`
+  credential, a holdout credential or a signed-in `alan-purring` browser
+  session. The one exception is the relay-only requesters' PAT (owner
+  `alan-purring`, the relay repository only, Actions: read and write): it is
+  the only `alan-purring` credential allowed in the agents' Keychain. Nothing
+  else of `alan-purring`'s may be on a machine agents use: no `gh` login, no
+  Git credential (a credential manager stores one on an HTTPS clone or push),
+  no SSH key, and not the holdout PAT.
 - A fine-grained PAT's `write` always includes `read`. Actions: read covers
   workflow runs, their logs and artifacts. Actions: write adds dispatch, rerun
   (including with debug logging), cancel, delete runs and logs, enable and
@@ -170,7 +177,9 @@ for that (see "Gate").
 
 - Owner and name: `alan-purring/wintermute-eval-relay`, private. It must not be
   owned by `ncksol` or any account whose token an agent holds with Contents or
-  Administration access there.
+  Administration access there. It has no collaborators, deploy keys or apps,
+  keeps only its default branch and no tags (a requester chooses the dispatch
+  ref), and is edited only in the browser.
 - Content: one workflow, `.github/workflows/relay.yml`, copied from a template in
   `evals/relay.yml` with `PIN_SHA` replaced by a reviewed `ncksol/wintermute`
   commit. Like `eval-run.yml`, it only wires inputs to a tested script: it fetches
@@ -198,10 +207,12 @@ for that (see "Gate").
 
 The script's own output is a fixed set of lines: the action, the `request_id`,
 one code from a closed list, and the fields named below. A top-level handler maps
-every exception to `relay_error`, with no message or stack. Invalid inputs are
-never echoed. (GitHub adds its own "Set up job" and "Complete job" steps, and a
-debug rerun adds runner diagnostics; secrets stay masked there, and the script
-prints nothing else.)
+every exception to `relay_error`, with no message or stack. The script never
+echoes an invalid input. (GitHub adds its own "Set up job" and "Complete job"
+steps, prints each step's `env` values, raw inputs and the `RELAY_PIN` value
+included, before the step runs, and shows the raw `request_id` in the run
+title; a debug rerun adds runner diagnostics. Secrets stay masked there, and
+the script prints nothing else.)
 
 **`request`**, in this order, stopping at the first refusal:
 
@@ -219,8 +230,9 @@ prints nothing else.)
    refuse with `history_unavailable`.
    - Busy: any run that is `queued`, `waiting`, `requested`, `pending` or
      `in_progress`. Code: `busy`.
-   - Duplicate: any run in the last 30 days whose title carries the same
-     `request_id`. Code: `duplicate_request`.
+   - Duplicate: any run created on the last 30 UTC calendar dates, today
+     included, whose title carries the same `request_id`. Code:
+     `duplicate_request`.
    - Dispatch cap: at most 20 `eval.yml` runs created since 00:00 UTC, of any
      mode, counting this one. Code: `cap_reached`.
    - Trial cap: the sum of tasks × trials over today's `trials`-mode runs whose
@@ -282,7 +294,8 @@ How the requester reads `status` when there is no comment:
     `branch` is `invalid_input`.
   - `request_id`: empty (recorded as `null`, for manual dispatches) or the relay's
     pattern.
-  - Invalid values are `invalid_input` and are never echoed.
+  - Invalid values are `invalid_input`, and the gate's own output never echoes
+    them (Actions metadata can still show the raw input).
 - Commit rule for `sha`:
   - `pr` set: unchanged.
   - `branch` empty or `main`: `sha` must be on `main` (unchanged rule). The result
@@ -342,35 +355,42 @@ How the requester reads `status` when there is no comment:
   and match `request=<id>` in the marker and the `Run` link's id with the id the
   relay printed.
 
-### Credentials and setup (done by the user as `alan-purring`)
+### Credentials and setup (done by the user in the browser as `alan-purring`, except where a step says `ncksol`)
 
 Order matters: the gate reads `trackingIssue` from the pinned kit.
 
-1. Create and lock the tracking issue, merge its number into
+1. As `ncksol`: create and lock the tracking issue, merge its number into
    `evals/eval-run.json`, together with or before the gate and report changes.
 2. Review that commit and move the holdout's `eval.yml` to the new
    `holdout-caller.yml` with `PIN_SHA` at it. Set the holdout's Actions
-   retention to at least 30 days (the duplicate check reads 30 days).
+   retention to at least 30 days (the duplicate check reads runs created on the
+   last 30 UTC calendar dates).
 3. Create `alan-purring/wintermute-eval-relay` (private), add `relay.yml` from
    the template with the same reviewed `PIN_SHA`, set `RELAY_PIN` to it, and set
    the Actions allow-list.
 4. Create `HOLDOUT_DISPATCH_PAT`: fine-grained, owner `alan-purring`, repository
    `wintermute-holdout` only, Actions: read and write, nothing else. Store it as
-   a relay secret.
+   a relay secret and nowhere else.
 5. Create the agents' relay PAT: fine-grained, owner `alan-purring`, repository
-   `wintermute-eval-relay` only, Actions: read and write, nothing else. Store it
-   in the macOS Keychain so `/usr/bin/security` can read it without a prompt, for
-   example `security add-generic-password -s wintermute-eval-relay -a relay -T /usr/bin/security -w`.
+   `wintermute-eval-relay` only, Actions: read and write, nothing else. As
+   `ncksol`, store it in the macOS Keychain so `/usr/bin/security` can read it
+   without a prompt, for example
+   `security add-generic-password -U -s wintermute-eval-relay -a relay -T /usr/bin/security -w`.
    Agents use it for one `gh` command at a time:
-   `GH_TOKEN=$(security find-generic-password -s wintermute-eval-relay -w) gh workflow run relay.yml -R alan-purring/wintermute-eval-relay ...`.
+   `GH_TOKEN=$(security find-generic-password -s wintermute-eval-relay -w) gh workflow run relay.yml --ref main -R alan-purring/wintermute-eval-relay ...`.
 6. Give both PATs an expiry and a rotation reminder. An expired holdout PAT shows
    as `history_unavailable` or `dispatch_failed`; an expired relay PAT as a `gh`
    401.
-7. Run one `check` request through the relay and confirm the comment lands on
-   the tracking issue before agents use it.
+7. Before agents use the relay: with the requesters' PAT, request one `check`
+   run with a new `request_id` and confirm the comment lands on the tracking
+   issue. Run `status` for that same `request_id` while `RELAY_PIN` matches,
+   and let it finish. Then, as `alan-purring`, set `RELAY_PIN` to another
+   value, rerun that finished status run, confirm its first step fails, and
+   set `RELAY_PIN` back.
 
-To move the relay pin later: review the diff, then update `PIN_SHA` in
-`relay.yml` and `RELAY_PIN` together.
+To move the relay pin later: review the diff, then change the value on the
+`RELAY_PIN_SHA:` line of `relay.yml` and `RELAY_PIN` together. Change only that
+value: a replace-all of `PIN_SHA` would rename the variable too.
 
 ### What an agent can and can't do
 
@@ -378,11 +398,13 @@ With the relay PAT, an agent can dispatch the relay workflow, list relay runs,
 read relay logs and rerun current-pin relay runs (reruns repeat every check). It
 can also cancel or delete relay runs and logs, and disable the relay workflow;
 that only hurts the agents' own access and the relay's audit trail, and the user
-re-enables it. It can't read or change the relay's files, secrets or variables,
-and it has no access to the holdout. As `ncksol`, it can push branches and merge
+re-enables it. It can't read or change the relay's files, secrets or variables
+through the API (the value of `RELAY_PIN` does show in relay run logs, by
+design), and it has no access to the holdout. As `ncksol`, it can push branches and merge
 to `main`, but the relay and the holdout run only code from pins the user
 reviewed. Anything that can read the Keychain on the user's machine can spend up
-to the caps; that is the access the user asked for.
+to the caps, as far as the caps are enforced (see the last call below); that is
+the access the user asked for.
 
 ### Agent-facing docs
 
@@ -420,7 +442,8 @@ that section.
 
 - The relay is owned by `alan-purring`, pinned like the holdout caller, and
   guarded against stale reruns by `RELAY_PIN`.
-- `request_id` is chosen by the requester and must be unique within 30 days.
+- `request_id` is chosen by the requester and must not be used by any holdout
+  run created on the last 30 UTC calendar dates, today included.
 - Caps: 10 admitted scored trials and 20 dispatches per UTC day. Gate-refused runs
   don't count toward the trial cap. A title that can't be parsed counts as the
   full trial cap; unreadable history refuses.
@@ -432,3 +455,10 @@ that section.
 - Agents keep the relay PAT in the macOS Keychain.
 - Existing `pr` support stays, for the user's manual dispatches.
 - Task inputs come from the pin for manual runs too, not only relayed ones.
+- The caps are enforced against the holdout's visible run history only. The
+  relay waits about 30 seconds for each dispatch to be listed, but nothing
+  records a dispatch that GitHub hasn't listed yet, so when GitHub lists runs
+  late, or relay runs are cancelled during that wait, successive requests that
+  read the same stale history can each be admitted, with no guaranteed maximum
+  overshoot. A hard guarantee would need a durable admission mechanism. The
+  user did not decide this residual risk.

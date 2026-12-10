@@ -54,6 +54,8 @@ Until release 1.10.0 the plugin lived in `ghcp/plugins/wintermute/` of `ncksol/a
 
 `evals/` evaluates the plugin, which it reads from `plugin/` in the same checkout, so one PR can change both. It holds the in-container driver, the host side (`scripts/run-host.mjs`), the trace grader (`lib/trace.mjs` and `lib/policy.mjs`), comparisons, task instructions and seeds, kickoff prompts, and a public fixture task (`tasks/fixture/`) that is never scored. Hidden tests (`tasks/*/tests/`), reference solutions (`tasks/*/solution/`), baselines, results and transcripts are kept in a private holdout repository and never go into this one; only the fixture task has its own `tests/` and `solution/`.
 
+Scored runs are requested through a private relay repository (`evals/relay.yml`, `evals/scripts/relay.mjs`), never through the holdout. Agents hold a PAT with Actions access to the relay repository only: it can start, read, rerun, cancel and delete relay runs, but has no access to the holdout. Commands, codes and setup: `evals/README.md`, "Requesting a run". A run takes only `plugin/` from the tested commit; the eval kit, `eval-run.yml` and the task inputs come from the pin the user reviewed.
+
 The grader encodes the rules of each plugin release (`RELEASES` and `KNOWN_REFS` in `lib/policy.mjs`, and the retained core agents in `test/fixtures/core-agent/`). A change to the tier table in `wintermute-core.agent.md`, or a new model family, leaves the affected checks incomplete until the grader encodes it. The `eval-validate` workflow runs the kit's tests and the fixture task on every PR, forks included, with a read-only token and no secrets. Runbook: `evals/README.md`.
 
 ## Working in this repository
