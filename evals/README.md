@@ -179,12 +179,16 @@ result (`oracle.json`), the logs and the grades are written only to that
 host-owned folder, which is the one retained, so no trial sees the oracle result,
 retries included. The host reads the trial's SQLite files (`data.db` and the
 root's `session.db`) read-only with `trusted_schema` off, and only plain tables
-(`PRAGMA table_list`: no views, virtual or shadow tables) whose columns are all
-ordinary (`PRAGMA table_xinfo`: a generated or hidden column refuses the table,
-because reading it would run the trial's SQL). From `data.db` it reads only the
-App fields it grades. Before reading any row it checks that the table has at most
-100,000 rows and that the columns it reads store at most 64 MiB; more is an
-error, never a partial read. Its credential scans inflate a gzip file only up
+whose columns are all ordinary: a view, virtual or shadow table, or a table with
+a generated or hidden column, is refused, because reading it would run the
+trial's SQL. It learns that from `PRAGMA main.table_list(<name>)` and
+`PRAGMA main.table_xinfo(<name>)` on the table names it reads, never from a
+`SELECT` on `pragma_table_list`, which a trial table of that name would answer.
+From `data.db` it reads only the App fields it grades. Before reading any row it
+counts at most one row past 100,000, so later rows are never visited, and checks
+that the read has at most 500,000 values (rows times columns, NULLs included)
+and that the columns it reads store at most 64 MiB; more is an error, never a
+partial read. Its credential scans inflate a gzip file only up
 to the 2 GiB import limit, and a larger one fails the scan. That code is in
 `lib/trial-output.mjs`, which is host-only: the container's own
 `lib/security.mjs` and `lib/account.mjs` are unchanged, so the trial identity
@@ -255,8 +259,10 @@ become refs, their names byte for byte, so no tag can stand in for `main`;
 `npm run grade` imports a copy of the archive's bundle at a path it names. The
 host then scans every object the bundle carries, unreachable ones too. Graph
 evidence and hidden tests use only that repository, never a Git directory the
-trial left behind, and Git reads it with only `PATH` from the host's environment:
-no Git config, attributes or object store of the host's applies. A
+trial left behind, and Git reads it with only `PATH` from the host's environment
+and with system config and attributes off (`GIT_CONFIG_NOSYSTEM`,
+`GIT_ATTR_NOSYSTEM`): no Git config, attributes or object store of the host's
+applies. A
 `main-reflog.json` that exists must be a list whose commit ids are full object
 ids (strings of 40 or 64 lowercase hex digits), or grading fails as an
 infrastructure error; only a missing one falls back to owner reports. Every host
@@ -293,7 +299,7 @@ This changes the scorer, not the trial identity. Re-grade both arms with
 
 Hidden tests run against a fresh clone of the origin's `refs/heads/main` (a tag
 named `main` doesn't count, and the checkout must be that commit), made with no
-host Git config, in a separate container
+host Git config, attributes or template hooks (`--template=`), in a separate container
 with `--network none`, no credential and a read-only filesystem. The trusted
 Node test-runner parent owns a structured reporter file in container tmpfs,
 not on a host bind mount; test workers drop to
@@ -1295,12 +1301,15 @@ unattributed report from an assigned second security reviewer can show that a
 verdict was sent without proving that it cleared the gate. When no assigned
 second reviewer sent a verdict before a landing, one that definitely started on
 the unit before the landing fails the gate, whatever the others or the unit's
-own review did; the gate is incomplete only when every one may have started on
-the unit after the landing. A critical or regular reviewer with no unit at all,
-whose report shares a commit with a second security review, may have reviewed a
-different unit with each report, and been that unit's security review: every way
-to give its reports units is graded, with each unit's author and scope, and
-readings that disagree, or more than 256 of them, are incomplete.
+own review did, and no limit on the readings of light reviews changes that; the
+gate is incomplete only when every one may have started on the unit after the
+landing. A critical or regular reviewer with no unit at all, whose report shares
+a commit with a second security review, may have done each completed job, with a
+commit or not, on a different unit, and been that unit's security review: every
+way to give its reports units is graded, with each unit's author and the scope
+its reports there show (a report with no commit shows none). A grade the same for
+every unit and scope stands however many reports there are; otherwise readings
+that disagree, or more than 4,096 distinct unit states, are incomplete.
 Unknown roles, verdicts or ambiguous exceptions remain incomplete, not
 validated violations. Delegation and the other invariants are judged only once
 a prompt reached the root session (its `user.message`, the driver's recorded
