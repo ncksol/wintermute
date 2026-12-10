@@ -35,8 +35,8 @@ if (command === 'recheck' && (flags.length === 0 || (flags.length === 1 && flags
     result = await decide({ env, api, git, trackingIssue });
   } catch {
     const { inputs } = parseInputs(env);
-    result = { gate: { schema: SCHEMAS.gate, ok: false, code: 'gate_error', inputs, sha: { onMain: null, pr: null },
-      pin: { sha: null, onMain: null, pr: null }, keys: [], comment: commentTarget(null, trackingIssue) },
+    result = { gate: { schema: SCHEMAS.gate, ok: false, code: 'gate_error', inputs, sha: { onMain: null, pr: null, branch: null },
+      pin: { sha: null, onMain: null, pr: null, branch: null }, keys: [], comment: commentTarget(null, trackingIssue) },
     matrix: matrixFor(inputs, false) };
   } finally { git.cleanup(); }
 

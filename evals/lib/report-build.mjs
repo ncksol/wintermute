@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { compare } from './statistics.mjs';
-import { COMPARE_DECISIONS, COMPARE_REASONS, PATTERNS, RECORD_LIMIT_BYTES, SCHEMAS } from './eval-run-codes.mjs';
+import { COMPARE_DECISIONS, COMPARE_REASONS, KIT_STATES, PATTERNS, RECORD_LIMIT_BYTES, SCHEMAS } from './eval-run-codes.mjs';
 import { acceptedContext, gradedFinal, matches, validateBaseline, validateRecord } from './report-schema.mjs';
 import { renderComment } from './report-comment.mjs';
 import { readCandidate } from './report-publish.mjs';
@@ -111,10 +111,13 @@ export function buildReport({ records, holdout, out, env, candidateBytes = readC
   const ctx = acceptedContext(env), { gate, runId, runAttempt, pinSha, holdoutSha } = ctx;
   const { winners, hiddenDigest, image, records: counts } = collect(records, ctx);
   const { inputs } = gate;
-  const eligible = inputs.baseline && inputs.mode === 'trials' && inputs.pr === null && gate.sha.onMain &&
-    gate.pin.onMain && winners.every(w => w.record?.runAttempt === runAttempt && gradedFinal(w.record.attempts.at(-1)));
+  const eligible = inputs.baseline && inputs.mode === 'trials' && inputs.pr === null &&
+    (inputs.branch === null || inputs.branch === 'main') && gate.sha.onMain && gate.pin.onMain &&
+    winners.every(w => w.record?.runAttempt === runAttempt && gradedFinal(w.record.attempts.at(-1)));
+  // The report job's kit comparison (scripts/kit-compare.mjs); anything but a known state is unknown.
+  const kit = KIT_STATES.includes(env.EVAL_KIT) ? env.EVAL_KIT : 'unknown';
   const run = { schema: SCHEMAS.run, runId, runAttempt, outcome: runOutcome(winners, inputs.mode),
-    gate: { code: gate.code, inputs, sha: gate.sha, pin: gate.pin }, pinSha, holdoutSha, hiddenDigest, image,
+    gate: { code: gate.code, inputs, sha: gate.sha, pin: gate.pin }, pinSha, holdoutSha, hiddenDigest, image, kit,
     baseline: eligible ? 'candidate_written' : inputs.baseline ? 'baseline_incomplete' : 'not_requested',
     comparison: comparison(holdout, gate, winners, candidateBytes), comment: gate.comment, records: counts,
     trials: inputs.mode === 'trials' ? winners : [], check: inputs.mode === 'check' ? winners[0].record : null };

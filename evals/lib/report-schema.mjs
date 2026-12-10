@@ -1,6 +1,7 @@
 import { ATTEMPT_STATUSES, CHECK_NAMES, CHECK_OUTCOMES, CHECK_STATUSES, COST_STATUSES, CREDENTIAL_TYPES,
   EVIDENCE_STATES, IDENTITY_FIELDS, INFRA_CLASSES, NETWORK_STATES, PATTERNS, SCHEMAS, SECRET_STATES,
   REJECTION_CODES, SETUP_OUTCOMES, TERMINATIONS, TRACE_CHECK_STATUSES } from './eval-run-codes.mjs';
+import { pinProven } from './gate.mjs';
 
 const isObject = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const bool = v => typeof v === 'boolean';
@@ -88,9 +89,10 @@ function runContext(env, accepted) {
   catch (e) { if (e instanceof SyntaxError) throw Error('Invalid gate JSON'); throw e; }
   const present = fn => accepted ? fn : nullable(fn);
   const taskList = v => list(task)(v) && v.length >= 1 && v.length <= 10 && new Set(v).size === v.length;
-  const inputs = shape({ sha: present(sha), pr: nullable(validNumber), mode: present(oneOf(['check', 'trials'])),
-    tasks: present(taskList), trials: present(trial), baseline: present(bool) });
-  const proof = { onMain: present(bool), pr: nullable(validNumber) };
+  const inputs = shape({ sha: present(sha), pr: nullable(validNumber), branch: nullable(pattern('branch')),
+    requestId: nullable(pattern('requestId')), mode: present(oneOf(['check', 'trials'])), tasks: present(taskList),
+    trials: present(trial), baseline: present(bool) });
+  const proof = { onMain: present(bool), pr: nullable(validNumber), branch: nullable(pattern('branch')) };
   if (!shape({ schema: equals(SCHEMAS.gate), ok: equals(accepted), code: accepted ? equals('accepted') : oneOf(REJECTION_CODES),
     inputs, sha: shape(proof), pin: shape({ sha, ...proof }), keys: list(pattern('key')), comment: validTarget })(gate) ||
       gate.pin.sha !== env.EVAL_PIN_SHA || !pattern('runId')(env.EVAL_RUN_ID) || !matches(/^[1-9][0-9]{0,2}$/, env.EVAL_RUN_ATTEMPT) ||
@@ -109,7 +111,7 @@ export function acceptedContext(env) {
 
 export function rejectedContext(env) {
   const { gate, runId, runAttempt, pinSha } = runContext(env, false);
-  if (gate.keys.length || (!gate.pin.onMain && gate.pin.pr === null)) throw Error('Rejection requires a proven pin');
+  if (gate.keys.length || !pinProven(gate)) throw Error('Rejection requires a proven pin');
   return { schema: SCHEMAS.rejection, runId, runAttempt, code: gate.code, inputSha: gate.inputs.sha, pr: gate.inputs.pr,
-    pinSha, comment: gate.comment };
+    branch: gate.inputs.branch, requestId: gate.inputs.requestId, pinSha, comment: gate.comment };
 }

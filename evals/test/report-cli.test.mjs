@@ -10,17 +10,19 @@ const cli = fileURLToPath(new URL('../scripts/report.mjs', import.meta.url));
 const run = (args, env) => spawnSync(process.execPath, [cli, ...args], { env, encoding: 'utf8' });
 function rejected(code = 'head_mismatch', pr = 17) {
   const g = gate({ pr });
-  g.ok = false; g.code = code; g.keys = []; g.sha = { onMain: null, pr: null };
+  g.ok = false; g.code = code; g.keys = []; g.sha = { onMain: null, pr: null, branch: null };
   return g;
 }
-function rejectionText(code, input, pr) {
-  return `<!-- wintermute-eval run=${runId} attempt=2 -->
+function rejectionText(code, input, pr, { branch = '-', request = null } = {}) {
+  return `<!-- wintermute-eval run=${runId} attempt=2 request=${request ?? '-'} -->
 ### Wintermute eval: \`${code}\`
 
 | Field | Value |
 | --- | --- |
 | Input SHA | \`${input}\` |
 | PR | \`${pr}\` |
+| Branch | \`${branch}\` |
+| Request | \`${request ?? 'n/a'}\` |
 | Pin SHA | \`${pinSha}\` |
 | Run | https://github.com/alan-purring/wintermute-holdout/actions/runs/${runId}/attempts/2 |
 `;
@@ -40,8 +42,8 @@ test('reject writes exactly the fixed template without a holdout, artifact, resu
     assert.equal(fs.readFileSync(path.join(f.out, 'comment.md'), 'utf8'), expected);
     assert.ok(fs.readFileSync(env.GITHUB_STEP_SUMMARY, 'utf8').endsWith(expected));
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(f.out, 'rejection.json'))), {
-      schema: 'wintermute-eval/rejection@1', runId, runAttempt: 2, code, inputSha: g.inputs.sha,
-      pr: g.inputs.pr, pinSha, comment: g.comment });
+      schema: 'wintermute-eval/rejection@2', runId, runAttempt: 2, code, inputSha: g.inputs.sha,
+      pr: g.inputs.pr, branch: null, requestId: null, pinSha, comment: g.comment });
     assert.ok(!fs.existsSync(path.join(f.out, 'run.json')));
   }
 });
@@ -53,7 +55,8 @@ test('missing gate, silent codes, unproven pin and invalid values write nothing 
     env => { env.EVAL_SERVER_URL = 'https://other.invalid'; }, env => { env.EVAL_RUN_ID = 'bad\n'; },
     ...[g => { g.code = 'gate_error'; }, g => { g.code = 'pin_not_allowed'; }, g => { g.pin.onMain = false; },
       g => { g.inputs.sha = '@name'; }, g => { g.comment.number = '123'; }, g => { g.inputs.pr = 0; },
-      g => { g.unknown = 'unknown'; }].map(change => env => {
+      g => { g.unknown = 'unknown'; }, g => { g.pin.branch = 'bad..name'; }, g => { g.inputs.requestId = 'BAD'; }]
+      .map(change => env => {
         const g = rejected(); change(g); env.EVAL_GATE = JSON.stringify(g);
       })]) {
     const env = environment(rejected()); edit(env);
@@ -124,4 +127,18 @@ test('build uses only pinned gate keys, never raw inputs, including if the gate 
   assert.doesNotMatch(fs.readFileSync(path.join(f.out, 'summary.md'), 'utf8'), /@injected/);
   env.EVAL_GATE = '';
   assert.notEqual(run(args, env).status, 0);
+});
+
+test('a rejection under a branch-head pin is written with the branch and the request', t => {
+  const f = scratch(t);
+  const g = rejected('head_mismatch', null);
+  g.inputs.branch = 'feature/x'; g.inputs.requestId = 'req-0001-abc';
+  g.pin = { sha: pinSha, onMain: false, pr: null, branch: 'feature/x' };
+  const r = run(['reject', '--out', f.out], environment(g));
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(fs.readFileSync(path.join(f.out, 'comment.md'), 'utf8'),
+    rejectionText('head_mismatch', sha, 'n/a', { branch: 'feature/x', request: 'req-0001-abc' }));
+  const record = JSON.parse(fs.readFileSync(path.join(f.out, 'rejection.json')));
+  assert.equal(record.branch, 'feature/x');
+  assert.equal(record.requestId, 'req-0001-abc');
 });
