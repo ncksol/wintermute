@@ -658,15 +658,15 @@ function simpleCommandLists(source, powershell) {
   if (typeof source !== 'string' || powershell && /[\u2018-\u201e]/.test(source)) return null;
   const lists = [];
   const redirect = /\d*>(?:&\d+|\/dev\/null)(?=[ \t\n;&|]|$)/y;
-  let list = [], argv = [], word = null, dynamic = false, quote = '';
+  let list = [], argv = [], word = null, dynamic = false, quote = '', redirected = false;
   const endWord = () => {
     if (word !== null) argv.push(dynamic ? null : word);
     word = null; dynamic = false;
   };
   const endCommand = op => {
     endWord();
-    if (!argv.length) return;
-    list.push({ argv, op }); argv = [];
+    if (!argv.length && !redirected) return;
+    list.push({ argv, op }); argv = []; redirected = false;
     if (!op) { lists.push(list); list = []; }
   };
   for (let i = 0; i < source.length; i++) {
@@ -697,10 +697,10 @@ function simpleCommandLists(source, powershell) {
       if (ch === '\n') { endCommand(''); continue; }
       if (!powershell && (ch === '>' || word === null && /\d/.test(ch))) {
         redirect.lastIndex = i;
-        if (redirect.test(source)) { endWord(); i = redirect.lastIndex - 1; continue; }
+        if (redirect.test(source)) { endWord(); redirected = true; i = redirect.lastIndex - 1; continue; }
       }
       if (ch === ';' || ch === '|' || ch === '&') {
-        if (!argv.length && word === null || ch === '&' && next !== '&') return null;
+        if (!argv.length && word === null && !redirected || ch === '&' && next !== '&') return null;
         const doubled = ch !== ';' && next === ch;
         endCommand(ch === ';' ? '' : doubled ? ch + ch : ch);
         if (doubled) i++;
@@ -758,18 +758,17 @@ function porcelainCall(command, shell) {
   if (!lists) return unresolved;
   let possible = false;
   for (const [i, list] of lists.entries()) {
-    // Exit 0 proves that all commands in a final && chain ran. It says nothing about a skipped || branch.
-    const allRan = i === lists.length - 1 && !list.some(({ op }) => op === '||');
-    let guarded = false;
+    // Exit 0 covers every pipeline in the final && chain, but only its last command in each pipeline.
+    const requiredPipelines = i === lists.length - 1 && !list.some(({ op }) => op === '||');
     for (const [j, { argv, op }] of list.entries()) {
+      if (argv[0] === null) return null; // A dynamic command could exit the shell before the check.
       const name = powershell ? argv[0]?.toLowerCase() : argv[0];
       if (/^(?:if|then|else|elif|for|while|until|case|select|function|eval|exec|exit|return|source|\.|!|time|command|builtin|alias|set-alias|throw)$/.test(name) ||
         /^[A-Za-z_]\w*=/.test(name)) return unresolved;
       // A launcher can read the command or its arguments from a pipe instead of its own argv.
       const match = porcelainArgv(argv, powershell, list[j - 1]?.op === '|' && unresolved === null);
-      if (match && (!guarded || allRan)) return true;
+      if (match && requiredPipelines && op !== '|') return true;
       possible ||= match !== false;
-      guarded ||= op === '||' || op === '&&';
     }
   }
   return possible ? null : false;
