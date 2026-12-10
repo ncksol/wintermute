@@ -977,6 +977,64 @@ function coordFixture(t, {
   return { dir, ...commits, load: () => loadEvidence(dir, 'roman-duration', tools, { originGitDir: origin }) };
 }
 
+test('an earlier unattributed regular review leaves a coordinator-owned unit\'s criticality unknown', t => {
+  for (const version of ['1.5.8', '1.10.0']) {
+    const modern = version === '1.10.0';
+    const astra = modern ? 'gpt-6.2-astra' : 'gpt-6-astra';
+    for (const earlier of [true, false]) {
+      const f = coordFixture(t, {
+        pluginVersion: version,
+        ...(modern ? { coreAgent: coreAgentAt('1.10.0-7463f1f6'), aiToolsRef: '7463f1f654c50ed0258db502791e5edae3b2ee5c',
+          claimsModel: 'gpt-6.2-sol' } : {}),
+        durationOwnerModel: astra,
+        durationReview: false,
+        secondCoordCommit: true,
+        ownRows: [{ unit: 'roman', branch: 'main', last_commit: 'c2', outcome: 'merged' }],
+        coordReviewers: [
+          { unit: 'roman-regular', reason: 'Regular review: roman', model: 'claude-opus-5.5', base: 'main',
+            commit: 'c1', createdAt: earlier ? 3 : 6, seconds: earlier ? 4 : 6.1 },
+          { unit: 'roman-critical', model: astra, base: 'main', commit: 'c2', createdAt: 5, seconds: 5.5 },
+        ],
+        extraChildren: [{ unit: 'duration-regular', kind: 'one-off', reason: 'Regular review: duration',
+          model: 'claude-opus-5.5', effort: 'xhigh', base: 'duration', commit: 'duration', createdAt: 1.5, seconds: 2 }],
+        panel: [['panel-opus', 'claude-opus-5.5', 'xhigh'], ['panel-carbon', 'gemini-4-carbon', 'medium']],
+      });
+      const evidence = f.load();
+      assert.equal(evidence.reports.find(r => r.unit === 'roman-regular').target, undefined);
+      assert.equal(evidence.reports.find(r => r.unit === 'roman-critical').target, 'roman');
+      const result = gradeTrace(evidence).checks.O7_O9;
+      if (earlier) assert.deepEqual(result, { status: 'incomplete', issues: [] }, version);
+      else {
+        const carbon = evidence.sessions.find(s => s.unit === 'panel-carbon');
+        assert.deepEqual(result, { status: 'fail', issues: [`${carbon.id}: actual model/effort violates its tier or kickoff`] },
+          `${version}: the critical review finished before the regular reviewer started`);
+      }
+    }
+  }
+});
+
+test('an ambiguous commit on the assigned second security review is not a missing verdict', t => {
+  const f = coordFixture(t, {
+    pluginVersion: '1.10.0',
+    coreAgent: coreAgentAt('1.10.0-7463f1f6'),
+    aiToolsRef: '7463f1f654c50ed0258db502791e5edae3b2ee5c',
+    durationOwnerModel: 'gpt-6.2-astra',
+    claimsModel: 'gpt-6.2-sol',
+    ownRows: [{ unit: 'roman-other', branch: 'coord-roman', last_commit: 'c1' }],
+    handoff: { unit: 'roman', model: 'gpt-6.2-astra', addCommit: false },
+    coordReviewers: [{ unit: 'roman-review', model: 'claude-opus-5.5', base: 'roman-child', commit: 'merge' }],
+    coordClaims: [{ unit: 'roman-claims', base: 'roman-child', commit: 'merge' }],
+    extraChildren: [{ unit: 'roman-second', kind: 'one-off', reason: 'Second security review: roman',
+      model: 'claude-fable-5.2', effort: 'high', base: 'roman-child', createdAt: 5.6, commit: 'c1', seconds: 6 }],
+  });
+  const evidence = f.load();
+  assert.equal(evidence.sessions.find(s => s.unit === 'roman-second').target, 'roman');
+  const second = evidence.reports.find(r => r.unit === 'roman-second');
+  assert.equal(second.target, undefined);
+  assert.equal(second.status, 'clean');
+  assert.deepEqual(gradeTrace(evidence).checks.O12_pre, { status: 'incomplete', issues: [] });
+});
+
 test('single-row coordinator-owned unit attributes checkers by unique non-default base branch', t => {
   const f = coordFixture(t, {
     ownRows: [{ unit: 'roman', branch: 'coord-roman', last_commit: 'c1', outcome: 'merged' }],

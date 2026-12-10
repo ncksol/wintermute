@@ -951,17 +951,22 @@ export function gradeTrace(t) {
   // Core@a02804336f:64,331,347: judges at the critical levels when a unit is critical. Criticality is never read from
   // wording (rule P): a unit is critical when its first review is a `Critical review:` row; a later critical review can
   // be a follow-up's (core:353). Otherwise judges at either level pass. A second security review (core@7463f1f6:351)
-  // runs beside or after a unit's first review, so it never makes that review a later one. Undefined (1.10.0 only): the
-  // start windows don't say which review came first, as when they start in the same millisecond.
-  // Before 1.10.0 a critical review that another first review was created in the same millisecond as leaves it undefined.
+  // runs beside or after a unit's first review, so it never makes that review a later one.
+  // An unattributed non-critical review might have come first, but cannot prove that it did.
+  const nonCriticalReview = r => r.role === 'review' && !['critical', 'second-security'].includes(r.reviewLevel);
+  const possibleFirst = [
+    ...children.filter(s => nonCriticalReview(s) && !targetsOf(s).length),
+    ...(t.reports ?? []).filter(r => nonCriticalReview(r) && !r.target)
+      .map(r => children.find(s => s.id === r.sessionId)),
+  ].map(s => ({ critical: false, lo: s && time(s), hi: undefined }));
   const criticalUnit = !windowed ? u => {
     const first = reviewsOf(u).filter(x => x.reviewLevel !== 'second-security');
     const critical = first.filter(s => s.reviewLevel === 'critical' && !first.some(x => x !== s && before(time(x), time(s))));
     const tied = s => first.some(x => x.reviewLevel !== 'critical' && time(x) && time(s) && Date.parse(time(x)) === Date.parse(time(s)));
-    return critical.some(s => !tied(s)) ? true : critical.length ? undefined : false;
+    return critical.some(s => !tied(s) && possibleFirst.every(w => before(time(s), w.lo))) ? true : critical.length ? undefined : false;
   } : u => {
     const first = reviewsOf(u).filter(x => x.reviewLevel !== 'second-security').map(x => ({ critical: x.reviewLevel === 'critical', ...startOn(x, u) }));
-    const crit = first.filter(w => w.critical), rest = first.filter(w => !w.critical);
+    const crit = first.filter(w => w.critical), rest = [...first.filter(w => !w.critical), ...possibleFirst];
     if (!crit.length) return false;
     if (!rest.length) return true;
     const earliest = (ws, key) => ws.every(w => w[key]) ? ws.map(w => w[key]).sort((a, b) => Date.parse(a) - Date.parse(b))[0] : undefined;
@@ -1332,7 +1337,8 @@ export function gradeTrace(t) {
         const assigned = children.filter(s => s.role === 'review' && s.reviewLevel === 'second-security' && !lt.after(time(s)) &&
           (!targetsOf(s).length || targetsOf(s).some(u => sameUnit(u, landing.unit))));
         const settled = s => ['clean', 'changes_needed'].includes(bySession.get(s.id)?.status);
-        const sent = s => ofRole.some(r => r.sessionId === s.id && !lt.after(r.timestamp, r));
+        const sent = s => ofRole.some(r => r.sessionId === s.id && !lt.after(r.timestamp, r)) ||
+          reports.some(r => r.role === role && r.sessionId === s.id && !r.target && !lt.after(r.timestamp, r));
         if (assigned.some(s => !settled(s) && sent(s))) return 'unknown';
         if (!assigned.length || assigned.some(settled)) return 'pass';
         return assigned.every(s => targetsOf(s).length && lt.before(startOn(s, landing.unit).hi))

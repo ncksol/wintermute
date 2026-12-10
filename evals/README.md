@@ -984,7 +984,10 @@ any unknown is incomplete. Whether a
 unit is critical and whether a second security reviewer was assigned before a
 landing are decided from these start windows from plugin 1.10.0 (earlier
 releases time unit criticality from reviewer creation); where start windows
-don't settle it, the result is incomplete, not a failure. Grading of reviewers
+don't settle it, the result is incomplete, not a failure. An unattributed
+non-critical review that could have come first leaves criticality unknown. An
+unattributed report from an assigned second security reviewer can show that a
+verdict was sent without proving that it cleared the gate. Grading of reviewers
 reused across units under 1.10.0 has known limits.
 Unknown roles, verdicts or ambiguous exceptions remain incomplete, not
 validated violations. Delegation and the other invariants are judged only once
