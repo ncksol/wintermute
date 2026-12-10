@@ -1,0 +1,19 @@
+name: wintermute-model-matrix
+
+evals:
+  - ../cases/*/eval.yaml
+
+execution:
+  workers: 2
+
+matrix:
+  model:
+    path: /defaults/model
+    values:
+      - gemini-4-neon
+      - gpt-6.2-sol
+      - claude-sonnet-5.5
+      - claude-opus-5.5
+
+baseline:
+  model: gemini-4-neon

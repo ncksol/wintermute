@@ -39,6 +39,11 @@ Scored trials run through the `eval-run` workflow (see "eval-run").
   `relay.yml`: the template of the relay workflow (see "Requesting a run"), and
   `eval-run.json`: the tracking issue that gets the comments of runs without a
   PR (see "eval-run").
+- `vally/`: the public Vally regression evals for the plugin's skills, trigger
+  safety and single-session `wintermute-peon` prompt rules (`vally/README.md`).
+  It is a separate Node.js project with its own `package.json`, and shares no
+  scripts or holdout files with this kit. The scored App swarm trials stay in
+  this kit.
 
 ## Checks
 
