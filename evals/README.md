@@ -544,11 +544,12 @@ Every comment, rejections included, starts with
 has `Branch` and `Request` rows (`-` and `n/a` when empty). A report also has a
 `Kit` row. Before it reads the holdout, the report job fetches the tested
 commit without a token or checkout (`scripts/kit-compare.mjs`) and compares it
-with the pin over `evals/`, except `evals/test/` and `evals/README.md`, and
-`.github/workflows/eval-run.yml`. `same` means those paths match. `differs`
-means the tested commit changes them: the run used the pin's eval kit and
-tasks, not the commit's. `unknown` means the comparison couldn't fetch or
-compare the commit; it never stops the report.
+with the pin over `evals/` and `.github/workflows/eval-run.yml`. It excludes
+`evals/test/`, `evals/README.md`, and `evals/vally/`; scored runs don't use
+the Vally suite. `same` means the compared paths match. `differs` means the
+tested commit changes them: the run used the pin's eval kit and tasks, not
+the commit's. `unknown` means the comparison couldn't fetch or compare the
+commit; it never stops the report.
 
 On the holdout's `results` branch, `runs/<run-id>-<run-attempt>.json` records the
 validated results, with the run's inputs (`branch` and `requestId` included) and

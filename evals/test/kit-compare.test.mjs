@@ -9,12 +9,13 @@ import { compareKit, kitPaths } from '../lib/kit-compare.mjs';
 
 const script = fileURLToPath(new URL('../scripts/kit-compare.mjs', import.meta.url));
 
-test('kitPaths keeps task and harness inputs but excludes unit tests and the eval README', () => {
+test('kitPaths keeps task and harness inputs but excludes unit tests, the eval README, and Vally', () => {
   assert.deepEqual(kitPaths(['evals/lib/gate.mjs', 'evals/tasks/smoke/instruction.md', 'evals/tasks/smoke/task.toml',
     'evals/harness/instructions.md', 'evals/harness/kickoff-rules.md', '.github/workflows/eval-run.yml',
-    'evals/README.md', 'evals/test/gate.test.mjs', 'plugin/plugin.json', '.github/workflows/plugin-validate.yml']),
+    'evals/README.md', 'evals/test/gate.test.mjs', 'evals/vally/README.md', 'evals/vally/suites/check.yml',
+    'evals/vally-helper.mjs', 'plugin/plugin.json', '.github/workflows/plugin-validate.yml']),
   ['evals/lib/gate.mjs', 'evals/tasks/smoke/instruction.md', 'evals/tasks/smoke/task.toml',
-    'evals/harness/instructions.md', 'evals/harness/kickoff-rules.md', '.github/workflows/eval-run.yml']);
+    'evals/harness/instructions.md', 'evals/harness/kickoff-rules.md', '.github/workflows/eval-run.yml', 'evals/vally-helper.mjs']);
 });
 
 // One commit per kind of change on top of base, and a shallow checkout of base as the pinned kit.
@@ -40,7 +41,7 @@ function fixture(t) {
   const base = change('evals/lib/x.mjs', '1\n');
   const shas = { base };
   for (const [name, file] of [['docs', 'evals/README.md'], ['tests', 'evals/test/x.test.mjs'], ['plugin', 'plugin/x.md'],
-    ['task', 'evals/tasks/smoke/instruction.md'], ['harness', 'evals/harness/instructions.md'],
+    ['vally', 'evals/vally/suites/check.yml'], ['task', 'evals/tasks/smoke/instruction.md'], ['harness', 'evals/harness/instructions.md'],
     ['code', 'evals/lib/x.mjs'], ['workflow', '.github/workflows/eval-run.yml']]) {
     git(remote, 'checkout', '-q', '-B', name, base);
     shas[name] = change(file, `${name}\n`);
@@ -60,7 +61,7 @@ test('compareKit detects changes to pinned paths without checking out the tested
   const { kit, url, shas } = fixture(t);
   const compare = sha => compareKit({ kit, pin: shas.base, sha, url });
   assert.equal(compare(shas.base), 'same');
-  for (const name of ['docs', 'tests', 'plugin']) assert.equal(compare(shas[name]), 'same', name);
+  for (const name of ['docs', 'tests', 'plugin', 'vally']) assert.equal(compare(shas[name]), 'same', name);
   for (const name of ['task', 'harness', 'code', 'workflow', 'rename']) assert.equal(compare(shas[name]), 'differs', name);
   assert.equal(compare('e'.repeat(40)), 'unknown');
   assert.equal(compareKit({ kit, pin: 'bad', sha: shas.code, url }), 'unknown');

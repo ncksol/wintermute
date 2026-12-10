@@ -3,10 +3,11 @@ import { PATTERNS } from './eval-run-codes.mjs';
 import { REPO_URL } from './gate.mjs';
 
 // A run takes its workflow, eval code and task inputs from the pin, and only the plugin from the tested commit.
-// Exclude only unit tests and the eval README; harness and task Markdown can be run inputs.
+// Exclude unit tests and the eval README; harness and task Markdown can be run inputs.
+// Scored runs don't use the Vally suite. Remove its exclusion if that changes.
 export function kitPaths(names) {
   return names.filter(name => name === '.github/workflows/eval-run.yml' || (name.startsWith('evals/') &&
-    !name.startsWith('evals/test/') && name !== 'evals/README.md'));
+    !name.startsWith('evals/test/') && !name.startsWith('evals/vally/') && name !== 'evals/README.md'));
 }
 
 // Fetch the tested commit anonymously without checking it out. A comparison failure never stops the report.
