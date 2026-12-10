@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { oracle, taskConfig, verifyTree } from '../lib/tasks.mjs';
+import { oracle, taskConfig, verifyTree, verifyOrigin, ROOT } from '../lib/tasks.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 
 // The scored tasks' tests and solutions are in the private holdout; the public fixture task stands in for them here.
 test('the fixture task rejects its seed and accepts its reference through the hidden verifier', () => {
@@ -26,6 +27,42 @@ test('inside eval-run the verifier refuses host Node and needs the offline conta
     if (saved === undefined) delete process.env.WINTERMUTE_EVAL_RUN; else process.env.WINTERMUTE_EVAL_RUN = saved;
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('the candidate checkout runs nothing from the host Git config', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'eval-checkout-config-'));
+  const keys = ['GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0'];
+  const saved = Object.fromEntries(keys.map(k => [k, process.env[k]]));
+  try {
+    const hooks = path.join(tmp, 'hooks'), marker = path.join(tmp, 'HOOK-RAN');
+    fs.mkdirSync(hooks);
+    fs.writeFileSync(path.join(hooks, 'post-checkout'), `#!/bin/sh\ntouch '${marker}'\n`, { mode: 0o755 });
+    const repo = path.join(tmp, 'repo'), origin = path.join(tmp, 'origin.git');
+    fs.cpSync(path.join(ROOT, 'tasks/fixture/environment/seed'), repo, { recursive: true });
+    const git = (...args) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid',
+      '-c', 'commit.gpgsign=false', ...args], { stdio: 'pipe' });
+    git('init', '--quiet', '--initial-branch=main'); git('add', '-A'); git('commit', '--quiet', '-m', 'seed');
+    execFileSync('git', ['clone', '--quiet', '--bare', repo, origin], { stdio: 'pipe' });
+    Object.assign(process.env, { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.hooksPath', GIT_CONFIG_VALUE_0: hooks });
+    const result = verifyOrigin(origin, 'fixture');
+    assert.equal(fs.existsSync(marker), false, 'the checkout ran a hook named by the host Git config');
+    assert.equal(result.sha, execFileSync('git', ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim());
+  } finally {
+    for (const k of keys) if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k];
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('a dangling .hidden-tests link in the candidate is the reserved path, and nothing is written through it', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'eval-reserved-link-'));
+  try {
+    const tree = path.join(tmp, 'tree'), tests = path.join(tmp, 'tests'), outside = path.join(tmp, 'outside');
+    fs.mkdirSync(tree); fs.mkdirSync(tests);
+    fs.writeFileSync(path.join(tests, 'hidden.mjs'), 'import test from "node:test"; test("real", () => {});');
+    fs.symlinkSync(outside, path.join(tree, '.hidden-tests'));
+    assert.equal(verifyTree(tree, tests, { expectedTests: 1 }).failure, 'reserved_path');
+    assert.equal(fs.existsSync(outside), false, 'the hidden tests were copied through the link');
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
 
 test('task input cannot escape the task collection', () => {
