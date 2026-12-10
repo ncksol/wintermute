@@ -1012,36 +1012,50 @@ export function gradeTrace(t) {
     const priorFor = u => priorFuller(u, s);
     // Core@7463f1f6:350-351: a second security review covers code that a security review covers, so a unit's review that
     // reported on a commit, about that unit, on which a second reviewer also reported about that unit is a security
-    // review. Undefined: a report on the shared commit has no unit, so it may be about this one.
-    const securityScopeFor = u => {
+    // review. Undefined: a report on the shared commit has no unit, so it may be about this one. `reading`: the reviewer
+    // is taken to be u's, so its own reports with no unit are about u.
+    const seconds = new Set(children.filter(x => x.role === 'review' && x.reviewLevel === 'second-security').map(x => x.id));
+    const securityScopeFor = (u, reading = false) => {
       if (u === undefined || s.role !== 'review' || !['critical', 'regular'].includes(s.reviewLevel)) return false;
       const about = r => r.target == null || sameUnit(r.target, u);
-      const seconds = new Set(children.filter(x => x.role === 'review' && x.reviewLevel === 'second-security').map(x => x.id));
+      const unitOf = r => reading && r.target == null ? u : r.target;
       let scope = false;
       for (const r of (t.reports ?? []).filter(r => r.sessionId === s.id && r.commit && about(r))) {
         for (const q of (t.reports ?? []).filter(q => seconds.has(q.sessionId) && shaEqual(q.commit, r.commit) && about(q))) {
-          if (sameUnit(r.target, u) && sameUnit(q.target, u)) return true;
+          if (sameUnit(unitOf(r), u) && sameUnit(q.target, u)) return true;
           scope = undefined;
         }
       }
       return scope;
     };
-    const grade = (u, a) => {
+    const grade = (u, a, reading = false) => {
       const meta = { ...s, authorVendor: a && vendorOf(a.model), priorReview: s.reviewLevel === 'light' ? priorFor(u) : undefined,
         criticalUnit: ownsCritical(s) };
       const ok = scope => tierOK({ ...meta, securityScope: scope }, anyCritical, s.role === 'owner' ? t.ownerModels : undefined, rules, pins);
-      const scope = securityScopeFor(u);
+      const scope = securityScopeFor(u, reading);
       if (scope !== undefined) return ok(scope);
       const [inScope, outOfScope] = [ok(true), ok(false)];
       return inScope === outOfScope ? inScope : null;
     };
+    const all = gs => gs.includes(false) ? false : gs.includes(null) ? null : true;
+    // A critical or regular reviewer with no unit at all, whose report shares a commit with a second security review, may
+    // be any unit's review, and that unit's security review (core@7463f1f6:350). It is graded under each unit's reading,
+    // with that unit's author and scope: readings that disagree leave it unknown.
+    const unitReadings = () => {
+      if (s.role !== 'review' || !['critical', 'regular'].includes(s.reviewLevel) || targets.length) return null;
+      const shared = (t.reports ?? []).some(r => r.sessionId === s.id && r.commit && r.target == null &&
+        (t.reports ?? []).some(q => seconds.has(q.sessionId) && shaEqual(q.commit, r.commit)));
+      const units = authors.map(a => a.unit).filter((u, i, list) => u != null && list.findIndex(x => sameUnit(x, u)) === i);
+      return shared && units.length ? units.map(u => all(authorsFor(s, u).map(a => grade(u, a, true)))) : null;
+    };
+    const readings = unitReadings();
     // A reviewer reused on several units (core@7463f1f6:350) is graded for each with that unit's author and scope.
-    const grades = s.role === 'review'
-      ? (targets.length ? targets : [undefined]).flatMap(u => authorsFor(s, u).map(a => grade(u, a)))
-      : targetAuthors.map(a => grade(undefined, a));
+    const grades = readings ? [readings.every(g => g === readings[0]) ? readings[0] : null]
+      : s.role === 'review' ? (targets.length ? targets : [undefined]).flatMap(u => authorsFor(s, u).map(a => grade(u, a)))
+        : targetAuthors.map(a => grade(undefined, a));
     // Under tier-row drift only the rows are unknown: an ID off the verified pin list still fails.
     const tier = driftFor('O7_O9').length ? (pinned && s.model && family(s.model, rules, pins) === 'unknown' ? false : null)
-      : grades.includes(false) ? false : grades.includes(null) ? null : true;
+      : all(grades);
     if (observed.models.some(m => m !== s.model) || observed.efforts.some(e => e !== s.effort) || tier === false) {
       kickoffIssues.push(`${s.id}: actual model/effort violates its tier or kickoff`);
     }

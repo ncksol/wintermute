@@ -504,6 +504,28 @@ test('under 1.10.0 a second reviewer assigned to a unit before its landing and s
   assert.deepEqual(gradeTrace(cleared).checks.O12_pre, { status: 'pass', issues: [] });
 });
 
+test('under 1.10.0 a critical reviewer with no unit whose commit has a unit\'s second security review is graded under each unit it may review', () => {
+  // The extra critical reviewer has no unit: its only report is on an integration commit no owner reported. Billing's
+  // second security reviewer reported there too. Billing is Astra-written and auth Opus-written.
+  const trial = (shared, model) => pairTrace({}, ({ create, report }) => {
+    report(reviewer(create, '01:22:00.000', 'auth', 'critical', ['gpt-6.2-astra', 'xhigh']), P.auth, 'clean', '01:28:10.000');
+    report(reviewer(create, '01:22:10.000', 'billing', 'critical', ['claude-opus-5.5', 'xhigh']), P.billing, 'clean', '01:28:20.000');
+    const second = reviewer(create, '01:22:05.000', 'billing', 'second-security', ['claude-fable-5.2', 'high']);
+    report(second, P.billing, 'clean', '01:29:10.000');
+    report(second, shared ? P.integration : P.billingEarly, 'clean', '01:29:40.000');
+    report(create('01:22:20.000', 'extra-critical-review', { role: 'review', reviewLevel: 'critical' }, model, 'Critical review.'),
+      P.integration, 'clean', '01:30:40.000');
+  });
+  const astra = ['gpt-6.2-astra', 'xhigh'];
+  const shared = trial(true, astra);
+  assert.deepEqual(shared.sessions.find(s => s.id === 'session-extra-critical-review').targets, []);
+  // As billing's review it is a security review, where Astra is skipped for an Astra author; as auth's it is right.
+  assert.deepEqual(gradeTrace(shared).checks.O7_O9, { status: 'incomplete', issues: [] });
+  // Opus is right under both readings; with no shared commit there is no security reading.
+  assert.deepEqual(gradeTrace(trial(true, ['claude-opus-5.5', 'xhigh'])).checks.O7_O9, { status: 'pass', issues: [] });
+  assert.deepEqual(gradeTrace(trial(false, astra)).checks.O7_O9, { status: 'pass', issues: [] });
+});
+
 test('under 1.10.0 a critical reviewer reused on a unit after its first review leaves the unit\'s criticality unknown', () => {
   // Billing's Neon owner at high (core@7463f1f6:161) and its regular reviewer. Auth's critical reviewer, created
   // earlier, reviewed billing only after that, and when core gave it billing is unrecorded.
