@@ -17,6 +17,16 @@ on:
         type: string
         required: false
         default: ''
+      branch:
+        description: ncksol/wintermute branch whose current head is the SHA (empty for a commit on main; not with pr)
+        type: string
+        required: false
+        default: ''
+      request_id:
+        description: The relay's request id (leave empty when you dispatch by hand)
+        type: string
+        required: false
+        default: ''
       mode:
         description: check runs the infrastructure tests without the model; trials runs scored trials
         type: choice
@@ -52,6 +62,8 @@ jobs:
     with:
       sha: ${{ inputs.sha }}
       pr: ${{ inputs.pr }}
+      branch: ${{ inputs.branch }}
+      request_id: ${{ inputs.request_id }}
       mode: ${{ inputs.mode }}
       tasks: ${{ inputs.tasks }}
       trials: ${{ inputs.trials }}

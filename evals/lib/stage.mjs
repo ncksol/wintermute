@@ -2,11 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 
-// eval-run's run job builds each requested task in the pinned kit from two checkouts: the task inputs (task.toml,
-// instruction, harness notes, environment and seed) from the commit under test, the hidden tests and reference solution
-// from the holdout. It then deletes the holdout checkout, so that no later step or container can reach it, and
-// records the hidden-file inventory digest. Only regular files and directories are copied; a link anywhere from the
-// checkout root down fails the stage. Refused paths are JSON-quoted, so a name can't start a line in the log.
+// eval-run's run job completes each requested task in the pinned kit: the task inputs (task.toml, instruction, harness
+// notes, environment and seed) are the pinned kit's own, which the user reviewed with the pin; the hidden tests and
+// reference solution come from the holdout. It then deletes the holdout checkout, so that no later step or container can
+// reach it, and records the hidden-file inventory digest. Only regular files and directories are used; links in staged
+// inputs or their parents through the kit or holdout root fail the stage. Refused paths are JSON-quoted for the log.
 export const TASK_INPUTS = Object.freeze(['task.toml', 'instruction.md', 'harness', 'environment']);
 export const HIDDEN_DIRS = Object.freeze(['tests', 'solution']);
 
@@ -40,8 +40,8 @@ export function hiddenDigest(files) {
 }
 // True when root/parts... is a directory reached through directories only; a link on the way fails the stage.
 function directory(root, ...parts) {
-  let p = root;
-  for (const part of parts) {
+  let p = path.resolve(root);
+  for (const part of ['', ...parts]) {
     p = path.join(p, part);
     const stat = fs.lstatSync(p, { throwIfNoEntry: false });
     if (stat?.isSymbolicLink()) throw new Error(`Only regular files and directories are staged: ${JSON.stringify(p)}`);
@@ -53,8 +53,8 @@ function directory(root, ...parts) {
   return true;
 }
 
-// The user's per-trial caps. task.toml comes from the commit under test, so the pinned kit checks its limits by type
-// as well as by size: run-host adds a pad to timeout_seconds, and a string there would concatenate.
+// The user's per-trial caps. The kit checks its own task.toml against them by type as well as by size:
+// run-host adds a pad to timeout_seconds, and a string there would concatenate.
 export const TRIAL_CAPS = Object.freeze({ timeoutSeconds: 2700, budgetUsd: 15 });
 export function checkStagedLimits(config) {
   const { timeout_seconds: timeout, budget_usd: budget } = config;
@@ -65,23 +65,26 @@ export function checkStagedLimits(config) {
   return config;
 }
 
-// Where the commit under test keeps its tasks, below its checkout root.
-const SOURCE_TASKS = Object.freeze(['evals', 'tasks']);
+function checkRegular(p) {
+  const stat = fs.lstatSync(p);
+  if (stat.isDirectory()) for (const name of fs.readdirSync(p)) checkRegular(path.join(p, name));
+  else if (!stat.isFile()) throw new Error(`Only regular files and directories are staged: ${JSON.stringify(p)}`);
+}
 
-// `source` and `holdout` are the two checkout roots. Returns { tasks, hiddenDigest, files }; the holdout checkout is
+// `kit` and `holdout` are the two roots. Returns { tasks, hiddenDigest, files }; the holdout checkout is
 // gone afterwards, whether or not staging worked.
-export function stageTasks({ kit, source, holdout, tasks, validate }) {
+export function stageTasks({ kit, holdout, tasks, validate }) {
   try {
     const files = [];
     for (const id of tasks) {
-      const from = path.join(source, ...SOURCE_TASKS, id), dest = path.join(kit, 'tasks', id);
-      if (!directory(source, ...SOURCE_TASKS, id)) throw new Error(`Task ${id} is not in the commit under test`);
-      fs.rmSync(dest, { recursive: true, force: true });
-      fs.mkdirSync(dest, { recursive: true });
+      if (!directory(kit, 'tasks', id)) throw new Error(`Task ${id} is not in the pinned kit`);
+      const dest = path.join(kit, 'tasks', id);
       for (const item of TASK_INPUTS) {
-        if (!fs.lstatSync(path.join(from, item), { throwIfNoEntry: false })) throw new Error(`Task ${id} has no ${item}`);
-        copyRegular(path.join(from, item), path.join(dest, item));
+        const input = path.join(dest, item);
+        if (!fs.lstatSync(input, { throwIfNoEntry: false })) throw new Error(`Task ${id} has no ${item}`);
+        checkRegular(input);
       }
+      for (const dir of HIDDEN_DIRS) fs.rmSync(path.join(dest, dir), { recursive: true, force: true });
       for (const dir of HIDDEN_DIRS) {
         const hidden = path.join(holdout, 'tasks', id, dir);
         if (!directory(holdout, 'tasks', id, dir)) throw new Error(`The holdout has no ${dir} for task ${id}`);

@@ -4,12 +4,13 @@ import { ROOT, taskConfig } from '../lib/tasks.mjs';
 import { checkStagedLimits, stageTasks } from '../lib/stage.mjs';
 import { parseFlags, requestedTasks, writeFact } from '../lib/run-facts.mjs';
 
-// eval-run: stage the requested tasks into this kit and delete the holdout checkout (lib/stage.mjs).
-const { kit, source, holdout, facts } = parseFlags(process.argv.slice(2), ['kit', 'source', 'holdout', 'facts']);
+// eval-run: complete the requested tasks in this kit with the holdout's hidden files, and delete the holdout checkout
+// (lib/stage.mjs). The task inputs are this kit's own.
+const { kit, holdout, facts } = parseFlags(process.argv.slice(2), ['kit', 'holdout', 'facts']);
 try {
-  // taskConfig reads this kit's tasks, so the staged copy is what it validates.
+  // taskConfig reads this kit's tasks, so require the kit containing this script.
   if (path.resolve(kit) !== path.resolve(ROOT)) throw new Error('--kit must be the kit this script runs from');
-  const staged = stageTasks({ kit, source, holdout, tasks: requestedTasks(), validate: id => checkStagedLimits(taskConfig(id)) });
+  const staged = stageTasks({ kit, holdout, tasks: requestedTasks(), validate: id => checkStagedLimits(taskConfig(id)) });
   writeFact(facts, 'stage', { tasks: staged.tasks, hiddenDigest: staged.hiddenDigest, files: staged.files });
   console.log(`Staged ${staged.tasks.join(', ')}: ${staged.files} hidden files, ${staged.hiddenDigest}; holdout checkout removed`);
 } catch (error) {

@@ -15,32 +15,33 @@ const sha = text => createHash('sha256').update(text).digest('hex');
 function tree(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eval-stage-test-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const kit = path.join(dir, 'kit'), source = path.join(dir, 'source'), holdout = path.join(dir, 'holdout');
+  const kit = path.join(dir, 'kit'), holdout = path.join(dir, 'holdout');
   for (const id of ['alpha', 'beta']) {
-    const from = path.join(source, 'evals/tasks', id);
-    write(path.join(from, 'task.toml'), `id = "${id}"\n`);
-    write(path.join(from, 'instruction.md'), 'Do it.\n');
-    write(path.join(from, 'harness/notes.md'), 'notes\n');
-    write(path.join(from, 'environment/seed/index.js'), 'seed\n');
+    const inputs = path.join(kit, 'tasks', id);
+    write(path.join(inputs, 'task.toml'), `id = "${id}"\n`);
+    write(path.join(inputs, 'instruction.md'), 'Do it.\n');
+    write(path.join(inputs, 'harness/notes.md'), 'notes\n');
+    write(path.join(inputs, 'environment/seed/index.js'), 'seed\n');
     write(path.join(holdout, 'tasks', id, 'tests/run.sh'), `test ${id}\n`, 0o755);
     write(path.join(holdout, 'tasks', id, 'solution/index.js'), `solution ${id}\n`);
   }
-  // A stale copy in the kit is replaced, not merged.
+  // A stale hidden copy in the kit is replaced, not merged.
   write(path.join(kit, 'tasks/alpha/tests/stale.js'), 'stale\n');
-  return { kit, source, holdout };
+  return { kit, holdout };
 }
 
-test('staging copies inputs from the commit under test and hidden files from the holdout, then deletes the holdout', t => {
-  const { kit, source, holdout } = tree(t);
+test('staging keeps the pinned kit\'s task inputs, adds hidden files from the holdout, then deletes the holdout', t => {
+  const { kit, holdout } = tree(t);
   const validated = [];
-  const staged = stageTasks({ kit, source, holdout, tasks: ['alpha'], validate: id => validated.push(id) });
+  const staged = stageTasks({ kit, holdout, tasks: ['alpha'], validate: id => validated.push(id) });
   assert.deepEqual(validated, ['alpha']);
   assert.equal(fs.existsSync(holdout), false);
   assert.equal(fs.readFileSync(path.join(kit, 'tasks/alpha/tests/run.sh'), 'utf8'), 'test alpha\n');
   assert.equal(fs.statSync(path.join(kit, 'tasks/alpha/tests/run.sh')).mode & 0o777, 0o755);
   assert.equal(fs.existsSync(path.join(kit, 'tasks/alpha/tests/stale.js')), false);
   assert.equal(fs.readFileSync(path.join(kit, 'tasks/alpha/environment/seed/index.js'), 'utf8'), 'seed\n');
-  assert.equal(fs.existsSync(path.join(kit, 'tasks/beta')), false, 'only requested tasks are staged');
+  assert.equal(fs.existsSync(path.join(kit, 'tasks/beta/tests')), false, 'only requested tasks get hidden files');
+  assert.equal(fs.readFileSync(path.join(kit, 'tasks/alpha/instruction.md'), 'utf8'), 'Do it.\n');
   const lines = `100644 ${sha('solution alpha\n')} tasks/alpha/solution/index.js\n100755 ${sha('test alpha\n')} tasks/alpha/tests/run.sh\n`;
   assert.deepEqual(staged, { tasks: ['alpha'], files: 2, hiddenDigest: `sha256:${sha(lines)}` });
 });
@@ -60,13 +61,14 @@ test('a link, a missing hidden folder, a missing input or a failed validation fa
     ['link', ({ holdout }) => fs.symlinkSync('/etc/passwd', path.join(holdout, 'tasks/alpha/tests/link')), /Only regular files/],
     ['no solution', ({ holdout }) => fs.rmSync(path.join(holdout, 'tasks/alpha/solution'), { recursive: true }), /no solution/],
     ['empty tests', ({ holdout }) => fs.rmSync(path.join(holdout, 'tasks/alpha/tests/run.sh')), /tests for task alpha is empty/],
-    ['no instruction', ({ source }) => fs.rmSync(path.join(source, 'evals/tasks/alpha/instruction.md')), /has no instruction.md/],
-    ['unknown task', () => {}, /not in the commit under test/, ['gamma']],
+    ['no instruction', ({ kit }) => fs.rmSync(path.join(kit, 'tasks/alpha/instruction.md')), /has no instruction.md/],
+    ['unknown task', () => {}, /not in the pinned kit/, ['gamma']],
     ['validation', () => {}, /bad task/, ['alpha'], () => { throw new Error('bad task'); }],
-    // A linked parent is refused before anything under it is read, from the checkout root down.
-    ['linked source evals', ({ source }) => relink(path.join(source, 'evals')), /Only regular files/],
-    ['linked source tasks', ({ source }) => relink(path.join(source, 'evals/tasks')), /Only regular files/],
-    ['linked source task', ({ source }) => relink(path.join(source, 'evals/tasks/alpha')), /Only regular files/],
+    ['linked input', ({ kit }) => fs.symlinkSync('/etc/passwd', path.join(kit, 'tasks/alpha/harness/link')), /Only regular files/],
+    ['linked kit root', ({ kit }) => relink(kit), /Only regular files/],
+    ['linked kit tasks', ({ kit }) => relink(path.join(kit, 'tasks')), /Only regular files/],
+    ['linked kit task', ({ kit }) => relink(path.join(kit, 'tasks/alpha')), /Only regular files/],
+    ['linked holdout root', ({ holdout }) => relink(holdout), /Only regular files/],
     ['linked holdout tasks', ({ holdout }) => relink(path.join(holdout, 'tasks')), /Only regular files/],
     ['linked holdout task', ({ holdout }) => relink(path.join(holdout, 'tasks/alpha')), /Only regular files/],
     ['linked hidden dir', ({ holdout }) => relink(path.join(holdout, 'tasks/alpha/tests')), /Only regular files/],
@@ -104,13 +106,17 @@ test('staged task limits must be numbers within the user\'s per-trial caps', () 
   }
 });
 
-test('stage.mjs deletes the holdout even when it refuses its arguments', t => {
-  const { source, holdout } = tree(t);
+test('stage.mjs deletes the holdout even when it refuses its arguments, and has no --source', t => {
+  const { holdout } = tree(t);
   const facts = path.join(path.dirname(holdout), 'facts');
-  const run = spawnSync(process.execPath, [script, '--kit', path.dirname(holdout), '--source', source, '--holdout', holdout,
+  const refused = spawnSync(process.execPath, [script, '--kit', path.dirname(holdout), '--holdout', holdout,
     '--facts', facts], { env: { ...process.env, EVAL_TASKS: 'alpha' }, encoding: 'utf8' });
-  assert.equal(run.status, 1);
-  assert.match(run.stderr, /--kit must be the kit/);
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /--kit must be the kit/);
   assert.equal(fs.existsSync(holdout), false);
   assert.equal(fs.existsSync(path.join(facts, 'stage.json')), false);
+  const old = spawnSync(process.execPath, [script, '--kit', 'k', '--source', 's', '--holdout', 'h', '--facts', 'f'],
+    { encoding: 'utf8' });
+  assert.equal(old.status, 1);
+  assert.match(old.stderr, /Usage: --kit <value> --holdout <value> --facts <value>/);
 });

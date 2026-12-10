@@ -591,7 +591,7 @@ git commit -m "feat(evals): report the branch, request and kit comparison"
 **Interfaces:**
 - Consumes: `REPO_URL` (existing export of `gate.mjs`).
 - Produces:
-  - `kitPaths(names: string[]): string[]` — the paths among `names` that a run takes from the pin.
+  - `kitPaths(names: string[]): string[]` — the pinned kit paths among `names`: `evals/` except `evals/test/` and `evals/README.md`, plus `.github/workflows/eval-run.yml`.
   - `compareKit({ kit, pin, sha, url?, exec? }): 'same' | 'differs' | 'unknown'`.
   - `node evals/scripts/kit-compare.mjs` with env `EVAL_KIT_DIR` (a checkout of the pin), `EVAL_PIN_SHA` and `EVAL_GATE` (the gate record; `inputs.sha` is the tested commit). It appends `kit=<state>` to `GITHUB_OUTPUT`, prints `Kit: <state>` and always exits 0.
 
@@ -611,11 +611,12 @@ import { compareKit, kitPaths } from '../lib/kit-compare.mjs';
 
 const script = fileURLToPath(new URL('../scripts/kit-compare.mjs', import.meta.url));
 
-test('kitPaths keeps what a run takes from the pin: eval code, tasks and eval-run.yml, not tests or docs', () => {
+test('kitPaths keeps task and harness inputs but excludes unit tests and the eval README', () => {
   assert.deepEqual(kitPaths(['evals/lib/gate.mjs', 'evals/tasks/smoke/instruction.md', 'evals/tasks/smoke/task.toml',
-    '.github/workflows/eval-run.yml', 'evals/README.md', 'evals/harness/notes.md', 'evals/test/gate.test.mjs',
-    'plugin/plugin.json', '.github/workflows/plugin-validate.yml']),
-  ['evals/lib/gate.mjs', 'evals/tasks/smoke/instruction.md', 'evals/tasks/smoke/task.toml', '.github/workflows/eval-run.yml']);
+    'evals/harness/instructions.md', 'evals/harness/kickoff-rules.md', '.github/workflows/eval-run.yml',
+    'evals/README.md', 'evals/test/gate.test.mjs', 'plugin/plugin.json', '.github/workflows/plugin-validate.yml']),
+  ['evals/lib/gate.mjs', 'evals/tasks/smoke/instruction.md', 'evals/tasks/smoke/task.toml',
+    'evals/harness/instructions.md', 'evals/harness/kickoff-rules.md', '.github/workflows/eval-run.yml']);
 });
 
 // A remote with one commit per kind of change on top of `base`, and a shallow checkout of `base` as the pinned kit.
@@ -637,7 +638,7 @@ function fixture(t) {
   const base = change('evals/lib/x.mjs', '1\n');
   const shas = { base };
   for (const [name, file] of [['docs', 'evals/README.md'], ['tests', 'evals/test/x.test.mjs'], ['plugin', 'plugin/x.md'],
-    ['task', 'evals/tasks/smoke/instruction.md'], ['code', 'evals/lib/x.mjs']]) {
+    ['task', 'evals/tasks/smoke/instruction.md'], ['harness', 'evals/harness/instructions.md'], ['code', 'evals/lib/x.mjs']]) {
     git(remote, 'checkout', '-q', '-B', name, base);
     shas[name] = change(file, `${name}\n`);
   }
@@ -654,7 +655,7 @@ test('compareKit says differs only for changes to the paths a run takes from the
   const compare = sha => compareKit({ kit, pin: shas.base, sha, url });
   assert.equal(compare(shas.base), 'same');
   for (const name of ['docs', 'tests', 'plugin']) assert.equal(compare(shas[name]), 'same', name);
-  for (const name of ['task', 'code']) assert.equal(compare(shas[name]), 'differs', name);
+  for (const name of ['task', 'harness', 'code']) assert.equal(compare(shas[name]), 'differs', name);
   assert.equal(compare('e'.repeat(40)), 'unknown');
   assert.equal(compareKit({ kit, pin: 'bad', sha: shas.code, url }), 'unknown');
 });
@@ -686,11 +687,11 @@ import { REPO_URL } from './gate.mjs';
 // The report job's kit comparison. A run takes eval-run.yml, the eval code and the task inputs from the pin, and only the
 // plugin from the tested commit; when the tested commit changes those paths, the report says the run didn't use them.
 
-// The paths among `names` that a run takes from the pin: everything under evals/ except its unit tests and docs (a task's
-// own Markdown is an input, so it counts), plus the reusable workflow.
+// The pinned kit paths among `names`: everything under evals/ except its unit tests and README, plus the reusable
+// workflow. Harness and task Markdown can be run inputs.
 export function kitPaths(names) {
   return names.filter(name => name === '.github/workflows/eval-run.yml' || (name.startsWith('evals/') &&
-    !name.startsWith('evals/test/') && (!name.endsWith('.md') || name.startsWith('evals/tasks/'))));
+    !name.startsWith('evals/test/') && name !== 'evals/README.md'));
 }
 
 // `kit` is a checkout of the pin. Fetches `sha` without checking it out, anonymously, and compares the two trees. Any
@@ -945,11 +946,13 @@ test('eval-run takes branch and request_id and gives them to the gate and to the
 });
 
 test('the run job checks out only the plugin from the commit under test and stages tasks from the pin', () => {
-  const lines = step(EVAL_RUN, 'Check out the commit under test').split('\n');
+  const checkout = step(EVAL_RUN, 'Check out the commit under test');
+  assert.match(checkout, /^\s+sparse-checkout-cone-mode: false$/m);
+  const lines = checkout.split('\n');
   const at = lines.findIndex(l => l.trim() === 'sparse-checkout: |'), indent = lines[at]?.search(/\S/);
   const paths = [];
   for (let i = at + 1; at >= 0 && i < lines.length && lines[i].search(/\S/) > indent; i++) paths.push(lines[i].trim());
-  assert.deepEqual(paths, ['plugin']);
+  assert.deepEqual(paths, ['/plugin/']);
   const stage = step(EVAL_RUN, 'Stage the tasks and remove the holdout checkout');
   assert.match(stage, /^\s+run: node "\$KIT\/scripts\/stage\.mjs" --kit "\$KIT" --holdout holdout --facts "\$FACTS"$/m);
 });
@@ -1004,11 +1007,12 @@ Expected: FAIL on every test.
 
 3. Add the same two lines after `EVAL_INPUT_PR` in the run job's `Check the gate's decision again` step `env`.
 
-4. In `Check out the commit under test`, replace the sparse checkout with:
+4. In `Check out the commit under test`, use non-cone sparse checkout to leave out root-level files:
 
 ```yaml
+          sparse-checkout-cone-mode: false
           sparse-checkout: |
-            plugin
+            /plugin/
 ```
 
 5. Replace the stage step's `run` with:
