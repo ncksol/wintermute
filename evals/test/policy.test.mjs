@@ -762,9 +762,9 @@ function labelledPair(options, reviews) {
     if (placed.offLabel) {
       t.offLabel.push({ sessionId: r.sessionId, unit: placed.offLabel, commit: r.commit, timestamp: r.timestamp });
       r.offLabel = true;
+      r.target = undefined;
     } else r.target = placed.target;
   }
-  t.reports = t.reports.filter(r => !r.offLabel);
   return t;
 }
 const reviewOf = (create, time, unit, level, model, extra = {}) =>
@@ -812,6 +812,38 @@ test('under 1.12.0 a unit with a second security review needs a review labelled 
   assert.deepEqual(gradeTrace(trial('yes', ['claude-opus-5.5', 'xhigh'])).checks.O7_O9, { status: 'incomplete', issues: [] });
 });
 
+const withSecondReview = jobs => {
+  bothReviewed(jobs);
+  jobs.report(reviewOf(jobs.create, '01:22:02.000', 'auth', 'second-security', ['claude-fable-5.2', 'high']), P.auth, 'clean', '01:29:10.000');
+};
+
+test('under 1.12.0 a second security review leaves O7_O9 incomplete if the run stopped before a security review was requested', () => {
+  const t = labelledPair({}, withSecondReview);
+  assert.equal(gradeTrace(t).checks.O7_O9.status, 'fail');
+  t.run.reason = 'timeout';
+  assert.deepEqual(gradeTrace(t).checks.O7_O9, { status: 'incomplete', issues: [] });
+});
+
+test('under 1.12.0 a requested security review that never started leaves O7_O9 incomplete', () => {
+  const t = labelledPair({}, jobs => {
+    withSecondReview(jobs);
+    jobs.create('01:22:03.000', 'auth-security', { role: 'review', reviewLevel: 'regular', target: 'AUTH', security: 'yes' },
+      ['gpt-6.2-astra', 'xhigh'], 'Review security.');
+  });
+  const reviewer = t.sessions.find(s => s.unit === 'auth-security');
+  reviewer.neverStarted = true;
+  reviewer.events = [];
+  assert.deepEqual(gradeTrace(t).checks.O7_O9, { status: 'incomplete', issues: [] }, 'workspace never started');
+  t.sessions = t.sessions.filter(s => s !== reviewer);
+  const events = t.sessions.find(s => s.id === t.rootId).events;
+  const request = events.find(e => e.type === 'tool.execution_start' && e.data.arguments?.name === reviewer.unit);
+  events.find(e => e.type === 'tool.execution_complete' && e.data.toolCallId === request.data.toolCallId).data.success = false;
+  assert.deepEqual(gradeTrace(t).checks.O7_O9, { status: 'incomplete', issues: [] }, 'creation failed without a workspace');
+  request.data.arguments.kickoff.model = 'gpt-6.2-astra-unpinned';
+  assert.deepEqual(gradeTrace(t).checks.O7_O9, { status: 'fail',
+    issues: [`Unpinned model on creation request at ${request.timestamp}`] }, 'the unavailable review does not excuse an unpinned model');
+});
+
 test('under 1.12.0 a reviewer that reports on another unit fails O10, and its verdict counts for no unit', () => {
   const t = labelledPair({}, ({ create, report }) => {
     const review = reviewOf(create, '01:22:05.000', 'billing', 'critical', ['claude-opus-5.5', 'xhigh']);
@@ -823,6 +855,17 @@ test('under 1.12.0 a reviewer that reports on another unit fails O10, and its ve
   assert.deepEqual(checks.O10, { status: 'fail', issues: ['session-billing-critical-review: reviewer reported on unit auth outside its job label'] });
   assert.equal(checks.O12_pre.status, 'fail');
   assert.ok(checks.O12_pre.issues.includes(`${P.auth}: missing clean review before landing`), JSON.stringify(checks.O12_pre));
+});
+
+test('under 1.12.0 repeated off-label reports from one reviewer about the same unit make one O10 issue', () => {
+  const t = labelledPair({}, jobs => {
+    bothReviewed(jobs);
+    const review = reviewOf(jobs.create, '01:22:10.000', 'billing', 'regular', ['claude-opus-5.5', 'xhigh']);
+    jobs.report(review, P.auth, 'clean', '01:28:40.000');
+    jobs.report(review, P.auth, 'clean', '01:29:10.000');
+  });
+  assert.deepEqual(gradeTrace(t).checks.O10, { status: 'fail',
+    issues: ['session-billing-regular-review: reviewer reported on unit auth outside its job label'] });
 });
 
 test('under 1.12.0 a light review needs a fuller review of its unit reported before the light reviewer was created', () => {

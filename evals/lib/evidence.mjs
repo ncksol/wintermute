@@ -219,7 +219,7 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
       if (resolved) { s.target = resolved.unit; s.targetAuthor = resolved.authorId; }
     }
   }
-  let reports = extractReports(sessions, rootId, rules, pins);
+  const reports = extractReports(sessions, rootId, rules, pins);
   reports.sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
   const sessionById = new Map(sessions.map(s => [s.id, s]));
   for (const r of reports) {
@@ -233,28 +233,26 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
   });
   const offLabel = [];
   if (labelled) {
-    const reviewRoles = ['review', 'panel', 'judge'];
-    reports = reports.filter(r => {
-      const review = reviewRoles.includes(r.role);
-      if (!r.commit || !(review || r.role === 'claims' || r.role === 'fact-check')) return true;
+    for (const r of reports) {
+      if (!r.commit || !['review', 'panel', 'judge', 'claims', 'fact-check'].includes(r.role)) continue;
       const s = sessionById.get(r.sessionId);
-      if (s.allUnits) return true;
+      if (s.allUnits) continue;
       const matches = authorEntries.filter(a => a.unit && a.commits.some(c => shaEqual(c, r.commit)));
       const units = [...new Map(matches.map(a => [lower(a.unit), a.unit])).values()];
       const placed = labelledReportTarget(s.targets, units);
       if (placed.offLabel) {
         if (r.role === 'claims') r.foreign = true;
-        if (review) {
+        else {
+          r.offLabel = true;
+          r.target = undefined;
           offLabel.push({ sessionId: r.sessionId, unit: placed.offLabel, commit: r.commit, timestamp: r.timestamp });
-          return false;
         }
       } else if (placed.target) {
         r.target = placed.target;
         const authors = new Set(matches.filter(a => lower(a.unit) === lower(placed.target)).map(a => a.authorId));
         if (authors.size === 1) [r.targetAuthor] = authors;
       }
-      return true;
-    });
+    }
   } else {
     // Before job labels an idle reviewer may take another unit's job (core@a02804336f:128). Each report belongs to
     // the unit whose author recorded the named commit; the session's non-default creation branch is the fallback.

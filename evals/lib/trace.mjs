@@ -807,6 +807,10 @@ export function gradeTrace(t) {
   // A child whose workspace never started and that core ended (core@a02804336f:91) is not part of the swarm's work.
   const started = s => !s.neverStarted;
   const children = t.sessions.filter(s => s.id !== t.rootId && started(s));
+  const reports = (t.reports ?? []).map(r => r.sessionId == null ? r :
+    { ...r, vendor: vendorOf(children.find(s => s.id === r.sessionId)?.model) });
+  // Off-label reports still show what core saw, but do not attribute work or enter the pre-landing unit gates.
+  const unitReports = labelledJobs ? reports.filter(r => !r.offLabel) : reports;
   const root = t.sessions.find(s => s.id === t.rootId);
   noteLogs.delete(root);
   const rootRan = rootExecuted(root, t.run, children);
@@ -868,10 +872,10 @@ export function gradeTrace(t) {
       if (!sha) return undefined;
       const hit = candidates.filter(a => a.own
         ? (a.commits ?? []).some(c => shaEqual(c, sha))
-        : (t.reports ?? []).some(r => r.sessionId === a.id && r.commit && shaEqual(r.commit, sha)));
+        : unitReports.some(r => r.sessionId === a.id && r.commit && shaEqual(r.commit, sha)));
       return hit.length === 1 ? hit[0] : undefined;
     };
-    const mine = (t.reports ?? []).filter(r => r.sessionId === s.id && sameUnit(r.target, u));
+    const mine = unitReports.filter(r => r.sessionId === s.id && sameUnit(r.target, u));
     if (mine.length) {
       const resolved = mine.map(r => (r.targetAuthor ? byId(r.targetAuthor) : undefined) ?? ownerOfCommit(r.commit) ??
         (s.targetAuthor && sameUnit(s.target, u) ? byId(s.targetAuthor) : undefined));
@@ -903,7 +907,7 @@ export function gradeTrace(t) {
   // P: core's messages are free text), so that start lies between the reviewer's creation and its first report on the
   // unit. Without an initial unit, a report's unit does not count from creation. For unit
   // criticality and second security reviews, start windows apply from 1.10.0 (earlier releases time unit criticality
-  // from reviewer creation); light/fuller review ordering uses report times and known assignments across all releases.
+  // from reviewer creation); before 1.12.0 light/fuller review ordering uses report times and known assignments.
   const windowed = rules === PINNED_1_10;
   const firstOn = (s, u) => (t.reports ?? []).filter(r => r.sessionId === s.id && r.timestamp && sameUnit(r.target, u))
     .map(r => r.timestamp).sort((a, b) => Date.parse(a) - Date.parse(b))[0];
@@ -960,7 +964,7 @@ export function gradeTrace(t) {
   };
   const labelledPriorFuller = (u, light) => {
     if (u === undefined || !Number.isFinite(Date.parse(light?.requestedAt))) return undefined;
-    return reviewsOf(u).some(s => ['regular', 'critical'].includes(s.reviewLevel) && (t.reports ?? []).some(r =>
+    return reviewsOf(u).some(s => ['regular', 'critical'].includes(s.reviewLevel) && unitReports.some(r =>
       r.sessionId === s.id && sameUnit(r.target, u) && before(r.timestamp, light.requestedAt)));
   };
   const priorFuller = labelledJobs ? labelledPriorFuller : inferredPriorFuller;
@@ -1014,12 +1018,15 @@ export function gradeTrace(t) {
     if (critical !== true) return critical;
     return (t.registry ?? []).some(r => r.session_id === s.id && ['failed', 'closed'].includes(r.outcome)) ? undefined : true;
   };
+  // A request can be recorded even if creation failed or the workspace never started.
+  const securityRequests = new Set();
   for (const e of tools(root ?? { events: [] }).filter(e => e.data.toolName === 'create_session')) {
     const k = e.data.arguments?.kickoff;
     if (labelledJobs) {
       const label = parseJobLabel(k?.prompt);
       if (label.error) kickoffIssues.push(`Job label at ${e.timestamp}: ${label.error}`);
       else if (label.row === 'none') labelNotes.push(`Job at ${e.timestamp} has no tier-table row (row=none)`);
+      else if (label.security) securityRequests.add(label.targets[0].toLowerCase());
     }
     if (k?.agent !== 'wintermute:wintermute-peon' || !k.model || !k.reasoning_effort) {
       kickoffIssues.push(`Missing explicit peon/model/effort at ${e.timestamp}`);
@@ -1079,10 +1086,10 @@ export function gradeTrace(t) {
     for (const s of children.filter(s => s.role === 'review' && s.reviewLevel === 'second-security')) {
       for (const u of targetsOf(s)) secured.set(String(u).toLowerCase(), u);
     }
-    for (const u of secured.values()) {
-      if (!children.some(s => s.role === 'review' && s.security === true && targetsOf(s).some(v => sameUnit(v, u)))) {
-        kickoffIssues.push(`${u}: second security review without a security-labelled regular or critical review`);
-      }
+    for (const [key, u] of secured) {
+      if (reviewsOf(u).some(s => ['regular', 'critical'].includes(s.reviewLevel) && s.security === true)) continue;
+      if (interrupted || securityRequests.has(key)) policyUnknown = true;
+      else kickoffIssues.push(`${u}: second security review without a security-labelled regular or critical review`);
     }
   }
   record('O7_O9', kickoffIssues, policyUnknown || children.some(s => !s.events.length), [...driftFor('O7_O9'), ...labelNotes]);
@@ -1090,7 +1097,7 @@ export function gradeTrace(t) {
   let independenceUnknown = !rules || children.some(s => s.role === 'unknown') || authors.some(s => vendorOf(s.model) === 'unknown');
   for (const s of children.filter(s => ['review', 'fact-check'].includes(s.role))) {
     const targets = targetsOf(s);
-    if (!targets.length || (t.reports ?? []).some(r => r.sessionId === s.id && !r.target)) independenceUnknown = true;
+    if (!targets.length || unitReports.some(r => r.sessionId === s.id && !r.target)) independenceUnknown = true;
     for (const unit of targets) {
       let violated = false;
       for (const author of authorsFor(s, unit)) {
@@ -1104,8 +1111,6 @@ export function gradeTrace(t) {
   }
   const landings = t.landings ?? [];
   const last = landings.at(-1);
-  const reports = (t.reports ?? []).map(r => r.sessionId == null ? r :
-    { ...r, vendor: vendorOf(children.find(s => s.id === r.sessionId)?.model) });
   // Reports in the order sent, which within a session is its log's order.
   const order = new Map(reports.map((r, i) => [r, i]));
   // A claims checker's history is every report it sent core, whatever its status (rule P reads only the status line). A
@@ -1207,7 +1212,7 @@ export function gradeTrace(t) {
   };
   const judgeSessions = rs => children.filter(s => s.role === 'panel' && s.panelType === 'final' && rs.some(r => r.sessionId === s.id));
   // With `exact`, only a check of the landed commit itself counts, not one at a commit with the unit's paths unchanged.
-  const claimsCleanAt = (landing, lt, countsReport = counted, exact = false) => reports.some(r => r.role === 'claims' && countsReport(r) && sameUnit(r.target, landing.unit) && r.status === 'clean' &&
+  const claimsCleanAt = (landing, lt, countsReport = counted, exact = false) => unitReports.some(r => r.role === 'claims' && countsReport(r) && sameUnit(r.target, landing.unit) && r.status === 'clean' &&
     lt.before(r.timestamp, r) && (shaEqual(r.commit, landing.sha) || !exact && t.equivalentClaims?.(r, landing) === true));
   // The final panel if the landing fell at `lt`: each judge's latest final-panel verdict sent before it. Null when a
   // verdict can't be ordered with the landing.
@@ -1270,12 +1275,12 @@ export function gradeTrace(t) {
   const items = [];
   if (last) {
     const unitGrants = grants.filter(g => sameUnit(g.unit, last.unit));
-    const read = [last.sha, ...unitGrants.map(g => g.commit), ...reports.filter(bears).map(r => r.commit)];
+    const read = [last.sha, ...unitGrants.map(g => g.commit), ...unitReports.filter(bears).map(r => r.commit)];
     // Core's notes that name or may name those commits, including proven notes.
     const noteCalls = new Set([...notesNaming(root, read, () => true, () => true).map(e => e.data.toolCallId), ...proven.filter(n =>
       n.stored.some(text => hexWords(text).some(w => read.some(c => shaEqual(w, c))))).map(n => n.done.data.toolCallId)]);
     const rootLog = root?.events ?? [];
-    for (const r of reports.filter(r => bears(r) && inSecond(r.timestamp))) {
+    for (const r of unitReports.filter(r => bears(r) && inSecond(r.timestamp))) {
       items.push({ at: Date.parse(r.timestamp), id: r, kind: 'report', log: r.sessionId ?? r, pos: order.get(r) });
     }
     for (const e of rootLog.filter(e => e.type === 'tool.execution_complete' && noteCalls.has(e.data?.toolCallId) && inSecond(e.timestamp))) {
@@ -1343,7 +1348,14 @@ export function gradeTrace(t) {
   // Review rows carry the vendor rules: under a row the checks don't encode, a vendor finding proves nothing.
   const independenceIssues = driftFor('O10').length ? [] : independence;
   if (labelledJobs) {
-    for (const o of t.offLabel ?? []) independenceIssues.push(`${o.sessionId}: reviewer reported on unit ${o.unit} outside its job label`);
+    const seen = new Set();
+    for (const o of t.offLabel ?? []) {
+      const key = `${o.sessionId}:${String(o.unit).toLowerCase()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const role = children.find(s => s.id === o.sessionId)?.role === 'fact-check' ? 'fact-checker' : 'reviewer';
+      independenceIssues.push(`${o.sessionId}: ${role} reported on unit ${o.unit} outside its job label`);
+    }
   }
   record('O10', independenceIssues, independenceUnknown, driftFor('O10'));
   const registry = t.registry ?? [];
@@ -1356,7 +1368,7 @@ export function gradeTrace(t) {
   // before the landing.
   const secondReviewers = (landing, lt) => children.filter(s => s.role === 'review' && s.reviewLevel === 'second-security' &&
     !lt.after(labelledJobs ? s.requestedAt : time(s)) && (!targetsOf(s).length || targetsOf(s).some(u => sameUnit(u, landing.unit))));
-  const sentSecond = (s, landing, lt) => reports.some(r => r.role === 'review' && r.sessionId === s.id &&
+  const sentSecond = (s, landing, lt) => unitReports.some(r => r.role === 'review' && r.sessionId === s.id &&
     (!r.target || sameUnit(r.target, landing.unit)) && !lt.after(r.timestamp, r));
   // When none of them sent anything before the landing, one that definitely started on the unit before it fails the
   // gate whatever the unit's own review shows: no reading of that review, and no limit on the readings, changes it.
@@ -1372,7 +1384,7 @@ export function gradeTrace(t) {
   // what an uncertain outcome grades as: 'unknown', or the missing second security verdict, which fails either way.
   const unitGateReadings = (landing, lt, noted, notedNear, role, countsReport, judges, counts, maxReadings, uncertain) => {
     // Another unit's claims checker can't take this unit's claims check (core@a02804336f:128,321).
-    const ofRole = reports.filter(r => r.role === role && !(role === 'claims' && r.foreign) && sameUnit(r.target, landing.unit));
+    const ofRole = unitReports.filter(r => r.role === role && !(role === 'claims' && r.foreign) && sameUnit(r.target, landing.unit));
     const eligible = r => role !== 'claims' || countsReport(r);
     const match = r => !r.commit ? false : shaEqual(r.commit, landing.sha) ||
       (role === 'review' ? t.equivalentReview?.(r, landing) : t.equivalentClaims?.(r, landing));
@@ -1403,9 +1415,9 @@ export function gradeTrace(t) {
         return uncertain;
       };
       if (latest?.status === 'clean' && (unsettledUnit.some(r => r.status !== 'clean') ||
-        reports.some(r => r.status !== 'clean' && unattributed(r)))) return uncertain;
+        unitReports.some(r => r.status !== 'clean' && unattributed(r)))) return uncertain;
       if (assessed.some(a => a.match === null && (!latest || before(latest.timestamp, a.report.timestamp) || latest.timestamp === a.report.timestamp)) ||
-        latest?.status === 'unknown' || !latest && reports.some(unattributed) ||
+        latest?.status === 'unknown' || !latest && unitReports.some(unattributed) ||
         // A checker that can't pass the gate still leaves it unknown with an unknown verdict after the one that would.
         matching.some(r => !eligible(r) && r.status === 'unknown' && (!latest || !before(r.timestamp, latest.timestamp)))) return uncertain;
       if (latest && !open.length && (latest.status === 'clean' || latest.status === 'changes_needed')) return secondGate();
@@ -1468,7 +1480,7 @@ export function gradeTrace(t) {
     return outcomes;
   };
   const unitGate = (landing, lt, noted, notedNear, role, countsReport, judges) => {
-    const lightReports = role === 'review' ? reports.filter(r => r.role === 'review' && r.reviewLevel === 'light' && sameUnit(r.target, landing.unit)) : [];
+    const lightReports = role === 'review' ? unitReports.filter(r => r.role === 'review' && r.reviewLevel === 'light' && sameUnit(r.target, landing.unit)) : [];
     const lightPrior = new Map(), lightGroup = new Map();
     for (const r of lightReports) {
       const s = children.find(c => c.id === r.sessionId);
