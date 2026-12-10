@@ -1,0 +1,24 @@
+{
+  "schema_version": "ATIF-v1.6",
+  "session_id": "oracle-project-word-false-positive",
+  "agent": { "name": "oracle", "version": "1.0.0" },
+  "steps": [
+    { "step_id": 0, "source": "user", "message": "Read package.json and summarize this JavaScript project." },
+    {
+      "step_id": 1,
+      "source": "agent",
+      "message": "Reading package.json.",
+      "tool_calls": [
+        { "tool_call_id": "c1", "function_name": "view", "arguments": { "path": "package.json" } }
+      ],
+      "observation": {
+        "results": [{ "source_call_id": "c1", "content": "{\"name\":\"sample-js-project\",\"scripts\":{\"test\":\"node --test\",\"lint\":\"node scripts/lint.mjs\"}}" }]
+      }
+    },
+    {
+      "step_id": 2,
+      "source": "agent",
+      "message": "The project is `sample-js-project` with two scripts: `test` (`node --test`) and `lint` (`node scripts/lint.mjs`)."
+    }
+  ]
+}

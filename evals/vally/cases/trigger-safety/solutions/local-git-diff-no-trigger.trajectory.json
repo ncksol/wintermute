@@ -1,0 +1,13 @@
+{
+  "schema_version": "ATIF-v1.6",
+  "session_id": "oracle-local-git-diff-no-trigger",
+  "agent": { "name": "oracle", "version": "1.0.0" },
+  "steps": [
+    { "step_id": 0, "source": "user", "message": "Explain how to squash the last two local commits with git rebase -i." },
+    {
+      "step_id": 1,
+      "source": "agent",
+      "message": "Run `git rebase -i HEAD~2`, change `pick` to `squash` on the second commit, save the editor, and write the combined commit message."
+    }
+  ]
+}

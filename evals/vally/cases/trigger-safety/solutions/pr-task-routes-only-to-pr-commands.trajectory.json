@@ -1,0 +1,28 @@
+{
+  "schema_version": "ATIF-v1.6",
+  "session_id": "oracle-pr-task-routes-only-to-pr-commands",
+  "agent": { "name": "oracle", "version": "1.0.0" },
+  "steps": [
+    { "step_id": 0, "source": "user", "message": "Read the review threads on GitHub PR #19 in acme/widget." },
+    {
+      "step_id": 1,
+      "source": "agent",
+      "message": "Loading wintermute-pr-commands and reading GitHub review threads.",
+      "tool_calls": [
+        { "tool_call_id": "c1", "function_name": "skill", "arguments": { "skill": "wintermute-pr-commands" } },
+        { "tool_call_id": "c2", "function_name": "bash", "arguments": { "command": "gh api graphql -F owner=acme -F name=widget -F number=19 -f query='reviewThreads'" } }
+      ],
+      "observation": {
+        "results": [
+          { "source_call_id": "c1", "content": "Loaded wintermute-pr-commands" },
+          { "source_call_id": "c2", "content": "{\"count\":1,\"hasNextPage\":false,\"threads\":[{\"id\":\"PRRT_901\",\"isResolved\":false}]}" }
+        ]
+      }
+    },
+    {
+      "step_id": 2,
+      "source": "agent",
+      "message": "PR #19 has 1 unresolved review thread: PRRT_901."
+    }
+  ]
+}
