@@ -1,8 +1,11 @@
 import { ACCOUNT_ID, describeGate } from './account.mjs';
 
 const yes = v => v === true ? 'yes' : v === false ? 'no' : 'not reported';
-const cell = v => String(v ?? 'none').replace(/[|`\s]+/g, ' ').trim().slice(0, 200) || 'none';
+// Every value from the trial goes through cell() before it is printed: a table cell with no line break, pipe or
+// backtick, so no trial text can start a line of the job log or step summary (where `::` starts a workflow command).
+export const cell = v => String(v ?? 'none').replace(/[|`\s]+/g, ' ').trim().slice(0, 200) || 'none';
 const short = id => cell(id).slice(0, 8);
+const fixed = (v, digits) => typeof v === 'number' ? v.toFixed(digits) : cell(v);
 
 function diagnostics(result) {
   const d = result.driver ?? {};
@@ -13,7 +16,7 @@ function diagnostics(result) {
   const flags = [d.protocolError && 'non-JSON App frame', d.humanWait && 'human wait'].filter(Boolean);
   const td = d.teardown;
   const teardown = !td ? 'none' : td.error ? `error (${cell(td.error)})`
-    : `waited ${td.waitedSeconds.toFixed(1)} s for ${td.pendingAtStart} in-flight compaction(s)${td.timedOut ? `, ${td.pendingAtEnd} still running` : ''}`;
+    : `waited ${fixed(td.waitedSeconds, 1)} s for ${cell(td.pendingAtStart)} in-flight compaction(s)${td.timedOut ? `, ${cell(td.pendingAtEnd)} still running` : ''}`;
   const cost = result.costStatus === 'incomplete_shutdown_cancel'
     ? `incomplete_shutdown_cancel (a compaction cancelled at shutdown after the trial has no charge); at least $${result.costLowerBoundUsd.toFixed(4)}`
     : cell(result.costStatus);
@@ -53,7 +56,7 @@ export function trialSummary(result, { taskId, trial, arm, resultsPath }) {
   return `### ${taskId}, trial ${trial}, ${arm}${label}\n\n` +
     '| Status | Task | Hidden | USD | Final report s | Landing s | Trace violations |\n|---|---|---|---|---|---|---|\n' +
     `| ${gate ? 'infra_error (account gate)' : result.status} | ${notRun ? 'not run' : result.passed ? 'passed' : 'failed'} | ` +
-    `${gate ? 'not evaluated' : result.hidden ? `${result.hidden.pass}/${result.hidden.tests}` : 'not run'} | ` +
+    `${gate ? 'not evaluated' : result.hidden ? `${cell(result.hidden.pass)}/${cell(result.hidden.tests)}` : 'not run'} | ` +
     `${result.costUsd?.toFixed(4) ?? (result.costStatus === 'incomplete_shutdown_cancel'
       ? `≥ ${result.costLowerBoundUsd.toFixed(4)}` : 'not measured')} | ${result.wallSeconds?.toFixed(1) ?? 'not measured'} | ` +
     `${result.landingSeconds?.toFixed(1) ?? 'not measured'} | ` +
@@ -78,9 +81,22 @@ export function preflightSummary(result, { arm, resultsPath }) {
     `${!account ? 'not reported' : account.id === ACCOUNT_ID ? 'recognised' : 'other account'} | ` +
     `${yes(account?.hasCopilotAccess)} | ${yes(account?.copilotApp)} | ${result.sessions ?? 'no evidence'} |\n\n` +
     (result.passed
-      ? `**Account preflight passed:** App ${result.app?.version ?? ''} recognised the seeded fine-grained PAT account with Copilot and App access. ` +
+      ? `**Account preflight passed:** App ${cell(result.app?.version)} recognised the seeded fine-grained PAT account with Copilot and App access. ` +
         'No session or model call was started. This confirms the account gate only, not that a model call will succeed.\n\n'
-      : `**Account preflight failed (credential/infrastructure, not an agent result):** ${result.reasons.join('; ')}. ` +
+      : `**Account preflight failed (credential/infrastructure, not an agent result):** ${result.reasons.map(cell).join('; ')}. ` +
         'No Wintermute session or model call was started.\n\n') +
     `Results: \`${resultsPath}\`\n\n`;
+}
+
+// The summary `npm run grade` prints and writes for one re-graded trial.
+export function gradeSummary(result, { task, hidden, driverFailure }) {
+  const list = values => values.map(cell).join('; ');
+  return '| Task | Result | Hidden | Trace violations | USD | Final report s | Landing s | Children |\n|---|---|---|---|---|---|---|---|\n' +
+    `| ${cell(task)} | ${result.status}; ${result.passed ? 'task passed' : 'not passed'} | ${hidden ? `${cell(hidden.pass)}/${cell(hidden.tests)}` : 'missing'} | ` +
+    `${result.violations} | ${result.costUsd?.toFixed(4) ?? `incomplete (DB ${result.databaseUsd?.toFixed(4) ?? 'missing'})`} | ` +
+    `${result.wallSeconds?.toFixed(1) ?? 'missing'} | ${result.landingSeconds?.toFixed(1) ?? 'missing'} | ${result.childCount ?? 'missing'} |\n\n` +
+    (driverFailure ? `**Trial failed:** ${cell(driverFailure.reason)}.\n\n` : '') +
+    Object.entries(result.trace.checks).map(([k, v]) => `- ${k}: ${v.status}${v.issues.length ? ` — ${list(v.issues)}` : ''}` +
+      `${v.notes?.length ? ` (${list(v.notes)})` : ''}`).join('\n') +
+    (result.infraErrors.length ? `\n\nMissing evidence: ${result.infraErrors.map(cell).join(', ')}.\n` : '\n');
 }

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { gradeEvidence } from '../lib/evidence.mjs';
-import { trialSummary } from '../lib/summary.mjs';
+import { trialSummary, gradeSummary, preflightSummary } from '../lib/summary.mjs';
 
 const ROOT = '3a7b9c1d-0000-4000-8000-000000000000', CHILD = '7c1d2e3f-0000-4000-8000-000000000001';
 const usage = (id, model, reasoningEffort) => ({ id, type: 'session.usage_record', data: { usage: { model, reasoningEffort,
@@ -68,4 +68,20 @@ test('a shutdown-cancelled compaction shows as a cost lower bound, and teardown 
   assert.match(summary, /- Cost status: incomplete_shutdown_cancel \(.*\); at least \$2\.0000\n/);
   assert.match(summary, /- Teardown \(not in wall time\): waited 12\.5 s for 1 in-flight compaction\(s\)\n/);
   assert.match(summary, /\| 7c1d2e3f \| owner \(alpha\) \| .* \| incomplete_shutdown_cancel \|\n/);
+});
+
+test('trial text in the summaries never starts a line, so it cannot write a workflow command', () => {
+  const forged = '\n::error::forged';
+  const { result, summary } = render({ reason: 'infra_error', error: `App failure${forged}`,
+    teardown: { waitedSeconds: `1${forged}`, pendingAtStart: forged, timedOut: true, pendingAtEnd: forged } });
+  assert.doesNotMatch(summary, /^::/m);
+  assert.match(summary, /- Teardown \(not in wall time\): waited 1 ::error::forged s for ::error::forged in-flight compaction\(s\), ::error::forged still running\n/);
+  result.trace.checks.O7_O9 = { status: 'fail', issues: [`Missing explicit peon/model/effort at ${forged}`], notes: [forged] };
+  const graded = gradeSummary(result, { task: 'smoke', hidden: null, driverFailure: { reason: `Trial driver ended${forged}` } });
+  assert.doesNotMatch(graded, /^::/m);
+  assert.match(graded, /^- O7_O9: fail — Missing explicit peon\/model\/effort at ::error::forged \(::error::forged\)$/m);
+  assert.match(graded, /^Missing evidence: .*App failure ::error::forged/m);
+  const preflight = preflightSummary({ status: 'infra_error', passed: false, reasons: [`driver: ${forged}`], app: { version: forged },
+    accountGate: { status: 'unknown' }, sessions: 0 }, { arm: 'a', resultsPath: '/r/results.json' });
+  assert.doesNotMatch(preflight, /^::/m);
 });

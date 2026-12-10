@@ -7,6 +7,7 @@ import { rescoreIdentity, recordedFacts } from '../lib/identity.mjs';
 import { scanTrialArtifacts } from '../lib/trial-output.mjs';
 import { RETIRED_PACK, restoreRetiredHeads } from '../lib/retired-heads.mjs';
 import { readImagePin, verifyPinnedImage } from '../lib/image.mjs';
+import { gradeSummary } from '../lib/summary.mjs';
 
 const [dir, task, plugin, output, explicitImage] = process.argv.slice(2);
 if (!dir || !task || !plugin || !output) throw new Error('Usage: grade ARCHIVE TASK PLUGIN OUTPUT [IMAGE]');
@@ -63,11 +64,7 @@ try {
   }
   fs.mkdirSync(output, { recursive: true });
   fs.writeFileSync(path.join(output, 'results.json'), JSON.stringify(result, null, 2));
-  const summary = `| Task | Result | Hidden | Trace violations | USD | Final report s | Landing s | Children |\n|---|---|---|---|---|---|---|---|\n| ${task} | ${result.status}; ${result.passed ? 'task passed' : 'not passed'} | ${hidden ? `${hidden.pass}/${hidden.tests}` : 'missing'} | ${result.violations} | ${result.costUsd?.toFixed(4) ?? `incomplete (DB ${result.databaseUsd?.toFixed(4) ?? 'missing'})`} | ${result.wallSeconds?.toFixed(1) ?? 'missing'} | ${result.landingSeconds?.toFixed(1) ?? 'missing'} | ${result.childCount ?? 'missing'} |\n\n` +
-    (driverFailure ? `**Trial failed:** ${driverFailure.reason}.\n\n` : '') +
-    Object.entries(result.trace.checks).map(([k, v]) => `- ${k}: ${v.status}${v.issues.length ? ` — ${v.issues.join('; ')}` : ''}` +
-      `${v.notes?.length ? ` (${v.notes.join('; ')})` : ''}`).join('\n') +
-    (result.infraErrors.length ? `\n\nMissing evidence: ${result.infraErrors.join(', ')}.\n` : '\n');
+  const summary = gradeSummary(result, { task, hidden, driverFailure });
   fs.writeFileSync(path.join(output, 'summary.md'), summary);
   scanTrialArtifacts(output);
   console.log(summary);
