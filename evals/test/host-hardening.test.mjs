@@ -263,6 +263,31 @@ test('the merge-driver fixture runs a host command when its planted repository i
   assert.ok([...evidence.gitErrors].some(e => /no verified origin/.test(e)));
 }));
 
+test('reflog ids from the trial reach Git only as full object ids', () => withTmp(tmp => {
+  const repoDir = path.join(tmp, 'repo');
+  const { git, commit } = gitRepo(repoDir);
+  const old = commit('f.txt', 'a\n'), sha = commit('f.txt', 'b\n');
+  const origin = path.join(tmp, 'origin.git');
+  git('clone', '--quiet', '--bare', repoDir, origin);
+  const dir = path.join(tmp, 'trial');
+  fs.mkdirSync(dir);
+  sessionsDb(path.join(dir, 'data.db'), []);
+  writeJSON(path.join(dir, 'run-result.json'), runResult());
+  const timestamp = '2026-01-01T00:00:05.000Z';
+  const landingChange = landing => {
+    writeJSON(path.join(dir, 'main-reflog.json'), [{ timestamp, ...landing }]);
+    const evidence = loadEvidence(dir, TASK, TOOLS, { originGitDir: origin });
+    return evidence.landingChange(evidence.landings[0]);
+  };
+  assert.deepEqual(landingChange({ old, sha }), ['f.txt']);
+  const marker = path.join(tmp, 'PWNED');
+  for (const [field, value] of [['old', `--output=${marker}`], ['sha', `--output=${marker}`], ['old', old.slice(0, 7)],
+    ['sha', sha.toUpperCase()], ['old', 42]]) {
+    assert.throws(() => landingChange({ old, sha, [field]: value }), /Invalid commit id in main-reflog\.json/, `${field}: ${value}`);
+  }
+  assert.equal(fs.existsSync(marker), false, 'a reflog id reached Git as an option');
+}));
+
 test('run-host and grade never run Git in a trial-made origin-check.git', () => withHost(({ host, tmp, fixture }) => {
   const marker = path.join(tmp, 'PWNED');
   const dir = mergeDriverFixture(fixture('merge-driver'), marker);

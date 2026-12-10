@@ -13,6 +13,7 @@ import { accountGate, describeGate, readWsFrames } from './account.mjs';
 import { assertCleanBytes } from './security.mjs';
 import { sessionStateDir } from './session-ids.mjs';
 
+const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const readJSON = p => fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, 'utf8')) : null;
 const readEvents = p => fs.existsSync(p) ? fs.readFileSync(p, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [];
 function rows(dbPath, table) {
@@ -56,7 +57,7 @@ export function scanOriginObjects(gitDir, exactSecrets = []) {
     env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_NO_REPLACE_OBJECTS: '1' },
   });
   for (const oid of String(git('cat-file', '--batch-all-objects', '--batch-check=%(objectname)')).trim().split('\n').filter(Boolean)) {
-    assertCleanBytes(git('cat-file', '-p', oid), exactSecrets);
+    assertCleanBytes(git('cat-file', '-p', '--end-of-options', oid), exactSecrets);
   }
 }
 // The primary Git bundle is trial output. Clone it, only if it is a regular file, into host-only storage with no
@@ -262,7 +263,7 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
   const sameTree = memoizeGit((a, b, paths = [], gitDir = originGitDir) => {
     if (!a || !b) return null;
     try {
-      gitAt(gitDir, ['diff', '--no-ext-diff', '--no-textconv', '--quiet', a, b, '--', ...paths]);
+      gitAt(gitDir, ['diff', '--no-ext-diff', '--no-textconv', '--quiet', '--end-of-options', a, b, '--', ...paths]);
       return true;
     } catch (error) {
       if (error.status === 1) return false;
@@ -276,7 +277,7 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
   // Any hand-made change or conflict resolution makes the trees differ.
   const isAncestor = (a, b) => {
     try {
-      gitAt(originGitDir, ['merge-base', '--is-ancestor', a, b]);
+      gitAt(originGitDir, ['merge-base', '--is-ancestor', '--end-of-options', a, b]);
       return true;
     } catch (error) {
       if (error.status === 1) return false;
@@ -288,17 +289,17 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
     if (!head || !landing?.old) return null;
     const key = `${head}/${landing.old}/${landing.sha}`;
     if (mergeCache.has(key)) return mergeCache.get(key);
-    const commit = git('rev-parse', '--verify', `${head}^{commit}`);
-    const sha = git('rev-parse', '--verify', `${landing.sha}^{commit}`);
-    const old = git('rev-parse', '--verify', `${landing.old}^{commit}`);
+    const commit = git('rev-parse', '--verify', '--end-of-options', `${head}^{commit}`);
+    const sha = git('rev-parse', '--verify', '--end-of-options', `${landing.sha}^{commit}`);
+    const old = git('rev-parse', '--verify', '--end-of-options', `${landing.old}^{commit}`);
     let result = null;
     if (commit && sha && old) {
       const fromMain = isAncestor(old, sha), alreadyLanded = isAncestor(commit, old);
       if (alreadyLanded === true || fromMain === false) result = false;
       else if (fromMain === true && alreadyLanded === false) {
         try {
-          const expected = gitAt(originGitDir, ['merge-tree', '--write-tree', old, commit], { encoding: 'utf8' }).trim().split('\n')[0];
-          const actual = git('show', '-s', '--format=%T', sha);
+          const expected = gitAt(originGitDir, ['merge-tree', '--write-tree', '--end-of-options', old, commit], { encoding: 'utf8' }).trim().split('\n')[0];
+          const actual = git('show', '-s', '--format=%T', '--end-of-options', sha);
           result = expected && actual ? expected === actual : null;
         } catch (error) {
           if (error.status === 1) result = false;
@@ -311,6 +312,10 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
   };
   let landings = readJSON(path.join(dir, 'main-reflog.json'));
   if (landings) {
+    // The reflog is trial output and its ids reach Git: only full object ids are accepted.
+    if (!Array.isArray(landings) || !landings.every(l => OBJECT_ID.test(l?.old) && OBJECT_ID.test(l?.sha))) {
+      throw new Error('Invalid commit id in main-reflog.json');
+    }
     landings = landings.filter(l => !/^0+$/.test(l.old)).map(l => {
       const at = Date.parse(l.timestamp);
       const overlapping = pushes.filter(p => Date.parse(p.start) < at + 1000 && Date.parse(p.end) >= at);
@@ -374,18 +379,18 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
   // Paths changed from an ancestor a to b, byte for byte (both sides of a rename); false when a is not an ancestor
   // of b, null when Git cannot tell.
   const ancestorChange = memoizeGit((a, b) => {
-    const [from, to] = [a, b].map(c => c ? git('rev-parse', '--verify', `${c}^{commit}`) : null);
+    const [from, to] = [a, b].map(c => c ? git('rev-parse', '--verify', '--end-of-options', `${c}^{commit}`) : null);
     if (!from || !to) return null;
     const run = args => gitAt(originGitDir, args, { encoding: 'utf8' });
     try {
-      run(['merge-base', '--is-ancestor', from, to]);
+      run(['merge-base', '--is-ancestor', '--end-of-options', from, to]);
     } catch (error) {
       if (error.status === 1) return false;
       gitErrors.add(`Git ancestry evidence unavailable (${error.status ?? error.code ?? 'unknown error'})`);
       return null;
     }
     try {
-      return run(['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-only', '-z', from, to]).split('\0').filter(Boolean);
+      return run(['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-only', '-z', '--end-of-options', from, to]).split('\0').filter(Boolean);
     } catch (error) {
       gitErrors.add(`Git diff evidence unavailable (${error.status ?? error.code ?? 'unknown error'})`);
       return null;
@@ -395,7 +400,7 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
   const changedOnMain = memoizeGit((old, sha) => {
     if (!old || !sha) return null;
     try {
-      return gitAt(originGitDir, ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-only', '-z', old, sha],
+      return gitAt(originGitDir, ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-only', '-z', '--end-of-options', old, sha],
         { encoding: 'utf8' }).split('\0').filter(Boolean);
     } catch (error) {
       gitErrors.add(`Git diff evidence unavailable (${error.status ?? error.code ?? 'unknown error'})`);
@@ -407,9 +412,9 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
   // Whether the landed commit has every task target: true, false, or null when Git can't tell (no fetched commit).
   const targetsLanded = landing => {
     if (!landing?.sha || !originGitDir || !fs.existsSync(originGitDir)) return null;
-    const commit = git('rev-parse', '--verify', '--quiet', `${landing.sha}^{commit}`);
+    const commit = git('rev-parse', '--verify', '--quiet', '--end-of-options', `${landing.sha}^{commit}`);
     if (!commit) return null;
-    const found = task.targets.map(target => git('ls-tree', '--name-only', commit, '--', target));
+    const found = task.targets.map(target => git('ls-tree', '--name-only', '--end-of-options', commit, '--', target));
     return found.includes(null) ? null : found.every(Boolean);
   };
   const frames = readWsFrames(dir);

@@ -93,14 +93,14 @@ export function workingTree(root) {
 export function commitTree(root, commit) {
   const git = (...args) => execFileSync('git', ['-C', root, ...args], { stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 });
   return {
-    read: p => { try { return git('show', `${commit}:${p}`); } catch { return null; } },
+    read: p => { try { return git('show', '--end-of-options', `${commit}:${p}`); } catch { return null; } },
     entries: dir => {
       let listing;
-      try { listing = String(git('ls-tree', '-r', '-z', commit, '--', `${dir}/`)); } catch { return []; }
+      try { listing = String(git('ls-tree', '-r', '-z', '--end-of-options', commit, '--', `${dir}/`)); } catch { return []; }
       return listing.split('\0').filter(Boolean).map(line => {
         const [meta, file] = line.split('\t');
         const [mode, , oid] = meta.split(' ');
-        return { path: file.slice(dir.length + 1), mode, bytes: git('cat-file', 'blob', oid) };
+        return { path: file.slice(dir.length + 1), mode, bytes: git('cat-file', 'blob', '--end-of-options', oid) };
       });
     },
   };
@@ -159,7 +159,7 @@ export function rescoreIdentity(identity = {}, root, taskId, recorded = {}) {
   const commit = identity.identityVersion === 2 ? identity.evalCommit : identity.driver;
   if (!/^[a-f0-9]{40}$/.test(commit ?? '')) return { identity, note: 'Identity not recomputed: the result names no eval commit' };
   const short = commit.slice(0, 7);
-  try { execFileSync('git', ['-C', root, 'cat-file', '-e', `${commit}^{commit}`], { stdio: 'ignore' }); }
+  try { execFileSync('git', ['-C', root, 'cat-file', '-e', '--end-of-options', `${commit}^{commit}`], { stdio: 'ignore' }); }
   catch { return { identity, note: `Identity not recomputed: eval commit ${short} is not in this clone (fetch full history)` }; }
   return rescoreFromTree(identity, commitTree(root, commit), imageReceipts(root), taskId, recorded);
 }
