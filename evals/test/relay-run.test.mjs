@@ -149,6 +149,13 @@ test('status finds the newest run by id in its title and reports only its latest
   assert.equal((await relay(holdout(), { RELAY_ACTION: 'status' })).code, 'not_found');
 });
 
+test('status preserves startup_failure on a completed run with no jobs', async () => {
+  const h = holdout({ runs: [done(77, title, undefined, 'startup_failure')] });
+  const result = await relay(h, { RELAY_ACTION: 'status' });
+  assert.deepEqual(result.lines, ['relay: completed', 'action: status', 'request: req-0001-abc', 'run: 77',
+    'conclusion: startup_failure']);
+});
+
 test('a title with a complete request id but unreadable trial fields still owns the id', async () => {
   const truncated = 'eval|req=req-0001-abc|mode=trials|trials=1|ref=main|tasks=smoke,';
   const h = holdout({ runs: [done(1, truncated, '2026-12-01T00:00:00Z')] });

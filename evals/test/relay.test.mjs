@@ -26,6 +26,16 @@ test('titles round-trip, and anything outside the caller format is unparseable',
     assert.equal(parseTitle(bad), null, JSON.stringify(bad));
 });
 
+test('manual checks with padded branch or PR inputs do not consume the scored trial cap', () => {
+  const manual = (ref, id = '-') => `eval|req=${id}|mode=check|trials=1|ref=${ref}|tasks=smoke`;
+  const refs = [' main ', ' feature/x ', 'pr: 12 '];
+  const runs = refs.map((ref, i) => run(i + 1, manual(ref)));
+  assert.equal(admission({ request: request(), runs, admitted: () => true, now: NOW }), null);
+  assert.deepEqual(refs.map(ref => parseTitle(manual(ref))?.ref), ['main', 'feature/x', 'pr:12']);
+  for (const bad of [manual('pr: 01 '), manual('pr: 1 2 '), manual('pr: 1234567890 '), manual(' a..b '),
+    manual(' main ', ' req-old-0001 ')]) assert.equal(parseTitle(bad), null);
+});
+
 test('requests validate each field; an empty branch means main; status needs only the id', () => {
   const env = (o = {}) => ({ RELAY_ACTION: 'request', RELAY_REQUEST_ID: 'req-0001-abc', RELAY_BRANCH: '', RELAY_MODE: 'trials',
     RELAY_TASKS: ' smoke , roman-duration ', RELAY_TRIALS: '2', ...o });

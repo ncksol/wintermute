@@ -16,10 +16,12 @@ export function formatTitle({ requestId, mode, trials, branch, tasks }) {
 const TITLE = /^eval\|req=([^|]*)\|mode=(check|trials)\|trials=([1-5])\|ref=([^|]*)\|tasks=([^|]*)$/;
 export function parseTitle(title) {
   const m = typeof title === 'string' ? TITLE.exec(title) : null;
-  if (!m || !(m[1] === '-' || PATTERNS.requestId.test(m[1])) ||
-    !(m[4] === '-' || /^pr:[1-9][0-9]{0,8}$/.test(m[4]) || PATTERNS.branch.test(m[4]))) return null;
+  if (!m || !(m[1] === '-' || PATTERNS.requestId.test(m[1]))) return null;
+  const rawRef = m[4].trim();
+  const ref = rawRef.startsWith('pr:') ? `pr:${rawRef.slice(3).trim()}` : rawRef;
+  if (!(ref === '-' || /^pr:[1-9][0-9]{0,8}$/.test(ref) || PATTERNS.branch.test(ref))) return null;
   const tasks = parseTasks(m[5]);
-  return tasks ? { requestId: m[1] === '-' ? null : m[1], mode: m[2], trials: Number(m[3]), ref: m[4], tasks } : null;
+  return tasks ? { requestId: m[1] === '-' ? null : m[1], mode: m[2], trials: Number(m[3]), ref, tasks } : null;
 }
 
 export function parseRequest(env) {
@@ -75,7 +77,7 @@ export function jobLabel(name, conclusion) {
 
 export const admittedFromJobs = jobs => jobs.some(job => job.conclusion !== 'skipped' && jobLabel(job.name)?.startsWith('run ('));
 
-const CONCLUSIONS = ['success', 'failure', 'cancelled', 'skipped', 'timed_out', 'action_required', 'neutral', 'stale'];
+const CONCLUSIONS = ['success', 'failure', 'startup_failure', 'cancelled', 'skipped', 'timed_out', 'action_required', 'neutral', 'stale'];
 export function statusLines(run, jobs) {
   const state = ['in_progress', 'completed'].includes(run.status) ? run.status : 'queued';
   const lines = [`status: ${state}`, `run: ${run.id}`];
