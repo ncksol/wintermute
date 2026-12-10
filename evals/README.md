@@ -890,15 +890,17 @@ with plain, quoted or code-marked names after `branch`; or by explicit unit form
 `unit <label>`, `unit=<label>` or `unit: <label>` with a plain, quoted or
 code-marked label, or code-marked `` `<label>` `` when not a default branch).
 When commit, branch and label hits name more than one unit, attribution stays
-unknown (incomplete, never a violation). A session's creation-time `base_branch`
-or kickoff brief target applies only to reports before the first later root
-message naming a different unit; reports after such a message take that
-message's unit when unique and otherwise stay unattributed, as do reports that
-cannot be ordered in time with a differing message. Post-creation messages
-attribute reports per report only and never set the session's creation-time
-target. A text-derived session target never
-marks a commit-attributed claims report foreign; when a claims checker has no
-matching `base_branch` and text-attributed evidence disagrees with another
+unknown (incomplete, never a violation). Message text never overrides a
+`base_branch` target. A kickoff brief target (when `base_branch` is default or
+unset) applies only to reports before the first later root message naming a
+different unit; reports after such a message (or that cannot be ordered in time
+with it) stay unattributed unless their commit is recorded for a unit, never
+taking the message's unit. When neither `base_branch` nor the kickoff brief
+names a unit, post-creation messages attribute reports per report only (before
+any message naming a different unit) and never set the session's creation-time
+target or collapse its 1.10.0 start window to creation time. A text-derived
+session target never marks a commit-attributed claims report foreign; when a
+claims checker has no matching `base_branch` and text-attributed evidence disagrees with another
 report on which unit the checker owns (whether both reports are text-attributed
 or text and commit evidence disagree), the disagreeing report stays unattributed
 so its claims gate grades incomplete rather than passing or failing from free

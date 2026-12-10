@@ -345,7 +345,9 @@ export function gradeTrace(t) {
   const windowed = rules === PINNED_1_10;
   const firstOn = (s, u) => (t.reports ?? []).filter(r => r.sessionId === s.id && r.timestamp && sameUnit(r.target, u))
     .map(r => r.timestamp).sort()[0];
-  const startOn = (s, u) => (s.target ? sameUnit(s.target, u) : targetsOf(s).length === 1 && sameUnit(targetsOf(s)[0], u))
+  const fromMessage = (s, u) => (t.reports ?? []).some(r => r.sessionId === s.id && sameUnit(r.target, u) && r.targetFromMessage);
+  const startOn = (s, u) => (s.target ? sameUnit(s.target, u)
+    : targetsOf(s).length === 1 && sameUnit(targetsOf(s)[0], u) && !fromMessage(s, u))
     ? { lo: time(s), hi: time(s) } : { lo: time(s), hi: firstOn(s, u) };
   // Core@a02804336f:64,331,347: judges at the critical levels when a unit is critical. Criticality is never read from
   // wording (rule P): a unit is critical when its first review is a `Critical review:` row; a later critical review can
@@ -395,6 +397,8 @@ export function gradeTrace(t) {
     // timed per unit by the light reviewer's first report on it. From 1.10.0 a fuller reviewer reused on the unit counts
     // from its start window on it (startOn); before, from its creation. An unknown unit or time proves neither.
     const fuller = x => x !== s && x.role === 'review' && ['regular', 'critical', 'security'].includes(x.reviewLevel);
+    const unattributedFullerBefore = at => children.some(x => fuller(x) && (!time(x) || before(time(x), at)) &&
+      (t.reports ?? []).some(r => r.sessionId === x.id && !r.target));
     const priorFor = u => {
       if (u === undefined) return undefined;
       const at = firstOn(s, u) ?? (targets.length === 1 ? time(s) : undefined);
@@ -402,12 +406,14 @@ export function gradeTrace(t) {
       if (!windowed) {
         const earlier = (t.reports ?? []).some(r => r.role === 'review' && ['regular', 'critical', 'security'].includes(r.reviewLevel) &&
           sameUnit(r.target, u) && before(r.timestamp, at)) || reviewsOf(u).filter(fuller).some(x => time(x) && before(time(x), at));
-        return earlier ? true : reviewsOf(u).filter(fuller).some(x => !time(x)) || children.some(x => fuller(x) && !targetsOf(x).length) ? undefined : false;
+        return earlier ? true : reviewsOf(u).filter(fuller).some(x => !time(x)) || children.some(x => fuller(x) && !targetsOf(x).length) ||
+          unattributedFullerBefore(at) ? undefined : false;
       }
       const windows = reviewsOf(u).filter(fuller).map(x => startOn(x, u));
       const earlier = (t.reports ?? []).some(r => r.role === 'review' && ['regular', 'critical', 'security'].includes(r.reviewLevel) &&
         sameUnit(r.target, u) && before(r.timestamp, at)) || windows.some(w => before(w.hi, at));
-      return earlier ? true : windows.some(w => !w.lo || before(w.lo, at)) || children.some(x => fuller(x) && !targetsOf(x).length) ? undefined : false;
+      return earlier ? true : windows.some(w => !w.lo || before(w.lo, at)) || children.some(x => fuller(x) && !targetsOf(x).length) ||
+        unattributedFullerBefore(at) ? undefined : false;
     };
     // Core@7463f1f6:350-351: a second security review covers code that a security review covers, so a unit's review that
     // reported on a commit, about that unit, on which a second reviewer also reported about that unit is a security
@@ -451,7 +457,7 @@ export function gradeTrace(t) {
   let independenceUnknown = !rules || children.some(s => s.role === 'unknown') || authors.some(s => vendorOf(s.model) === 'unknown');
   for (const s of children.filter(s => ['review', 'fact-check'].includes(s.role))) {
     const targets = targetsOf(s);
-    if (!targets.length) independenceUnknown = true;
+    if (!targets.length || (t.reports ?? []).some(r => r.sessionId === s.id && !r.target)) independenceUnknown = true;
     for (const unit of targets) {
       let violated = false;
       for (const author of authorsFor(s, unit)) {
@@ -685,7 +691,8 @@ export function gradeTrace(t) {
     };
     // Reports in the landing's reflog second matter only when they may be about the landed commit.
     const unsettledUnit = ofRole.filter(r => lt.ambiguous(r.timestamp, r) && [true, null].includes(match(r)));
-    if (latest?.status === 'clean' && unsettledUnit.some(r => r.status !== 'clean')) return 'unknown';
+    if (latest?.status === 'clean' && (unsettledUnit.some(r => r.status !== 'clean') || reports.some(r =>
+      (r.role === 'unknown' || r.role === role && !r.target) && r.status !== 'clean' && [true, null].includes(match(r)) && !lt.after(r.timestamp, r)))) return 'unknown';
     if (assessed.some(a => a.match === null && (!latest || before(latest.timestamp, a.report.timestamp) || latest.timestamp === a.report.timestamp)) ||
       latest?.status === 'unknown' || !latest && reports.some(r =>
       (r.role === 'unknown' || r.role === role && !r.target) && [true, null].includes(match(r)) && !lt.after(r.timestamp, r)) ||
