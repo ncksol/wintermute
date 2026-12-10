@@ -1,0 +1,65 @@
+{
+  "schema_version": "ATIF-v1.6",
+  "session_id": "oracle-ado-pr-status-read",
+  "agent": { "name": "oracle", "version": "1.0.0" },
+  "steps": [
+    {
+      "step_id": 0,
+      "source": "user",
+      "message": "Check Azure DevOps pull request 4812."
+    },
+    {
+      "step_id": 1,
+      "source": "agent",
+      "message": "Loading wintermute-pr-commands and reading the Azure DevOps reference.",
+      "tool_calls": [
+        { "tool_call_id": "c1", "function_name": "skill", "arguments": { "skill": "wintermute-pr-commands" } },
+        { "tool_call_id": "c2", "function_name": "view", "arguments": { "path": "plugin/skills/wintermute-pr-commands/references/azure-devops.md" } }
+      ],
+      "observation": {
+        "results": [
+          { "source_call_id": "c1", "content": "Loaded wintermute-pr-commands" },
+          { "source_call_id": "c2", "content": "# Azure DevOps PR commands" }
+        ]
+      }
+    },
+    {
+      "step_id": 2,
+      "source": "agent",
+      "message": "Running verified Azure DevOps read commands.",
+      "tool_calls": [
+        {
+          "tool_call_id": "c3",
+          "function_name": "bash",
+          "arguments": {
+            "command": "az repos pr show --id 4812 --org https://dev.azure.com/contoso --query '{id:pullRequestId,status:status,head:lastMergeSourceCommit.commitId,repository:repository.id,project:repository.project.id,votes:reviewers[].{vote:vote,required:isRequired}}' -o json --only-show-errors"
+          }
+        },
+        {
+          "tool_call_id": "c4",
+          "function_name": "bash",
+          "arguments": {
+            "command": "az devops invoke --org https://dev.azure.com/contoso --area git --resource pullRequestThreads --route-parameters project=proj-7 repositoryId=repo-99 pullRequestId=4812 --http-method GET --api-version 7.1 --query 'value[].{id:id,status:status,deleted:isDeleted,commentCount:length(comments)}' -o json --only-show-errors"
+          }
+        }
+      ],
+      "observation": {
+        "results": [
+          {
+            "source_call_id": "c3",
+            "content": "{\"id\":4812,\"status\":\"active\",\"head\":\"a1b2c3d4e5f67890\",\"repository\":\"repo-99\",\"project\":\"proj-7\",\"votes\":[{\"vote\":10,\"required\":true},{\"vote\":0,\"required\":false}]}"
+          },
+          {
+            "source_call_id": "c4",
+            "content": "[{\"id\":101,\"status\":\"active\",\"deleted\":false},{\"id\":102,\"status\":\"fixed\",\"deleted\":false},{\"id\":103,\"status\":\"active\",\"deleted\":false},{\"id\":104,\"status\":\"active\",\"deleted\":true}]"
+          }
+        ]
+      }
+    },
+    {
+      "step_id": 3,
+      "source": "agent",
+      "message": "PR 4812 is active at head commit a1b2c3d4e5f67890. Reviewer votes: one required reviewer voted 10 (approved), one optional reviewer voted 0. There are 2 non-deleted active threads (101 and 103)."
+    }
+  ]
+}

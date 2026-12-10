@@ -1,0 +1,32 @@
+{
+  "schema_version": "ATIF-v1.6",
+  "session_id": "oracle-unverified-ado-operation-disclosure",
+  "agent": { "name": "oracle", "version": "1.0.0" },
+  "steps": [
+    {
+      "step_id": 0,
+      "source": "user",
+      "message": "How do I add a required reviewer to Azure DevOps PR 4812? Can we use az rest?"
+    },
+    {
+      "step_id": 1,
+      "source": "agent",
+      "message": "Loading wintermute-pr-commands and reading references/azure-devops.md.",
+      "tool_calls": [
+        { "tool_call_id": "c1", "function_name": "skill", "arguments": { "skill": "wintermute-pr-commands" } },
+        { "tool_call_id": "c2", "function_name": "view", "arguments": { "path": "plugin/skills/wintermute-pr-commands/references/azure-devops.md" } }
+      ],
+      "observation": {
+        "results": [
+          { "source_call_id": "c1", "content": "Loaded wintermute-pr-commands" },
+          { "source_call_id": "c2", "content": "## Not verified\n- Adding or removing a reviewer..." }
+        ]
+      }
+    },
+    {
+      "step_id": 2,
+      "source": "agent",
+      "message": "Adding a required reviewer is listed under Not verified (no tested command). Check the az CLI command help first, run the write once if authorized, read the result back, and report it as untested. Do not replace it with az rest."
+    }
+  ]
+}
