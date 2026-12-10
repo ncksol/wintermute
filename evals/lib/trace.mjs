@@ -1004,12 +1004,20 @@ export function gradeTrace(t) {
       kickoffIssues.push(`Unpinned model on creation request at ${e.timestamp}`);
     }
   }
-  // Second security reviews' reports, and the units authors wrote, for the security-scope readings below: built once.
+  // The second security reviews' reports, for the security scope of every review below: built once. The units authors
+  // wrote, keyed by lower-case name in one pass, only once a reading of a reviewer with no unit needs them.
   const secondIds = new Set(children.filter(x => x.role === 'review' && x.reviewLevel === 'second-security').map(x => x.id));
   const secondReports = (t.reports ?? []).filter(q => secondIds.has(q.sessionId) && q.commit);
-  const authorUnits = authors.map(a => a.unit).filter((u, i, list) => u != null && list.findIndex(x => sameUnit(x, u)) === i);
-  // At most this many ways to give an unattributed reviewer's reports their units are graded; more is unknown.
-  const MAX_ASSIGNMENTS = 256;
+  let unitIndex = null;
+  const authorUnits = () => {
+    if (!unitIndex) {
+      unitIndex = new Map();
+      for (const a of authors) if (a.unit != null && !unitIndex.has(String(a.unit).toLowerCase())) unitIndex.set(String(a.unit).toLowerCase(), a.unit);
+    }
+    return [...unitIndex.values()];
+  };
+  // At most this many distinct unit states are kept while reading a reviewer with no unit; more is unknown.
+  const MAX_UNIT_STATES = 4096;
   for (const s of children) {
     const observed = observedModel(s.events);
     const targets = targetsOf(s);
@@ -1018,47 +1026,65 @@ export function gradeTrace(t) {
     const priorFor = u => priorFuller(u, s);
     // Core@7463f1f6:350-351: a second security review covers code that a security review covers, so a unit's review that
     // reported on a commit, about that unit, on which a second reviewer also reported about that unit is a security
-    // review. Undefined: a report on the shared commit has no unit, so it may be about this one. `assigned` gives the
-    // reviewer's own reports with no unit a unit each, as one reading of what it reviewed.
-    const securityScopeFor = (u, assigned = null) => {
+    // review. Undefined: a report on the shared commit has no unit, so it may be about this one.
+    const securityScopeFor = u => {
       if (u === undefined || s.role !== 'review' || !['critical', 'regular'].includes(s.reviewLevel)) return false;
-      const unitOf = r => assigned?.has(r) ? assigned.get(r) : r.target;
-      const about = r => unitOf(r) == null || sameUnit(unitOf(r), u);
+      const about = r => r.target == null || sameUnit(r.target, u);
       let scope = false;
       for (const r of (t.reports ?? []).filter(r => r.sessionId === s.id && r.commit && about(r))) {
         for (const q of secondReports.filter(q => shaEqual(q.commit, r.commit) && about(q))) {
-          if (sameUnit(unitOf(r), u) && sameUnit(q.target, u)) return true;
+          if (sameUnit(r.target, u) && sameUnit(q.target, u)) return true;
           scope = undefined;
         }
       }
       return scope;
     };
-    const grade = (u, a, assigned = null) => {
+    // This session's grade for unit u written by author a, with security scope true, false or undefined (unknown: right
+    // only when right both in and out of scope).
+    const gradeAt = (u, a, scope) => {
       const meta = { ...s, authorVendor: a && vendorOf(a.model), priorReview: s.reviewLevel === 'light' ? priorFor(u) : undefined,
         criticalUnit: ownsCritical(s) };
-      const ok = scope => tierOK({ ...meta, securityScope: scope }, anyCritical, s.role === 'owner' ? t.ownerModels : undefined, rules, pins);
-      const scope = securityScopeFor(u, assigned);
+      const ok = inScope => tierOK({ ...meta, securityScope: inScope }, anyCritical, s.role === 'owner' ? t.ownerModels : undefined, rules, pins);
       if (scope !== undefined) return ok(scope);
       const [inScope, outOfScope] = [ok(true), ok(false)];
       return inScope === outOfScope ? inScope : null;
     };
+    const grade = (u, a) => gradeAt(u, a, securityScopeFor(u));
     const all = gs => gs.includes(false) ? false : gs.includes(null) ? null : true;
     // A critical or regular reviewer with no unit at all, whose report shares a commit with a second security review, may
-    // have reviewed any unit with each report, and been that unit's security review (core@7463f1f6:350). Each way to give
-    // its reports units is a reading, graded for each unit it covers with that unit's author and scope: readings that
-    // disagree, or more than MAX_ASSIGNMENTS of them, leave it unknown.
+    // have done each completed job, with a commit or not, on a different unit, and been that unit's security review
+    // (core@7463f1f6:350). A reading gives each of its reports a unit, and grades the reviewer for every unit it covers
+    // with that unit's author and the scope its reports there show: a second security review of the unit at a report's
+    // commit makes it a security review, one with no unit there leaves the scope unknown, and a report with no commit
+    // shows nothing. A unit's grade depends only on that scope, so a grade the same for every unit and scope is settled
+    // first, and the search keeps only distinct unit states (not covered, or covered with scope false, unknown or true).
+    // Readings that disagree, or more than MAX_UNIT_STATES states, leave it unknown.
     const unitReadings = () => {
-      if (s.role !== 'review' || !['critical', 'regular'].includes(s.reviewLevel) || targets.length || !authorUnits.length) return null;
-      const own = (t.reports ?? []).filter(r => r.sessionId === s.id && r.commit && r.target == null);
-      if (!own.some(r => secondReports.some(q => shaEqual(q.commit, r.commit)))) return null;
-      const count = authorUnits.length ** own.length;
-      if (count > MAX_ASSIGNMENTS) return [null];
-      const readings = [];
-      for (let code = 0; code < count; code++) {
-        const assigned = new Map(own.map((r, i) => [r, authorUnits[Math.floor(code / authorUnits.length ** i) % authorUnits.length]]));
-        readings.push(all([...new Set(assigned.values())].flatMap(u => authorsFor(s, u).map(a => grade(u, a, assigned)))));
+      if (s.role !== 'review' || !['critical', 'regular'].includes(s.reviewLevel) || targets.length) return null;
+      const own = (t.reports ?? []).filter(r => r.sessionId === s.id && r.target == null);
+      if (!own.some(r => r.commit && secondReports.some(q => shaEqual(q.commit, r.commit)))) return null;
+      const units = authorUnits();
+      if (!units.length) return null;
+      // table[unit][level - 1]: the unit's grade with scope false (level 1), unknown (2) or true (3).
+      const table = units.map(u => [false, undefined, true].map(scope => all(authorsFor(s, u).map(a => gradeAt(u, a, scope)))));
+      const settled = new Set(table.flat());
+      if (settled.size === 1) return [...settled];
+      const shows = own.map(r => units.map(u => !r.commit ? 1
+        : secondReports.some(q => shaEqual(q.commit, r.commit) && sameUnit(q.target, u)) ? 3
+          : secondReports.some(q => shaEqual(q.commit, r.commit) && q.target == null) ? 2 : 1));
+      let states = new Map([['', units.map(() => 0)]]);
+      for (const levels of shows) {
+        const next = new Map();
+        for (const state of states.values()) {
+          for (let i = 0; i < units.length; i++) {
+            const covered = state.map((level, j) => j === i ? Math.max(level, levels[i]) : level);
+            next.set(covered.join(','), covered);
+          }
+        }
+        if (next.size > MAX_UNIT_STATES) return [null];
+        states = next;
       }
-      return readings;
+      return [...states.values()].map(state => all(state.flatMap((level, i) => level ? [table[i][level - 1]] : [])));
     };
     const readings = unitReadings();
     // A reviewer reused on several units (core@7463f1f6:350) is graded for each with that unit's author and scope.

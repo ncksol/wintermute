@@ -578,12 +578,38 @@ test('under 1.10.0 each unattributed report of a reviewer with no unit may be ab
     report(billingSecond, P.billing, 'clean', '01:29:20.000');
     report(billingSecond, P.billingEarly, 'clean', '01:29:30.000');
     const extra = create('01:22:20.000', 'extra-critical-review', { role: 'review', reviewLevel: 'critical' }, model, 'Critical review.');
-    for (let i = 0; i < reports; i++) report(extra, i % 2 ? P.billingEarly : P.integration, 'clean', `01:3${i}:40.000`);
+    for (let i = 0; i < reports; i++) {
+      report(extra, i % 2 ? P.billingEarly : P.integration, 'clean', `01:3${Math.floor(i / 6)}:${String(5 + 9 * (i % 6)).padStart(2, '0')}.000`);
+    }
   });
   assert.deepEqual(gradeTrace(trial(['gpt-6.2-astra', 'xhigh'], 2)).checks.O7_O9, { status: 'incomplete', issues: [] });
-  // Opus is right under every assignment, up to 2^8 of them; past that the grade is unknown.
-  assert.deepEqual(gradeTrace(trial(['claude-opus-5.5', 'xhigh'], 8)).checks.O7_O9, { status: 'pass', issues: [] });
-  assert.deepEqual(gradeTrace(trial(['claude-opus-5.5', 'xhigh'], 9)).checks.O7_O9, { status: 'incomplete', issues: [] });
+  // However many reports (2^12 ways to give them units here), a model right under every row passes and one wrong under
+  // every row fails.
+  assert.deepEqual(gradeTrace(trial(['claude-opus-5.5', 'xhigh'], 12)).checks.O7_O9, { status: 'pass', issues: [] });
+  assert.deepEqual(gradeTrace(trial(['claude-sonnet-5.5', 'xhigh'], 12)).checks.O7_O9,
+    { status: 'fail', issues: ['session-extra-critical-review: actual model/effort violates its tier or kickoff'] });
+});
+
+test('under 1.10.0 a completed report with no commit may be a job on another unit, with no security evidence', () => {
+  // Both units are Opus-written and both second reviewers reported at the integration commit. A regular Astra-xhigh
+  // reviewer with no unit reported there too, which makes it either unit's security review, where Astra is right. Its
+  // other completed report names no commit: if that job was the other unit's, it was a plain regular review there,
+  // where Astra at xhigh is wrong.
+  const trial = commitless => pairTrace({ billingOwner: ['claude-opus-5.5', 'xhigh'] }, ({ w, create, report }) => {
+    report(reviewer(create, '01:22:00.000', 'auth', 'critical', ['gpt-6.2-astra', 'xhigh']), P.auth, 'clean', '01:28:10.000');
+    report(reviewer(create, '01:22:10.000', 'billing', 'critical', ['gpt-6.2-astra', 'xhigh']), P.billing, 'clean', '01:28:20.000');
+    for (const [unit, at] of [['auth', '01:22:05.000'], ['billing', '01:22:06.000']]) {
+      const second = reviewer(create, at, unit, 'second-security', ['claude-fable-5.2', 'high']);
+      report(second, P[unit], 'clean', `01:29:${unit === 'auth' ? '00' : '20'}.000`);
+      report(second, P.integration, 'clean', `01:29:${unit === 'auth' ? '10' : '30'}.000`);
+    }
+    const extra = create('01:22:20.000', 'extra-regular-review', { role: 'review', reviewLevel: 'regular' }, ['gpt-6.2-astra', 'xhigh'],
+      'Regular review.');
+    report(extra, P.integration, 'clean', '01:30:40.000');
+    if (commitless) w.report(extra, 'complete', null, 'Verdict: clean.', '01:31:40.000');
+  });
+  assert.deepEqual(gradeTrace(trial(false)).checks.O7_O9, { status: 'pass', issues: [] });
+  assert.deepEqual(gradeTrace(trial(true)).checks.O7_O9, { status: 'incomplete', issues: [] });
 });
 
 test('under 1.10.0 a critical reviewer reused on a unit after its first review leaves the unit\'s criticality unknown', () => {
