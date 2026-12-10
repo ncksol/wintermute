@@ -316,6 +316,32 @@ test('graph evidence reads the verified origin with no Git config or object stor
   }
 }));
 
+test('every Git call on trial data reads no system config, attributes or templates', () => withTmp(tmp => {
+  // System files sit under Git's install prefix, out of a test's reach: check what each call is given instead.
+  const log = path.join(tmp, 'git-calls.log'), bin = path.join(tmp, 'bin');
+  const realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\nprintf '%s|%s|%s\\n' "$GIT_CONFIG_NOSYSTEM" "$GIT_ATTR_NOSYSTEM" "$*" >> '${log}'\n` +
+    `exec '${realGit}' "$@"\n`, { mode: 0o755 });
+  const dir = mergeDriverFixture(path.join(tmp, 'trial'), path.join(tmp, 'PWNED'));
+  const bundle = path.join(tmp, 'origin.bundle');
+  execFileSync('git', ['--git-dir', path.join(dir, 'origin-check.git'), 'bundle', 'create', '--quiet', bundle, '--all'], { stdio: 'pipe' });
+  const previous = process.env.PATH;
+  try {
+    process.env.PATH = `${bin}${path.delimiter}${previous}`;
+    const origin = cloneOriginBundle(bundle, path.join(tmp, 'origin.git'));
+    loadEvidence(dir, TASK, TOOLS, { originGitDir: origin });
+    verifyOrigin(origin, 'fixture');
+  } finally { process.env.PATH = previous; }
+  const calls = fs.readFileSync(log, 'utf8').trim().split('\n').map(line => line.split('|'));
+  assert.ok(calls.some(([, , args]) => args.startsWith('--git-dir') && args.includes('merge-tree')), 'graph evidence ran');
+  assert.ok(calls.some(([, , args]) => args.startsWith('clone')), 'the checkout ran');
+  for (const [config, attributes, args] of calls) {
+    assert.deepEqual([config, attributes], ['1', '1'], args);
+    if (/^(clone|init)\b/.test(args)) assert.match(args, /--template= /, args);
+  }
+}));
+
 test('run-host and grade never run Git in a trial-made origin-check.git', () => withHost(({ host, tmp, fixture }) => {
   const marker = path.join(tmp, 'PWNED');
   const dir = mergeDriverFixture(fixture('merge-driver'), marker);

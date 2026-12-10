@@ -6,8 +6,10 @@ import { spawnSync, execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 
 export const ROOT = fileURLToPath(new URL('../', import.meta.url));
-// Git on the candidate checkout reads no host config: no hooks, filters or replace refs from the host.
-const gitEnv = () => ({ PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_NO_REPLACE_OBJECTS: '1' });
+// Git on the candidate checkout reads no host config or attributes, system ones included: no hooks, filters or replace
+// refs from the host.
+const gitEnv = () => ({ PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_ATTR_NOSYSTEM: '1',
+  GIT_NO_REPLACE_OBJECTS: '1' });
 
 export function taskConfig(id) {
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id)) throw new Error('Invalid task id');
@@ -115,7 +117,8 @@ export function verifyOrigin(origin, id, options) {
       main = execFileSync('git', ['--git-dir', origin, 'rev-parse', '--verify', '--end-of-options', 'refs/heads/main^{commit}'],
         { encoding: 'utf8', stdio: 'pipe', env: gitEnv() }).trim();
     } catch { throw new Error('The origin has no refs/heads/main commit'); }
-    execFileSync('git', ['clone', '--no-local', '--branch', 'main', origin, tree], { stdio: 'pipe', timeout: 30000, env: gitEnv() });
+    // No template: a hook installed in Git's template folder would otherwise run on checkout.
+    execFileSync('git', ['clone', '--template=', '--no-local', '--branch', 'main', origin, tree], { stdio: 'pipe', timeout: 30000, env: gitEnv() });
     const sha = execFileSync('git', ['-C', tree, 'rev-parse', '--verify', '--end-of-options', 'HEAD^{commit}'], { encoding: 'utf8', env: gitEnv() }).trim();
     if (sha !== main) throw new Error('The candidate checkout is not the origin\'s refs/heads/main');
     return { sha, ...verifyTree(tree, path.join(task.dir, 'tests'), { ...options, expectedTests: task.expected_tests }) };

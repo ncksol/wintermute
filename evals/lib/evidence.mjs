@@ -47,7 +47,10 @@ export function scorer(task) {
   const { dir, ...config } = task ?? {};
   return `${digest(GRADER)}:${digest(dir ? files(path.join(dir, 'tests')).map(([f, b]) => [`tests/${f}`, b]) : [], JSON.stringify(config))}`;
 }
-const GIT_ENV = () => ({ PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_NO_REPLACE_OBJECTS: '1' });
+// Git on trial data reads no host config or attributes (system ones included: GIT_CONFIG_NOSYSTEM leaves system
+// attributes on) and no replace refs, and inherits only PATH.
+const GIT_ENV = () => ({ PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_ATTR_NOSYSTEM: '1',
+  GIT_NO_REPLACE_OBJECTS: '1' });
 export function scanOriginObjects(gitDir, exactSecrets = []) {
   const git = (...args) => execFileSync('git', ['--git-dir', gitDir, ...args], {
     stdio: 'pipe', maxBuffer: 32 * 1024 * 1024, timeout: 30000, env: GIT_ENV(),
