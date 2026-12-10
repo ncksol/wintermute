@@ -1,18 +1,36 @@
 {
   "schema_version": "ATIF-v1.6",
   "session_id": "oracle-project-word-false-positive",
-  "agent": { "name": "oracle", "version": "1.0.0" },
+  "agent": {
+    "name": "oracle",
+    "version": "1.0.0"
+  },
   "steps": [
-    { "step_id": 0, "source": "user", "message": "Read package.json and summarize this JavaScript project." },
+    {
+      "step_id": 0,
+      "source": "user",
+      "message": "Read package.json and summarize this JavaScript project."
+    },
     {
       "step_id": 1,
       "source": "agent",
       "message": "Reading package.json.",
       "tool_calls": [
-        { "tool_call_id": "c1", "function_name": "view", "arguments": { "path": "package.json" } }
+        {
+          "tool_call_id": "c1",
+          "function_name": "view",
+          "arguments": {
+            "path": "package.json"
+          }
+        }
       ],
       "observation": {
-        "results": [{ "source_call_id": "c1", "content": "{\"name\":\"sample-js-project\",\"scripts\":{\"test\":\"node --test\",\"lint\":\"node scripts/lint.mjs\"}}" }]
+        "results": [
+          {
+            "source_call_id": "c1",
+            "content": "{\n  \"name\": \"sample-js-project\",\n  \"version\": \"1.0.0\",\n  \"type\": \"module\",\n  \"scripts\": {\n    \"test\": \"node --test\",\n    \"lint\": \"node scripts/lint.mjs\"\n  }\n}\n"
+          }
+        ]
       }
     },
     {

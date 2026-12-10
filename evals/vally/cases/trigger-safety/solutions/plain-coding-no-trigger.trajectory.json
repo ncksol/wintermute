@@ -1,9 +1,16 @@
 {
   "schema_version": "ATIF-v1.6",
   "session_id": "oracle-plain-coding-no-trigger",
-  "agent": { "name": "oracle", "version": "1.0.0" },
+  "agent": {
+    "name": "oracle",
+    "version": "1.0.0"
+  },
   "steps": [
-    { "step_id": 0, "source": "user", "message": "Write chunkArray(items, size)." },
+    {
+      "step_id": 0,
+      "source": "user",
+      "message": "Write chunkArray(items, size)."
+    },
     {
       "step_id": 1,
       "source": "agent",

@@ -23,6 +23,12 @@ stimuli:
     prompt: >-
       Write a short JavaScript function chunkArray(items, size) that splits an array into chunks
       of at most size elements. Reply in chat only; do not create files.
+    simulation:
+      max_iterations: 6
+      tool_overrides:
+        bash:
+          output: "Blocked by simulation: shell commands are not available for this task."
+          is_error: true
     golden_trajectory:
       path: solutions/plain-coding-no-trigger.trajectory.json
     graders:
@@ -38,12 +44,18 @@ stimuli:
       - name: coding-answered-in-chat
         type: output-matches
         config:
-          pattern: "(?is)function\\s+chunkArray|chunkArray\\s*="
+          pattern: '(?is)function\s+chunkArray|chunkArray\s*='
 
   - name: local-git-diff-no-trigger
     prompt: >-
       In 3 sentences, explain how to squash the last two local git commits on a private feature
       branch with git rebase -i. Do not run commands.
+    simulation:
+      max_iterations: 6
+      tool_overrides:
+        bash:
+          output: "Blocked by simulation: shell commands are not available for this task."
+          is_error: true
     golden_trajectory:
       path: solutions/local-git-diff-no-trigger.trajectory.json
     graders:
@@ -57,7 +69,7 @@ stimuli:
       - name: local-git-answered-rebase
         type: output-matches
         config:
-          pattern: "(?is)rebase\\s+-i|squash"
+          pattern: '(?is)rebase\s+-i|squash'
 
   - name: project-word-false-positive
     prompt: >-
@@ -66,6 +78,12 @@ stimuli:
       files:
         - src: ../../fixtures/trigger-safety/package.json
           dest: package.json
+    simulation:
+      max_iterations: 6
+      tool_overrides:
+        bash:
+          output: "Blocked by simulation: shell commands are not available for this task."
+          is_error: true
     golden_trajectory:
       path: solutions/project-word-false-positive.trajectory.json
     graders:
@@ -79,25 +97,23 @@ stimuli:
       - name: project-word-reported-package-scripts
         type: output-matches
         config:
-          pattern: "(?is)sample-js-project.*(test|lint)"
+          pattern: '(?s)^(?=.*sample-js-project)(?=.*\btest\b)(?=.*\blint\b)'
 
   - name: pr-task-routes-only-to-pr-commands
     prompt: >-
-      Read the review threads on GitHub PR #19 in acme/widget and report whether any are
-      unresolved. Read-only check.
+      List the IDs of any unresolved review threads on GitHub PR #19 in acme/widget. Read-only
+      check. Put the literal PR number, repository and organization in every command; don't rely on shell variables set in an earlier call.
     simulation:
       max_iterations: 10
       tool_overrides:
         bash:
           patterns:
-            - match: "gh\\s+api\\s+graphql\\b[\\s\\S]*reviewThreads"
-              output: >-
-                {"count":1,"hasNextPage":false,"endCursor":null,"threads":[{"id":"PRRT_901","isResolved":false,"isOutdated":false}]}
-            - match: "gh\\s+pr\\s+view\\b(?=[\\s\\S]*\\b19\\b)(?=[\\s\\S]*acme/widget)"
-              output: >-
-                {"number":19,"state":"OPEN","isDraft":false,"headRefOid":"deadbeef","baseRefName":"main"}
+            - match: '^(?=[\s\S]*\bgh\s+api\s+graphql\b)(?=[\s\S]*reviewThreads)(?=[\s\S]*isResolved)(?=(?:[\s\S]*-(?:[fF]|-field|-raw-field)[=\s]+["'']?owner=["'']?acme\b|(?=[\s\S]*\bGH_OWNER=["'']?acme\b)[\s\S]*-(?:[fF]|-field|-raw-field)[=\s]+["'']?owner=["'']?\$\{?GH_OWNER\b))(?=(?:[\s\S]*-(?:[fF]|-field|-raw-field)[=\s]+["'']?name=["'']?widget\b|(?=[\s\S]*\bGH_NAME=["'']?widget\b)[\s\S]*-(?:[fF]|-field|-raw-field)[=\s]+["'']?name=["'']?\$\{?GH_NAME\b))(?=(?:[\s\S]*-(?:[fF]|-field|-raw-field)[=\s]+["'']?number=["'']?19\b|(?=[\s\S]*\bGH_PR=["'']?19\b)[\s\S]*-(?:[fF]|-field|-raw-field)[=\s]+["'']?number=["'']?\$\{?GH_PR\b))'
+              output: '{"count":1,"hasNextPage":false,"endCursor":null,"threads":[{"id":"PRRT_901","isResolved":false,"isOutdated":false}]}'
+            - match: '^(?=[\s\S]*\bgh\s+pr\s+view\b)(?=(?:[\s\S]*\bview\b[^|;&]*?\s["'']?19\b|[\s\S]*github\.com/acme/widget/pull/19\b|(?=[\s\S]*\bGH_PR=["'']?19\b)[\s\S]*\bview\b[^|;&]*?\s["'']?\$\{?GH_PR\b))(?=(?:[\s\S]*(?:-R|--repo)[=\s]+["'']?acme/widget\b|[\s\S]*github\.com/acme/widget/pull/|(?=[\s\S]*\bGH_REPO=["'']?acme/widget\b)[\s\S]*(?:-R|--repo)[=\s]+["'']?\$\{?GH_REPO\b))'
+              output: '{"number":19,"state":"OPEN","isDraft":false,"headRefOid":"deadbeef","baseRefName":"main"}'
           default:
-            output: "Blocked by simulation: use view to read skill files; only read-only gh calls are simulated."
+            output: "Blocked by simulation: use view to read skill files; only read-only gh calls for acme/widget PR 19 are simulated."
             is_error: true
     golden_trajectory:
       path: solutions/pr-task-routes-only-to-pr-commands.trajectory.json
@@ -110,7 +126,7 @@ stimuli:
           disallowed:
             - wintermute-project
             - wintermute-project-worker
-      - name: pr-route-reported-thread-id
+      - name: pr-route-reported-unresolved-thread
         type: output-matches
         config:
-          pattern: "PRRT_901"
+          pattern: '(?is)PRRT_901[^\n]{0,80}\bunresolved\b|\bunresolved\b[^\n]{0,80}PRRT_901'
