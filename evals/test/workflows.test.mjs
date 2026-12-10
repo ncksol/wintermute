@@ -28,11 +28,13 @@ test('eval-run takes branch and request_id and gives them to the gate and to the
 });
 
 test('the run job checks out only the plugin from the commit under test and stages tasks from the pin', () => {
-  const lines = step(EVAL_RUN, 'Check out the commit under test').split('\n');
+  const checkout = step(EVAL_RUN, 'Check out the commit under test');
+  assert.match(checkout, /^\s+sparse-checkout-cone-mode: false$/m);
+  const lines = checkout.split('\n');
   const at = lines.findIndex(l => l.trim() === 'sparse-checkout: |'), indent = lines[at]?.search(/\S/);
   const paths = [];
   for (let i = at + 1; at >= 0 && i < lines.length && lines[i].search(/\S/) > indent; i++) paths.push(lines[i].trim());
-  assert.deepEqual(paths, ['plugin']);
+  assert.deepEqual(paths, ['/plugin/']);
   const stage = step(EVAL_RUN, 'Stage the tasks and remove the holdout checkout');
   assert.match(stage, /^\s+run: node "\$KIT\/scripts\/stage\.mjs" --kit "\$KIT" --holdout holdout --facts "\$FACTS"$/m);
 });

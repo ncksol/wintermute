@@ -318,8 +318,9 @@ How the requester reads `status` when there is no comment:
   `branch`, `requestId` and `kit`.
 - Kit comparison: the report job fetches the tested `sha` with
   `git fetch --depth 1` (no checkout) and diffs it against the pin over the
-  paths the run takes from the pin: `evals/` without `evals/test/` and
-  Markdown files outside `evals/tasks/`, plus `.github/workflows/eval-run.yml`.
+  pinned kit paths: `evals/` except `evals/test/` and `evals/README.md`,
+  plus `.github/workflows/eval-run.yml`. Harness and task Markdown count
+  because trials use them as inputs.
   The result (`same`, `differs` or `unknown` when the fetch fails) is stored in
   `run.json`, so the comment step renders it. `differs` adds a row: "this run
   used the pin's eval kit and tasks, not the tested commit's". A failed fetch
@@ -426,7 +427,8 @@ that section.
 - The relay refuses rather than queues when the holdout is busy; relay requests
   themselves queue (`queue: max`).
 - `status` reports per-job outcomes, not log text.
-- The kit comparison covers host code only and never blocks the report.
+- The kit comparison covers the pinned kit, including task and harness inputs,
+  and never blocks the report.
 - Agents keep the relay PAT in the macOS Keychain.
 - Existing `pr` support stays, for the user's manual dispatches.
 - Task inputs come from the pin for manual runs too, not only relayed ones.

@@ -3,10 +3,10 @@ import { PATTERNS } from './eval-run-codes.mjs';
 import { REPO_URL } from './gate.mjs';
 
 // A run takes its workflow, eval code and task inputs from the pin, and only the plugin from the tested commit.
-// Exclude unit tests and docs, but keep a task's own Markdown: it is an input.
+// Exclude only unit tests and the eval README; harness and task Markdown can be run inputs.
 export function kitPaths(names) {
   return names.filter(name => name === '.github/workflows/eval-run.yml' || (name.startsWith('evals/') &&
-    !name.startsWith('evals/test/') && (!name.endsWith('.md') || name.startsWith('evals/tasks/'))));
+    !name.startsWith('evals/test/') && name !== 'evals/README.md'));
 }
 
 // Fetch the tested commit anonymously without checking it out. A comparison failure never stops the report.
