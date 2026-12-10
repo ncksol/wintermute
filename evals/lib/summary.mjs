@@ -2,8 +2,10 @@ import { ACCOUNT_ID, describeGate } from './account.mjs';
 
 const yes = v => v === true ? 'yes' : v === false ? 'no' : 'not reported';
 // Every value from the trial goes through cell() before it is printed: a table cell with no line break, pipe or
-// backtick, so no trial text can start a line of the job log or step summary (where `::` starts a workflow command).
-export const cell = v => String(v ?? 'none').replace(/[|`\s]+/g, ' ').trim().slice(0, 200) || 'none';
+// backtick, so no trial text can start a line of the job log or step summary. The Actions runner also reads a
+// workflow command from `::` at a line's start and from `##[` anywhere in a line, so a space breaks up both.
+export const cell = v => String(v ?? 'none').replace(/[|`\s]+/g, ' ').slice(0, 200)
+  .replace(/##\[/g, '## [').replace(/:(?=:)/g, ': ').trim() || 'none';
 const short = id => cell(id).slice(0, 8);
 const fixed = (v, digits) => typeof v === 'number' ? v.toFixed(digits) : cell(v);
 
