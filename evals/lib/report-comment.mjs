@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { CHECK_NAMES, PATTERNS } from './eval-run-codes.mjs';
+import { CHECK_NAMES, KIT_STATES, PATTERNS } from './eval-run-codes.mjs';
 import { REPO } from './gate.mjs';
 import { matches, rejectedContext, validTarget } from './report-schema.mjs';
 
@@ -16,15 +16,23 @@ function runLink(run, env) {
   return `https://github.com/alan-purring/wintermute-holdout/actions/runs/${run.runId}/attempts/${run.runAttempt}`;
 }
 
+const marker = (runId, runAttempt, requestId) =>
+  `<!-- wintermute-eval run=${runId} attempt=${runAttempt} request=${requestId ?? '-'} -->`;
+const KIT_DIFFERS = "`differs`: this run used the pin's eval kit and tasks, not the tested commit's";
+const kitRow = kit => kit === 'differs' ? KIT_DIFFERS : code(KIT_STATES.includes(kit) ? kit : 'unknown');
+
 export function renderComment(run, published, env) {
   const { inputs } = run.gate;
-  const lines = [`<!-- wintermute-eval run=${run.runId} attempt=${run.runAttempt} -->`,
+  const lines = [marker(run.runId, run.runAttempt, inputs.requestId),
     `### Wintermute eval: ${code(run.outcome)}`, '', '| Field | Value |', '| --- | --- |'];
   const field = (label, text) => lines.push(`| ${label} | ${text} |`);
   field('Mode', code(inputs.mode));
   field('Input SHA', code(inputs.sha));
   field('PR', code(inputs.pr));
+  field('Branch', code(inputs.branch));
+  field('Request', code(inputs.requestId));
   field('Pin SHA', code(run.pinSha));
+  field('Kit', kitRow(run.kit));
   field('Holdout SHA', code(run.holdoutSha));
   field('Hidden digest', code(run.hiddenDigest));
   field('Image', code(run.image?.digest));
@@ -66,8 +74,9 @@ export function renderComment(run, published, env) {
 
 export function prepareRejection({ out, env }) {
   const r = rejectedContext(env);
-  const body = [`<!-- wintermute-eval run=${r.runId} attempt=${r.runAttempt} -->`, `### Wintermute eval: ${code(r.code)}`,
+  const body = [marker(r.runId, r.runAttempt, r.requestId), `### Wintermute eval: ${code(r.code)}`,
     '', '| Field | Value |', '| --- | --- |', `| Input SHA | ${code(r.inputSha)} |`, `| PR | ${code(r.pr)} |`,
+    `| Branch | ${code(r.branch)} |`, `| Request | ${code(r.requestId)} |`,
     `| Pin SHA | ${code(r.pinSha)} |`, `| Run | ${runLink(r, env)} |`, ''].join('\n');
   fs.mkdirSync(out, { recursive: true });
   fs.writeFileSync(path.join(out, 'rejection.json'), JSON.stringify(r, null, 2) + '\n');

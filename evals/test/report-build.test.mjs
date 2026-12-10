@@ -229,3 +229,29 @@ test('comparison verifies the newest numeric promotion byte-for-byte before usin
   assert.equal(comparison.code, 'not_comparable');
   assert.equal(comparison.reason, 'keys_mismatch');
 });
+
+test('the run record carries the branch, the request and the kit comparison; a branch run is never a baseline', t => {
+  const f = scratch(t);
+  tasks.forEach(task => f.put(record(task, 2, true)));
+  const g = gate({ branch: 'feature/x', requestId: 'req-0001-abc', baseline: true });
+  // Even with every main proof, a named branch other than main is not a baseline.
+  g.sha = { onMain: true, pr: null, branch: 'feature/x' };
+  buildReport({ ...f, env: { ...environment(g), EVAL_KIT: 'differs' }, candidateBytes: noGit });
+  const run = json(f, 'run.json');
+  assert.equal(run.schema, 'wintermute-eval/run@2');
+  assert.equal(run.kit, 'differs');
+  assert.equal(run.baseline, 'baseline_incomplete');
+  assert.equal(run.gate.inputs.branch, 'feature/x');
+  const text = comment(run);
+  assert.match(text, new RegExp(`^<!-- wintermute-eval run=${runId} attempt=2 request=req-0001-abc -->$`, 'm'));
+  assert.match(text, /\| Branch \| `feature\/x` \|/);
+  assert.match(text, /\| Request \| `req-0001-abc` \|/);
+  assert.match(text, /\| Kit \| `differs`: this run used the pin's eval kit and tasks, not the tested commit's \|/);
+  for (const value of [undefined, '', 'bogus', 'same\n']) {
+    buildReport({ ...f, env: { ...environment(gate()), EVAL_KIT: value }, candidateBytes: noGit });
+    const plain = json(f, 'run.json');
+    assert.equal(plain.kit, 'unknown', JSON.stringify(value));
+    assert.match(comment(plain), / request=- -->/);
+    assert.match(comment(plain), /\| Kit \| `unknown` \|/);
+  }
+});
