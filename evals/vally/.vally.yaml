@@ -1,0 +1,40 @@
+paths:
+  skills:
+    - ../../plugin/skills
+  evals:
+    - cases
+  results: vally-results
+
+suites:
+  ci:
+    description: Blocking regression checks for calibrated stimuli
+    evals:
+      - cases/*/eval.yaml
+    filter:
+      gate: ci
+  pr-commands:
+    description: PR command selection, reporting, and permission rules
+    evals:
+      - cases/pr-commands/eval.yaml
+  project-guards:
+    description: Project coordinator and worker activation guards
+    evals:
+      - cases/project-guards/eval.yaml
+  trigger-safety:
+    description: Cross-skill negative triggers and PR routing
+    evals:
+      - cases/trigger-safety/eval.yaml
+  peon-rules:
+    description: Single-session checks against the wintermute-peon prompt
+    evals:
+      - cases/peon-rules/eval.yaml
+  skills-only:
+    description: All skill checks, excluding the peon prompt
+    evals:
+      - cases/pr-commands/eval.yaml
+      - cases/project-guards/eval.yaml
+      - cases/trigger-safety/eval.yaml
+  all:
+    description: All regression checks, including quarantined stimuli
+    evals:
+      - cases/*/eval.yaml
