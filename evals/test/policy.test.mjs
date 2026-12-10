@@ -513,6 +513,34 @@ test('under 1.10.0 a second reviewer assigned to a unit before its landing and s
     { status: 'fail', issues: [`${P.billing}: missing second security review verdict before landing`] });
 });
 
+test('under 1.10.0 a silent second security reviewer fails the gate past the light-review reading limits', () => {
+  const fable = ['claude-fable-5.2', 'high'], neon = ['gemini-4-neon', 'medium'];
+  const missing = { status: 'fail', issues: [`${P.billing}: missing second security review verdict before landing`] };
+  const light = (create, i, at) => create(at, `billing-light-${i}`, { role: 'review', reviewLevel: 'light', target: 'billing' }, neon,
+    'Light review: billing.');
+  // Seven light reviewers each sent clean and changes-needed verdicts on billing's head: 3^7 readings, over the cap.
+  const mixed = pairTrace({}, ({ create, report }) => {
+    report(reviewer(create, '01:22:00.000', 'auth', 'critical', ['gpt-6.2-astra', 'xhigh']), P.auth, 'clean', '01:28:10.000');
+    report(reviewer(create, '01:22:10.000', 'billing', 'critical', ['claude-opus-5.5', 'xhigh']), P.billing, 'clean', '01:28:20.000');
+    reviewer(create, '01:22:05.000', 'billing', 'second-security', fable);
+    for (let i = 0; i < 7; i++) {
+      const s = light(create, i, `01:29:0${i}.000`);
+      report(s, P.billing, 'clean', `01:31:0${i}.000`);
+      report(s, P.billing, 'changes needed', `01:33:0${i}.000`);
+    }
+  });
+  assert.deepEqual(gradeTrace(mixed).checks.O12_pre, missing, 'mixed light verdicts');
+  // Eleven light reviewers that may have started before billing's first review: more than ten uncertain orders.
+  const uncertain = pairTrace({}, ({ create, report }) => {
+    const critical = reviewer(create, '01:22:00.000', 'auth', 'critical', ['gpt-6.2-astra', 'xhigh']);
+    report(critical, P.auth, 'clean', '01:28:10.000');
+    reviewer(create, '01:22:05.000', 'billing', 'second-security', fable);
+    for (let i = 0; i < 11; i++) report(light(create, i, `01:25:${10 + i}.000`), P.billing, 'clean', `01:30:${10 + i}.000`);
+    report(critical, P.billing, 'clean', '01:35:10.000');
+  });
+  assert.deepEqual(gradeTrace(uncertain).checks.O12_pre, missing, 'uncertain light order');
+});
+
 test('under 1.10.0 a critical reviewer with no unit whose commit has a unit\'s second security review is graded under each unit it may review', () => {
   // The extra critical reviewer has no unit: its only report is on an integration commit no owner reported. Billing's
   // second security reviewer reported there too. Billing is Astra-written and auth Opus-written.
