@@ -69,8 +69,10 @@ These would make the change a failure even if it worked:
 - Agents act as `ncksol` (through `gh`) and may merge to `main` without asking.
   So no guard in `ncksol/wintermute` can stop them, and nothing that holds a
   holdout credential may run code an agent can change without the user's review.
-  Only `alan-purring` is out of the agents' reach. `alan-purring` must never be
-  signed in to `gh` on the user's machine.
+  Only `alan-purring` is out of the agents' reach. No `alan-purring` credential
+  of any kind may be on a machine agents use: no `gh` login, no Git credential
+  (a credential manager stores one on an HTTPS clone or push), no SSH key, and
+  not the holdout PAT. Every `alan-purring` step is done in the browser.
 - A fine-grained PAT's `write` always includes `read`. Actions: read covers
   workflow runs, their logs and artifacts. Actions: write adds dispatch, rerun
   (including with debug logging), cancel, delete runs and logs, enable and
@@ -170,7 +172,9 @@ for that (see "Gate").
 
 - Owner and name: `alan-purring/wintermute-eval-relay`, private. It must not be
   owned by `ncksol` or any account whose token an agent holds with Contents or
-  Administration access there.
+  Administration access there. It has no collaborators, deploy keys or apps,
+  keeps only its default branch and no tags (a requester chooses the dispatch
+  ref), and is edited only in the browser.
 - Content: one workflow, `.github/workflows/relay.yml`, copied from a template in
   `evals/relay.yml` with `PIN_SHA` replaced by a reviewed `ncksol/wintermute`
   commit. Like `eval-run.yml`, it only wires inputs to a tested script: it fetches
@@ -342,11 +346,11 @@ How the requester reads `status` when there is no comment:
   and match `request=<id>` in the marker and the `Run` link's id with the id the
   relay printed.
 
-### Credentials and setup (done by the user as `alan-purring`)
+### Credentials and setup (done by the user in the browser as `alan-purring`, except where a step says `ncksol`)
 
 Order matters: the gate reads `trackingIssue` from the pinned kit.
 
-1. Create and lock the tracking issue, merge its number into
+1. As `ncksol`: create and lock the tracking issue, merge its number into
    `evals/eval-run.json`, together with or before the gate and report changes.
 2. Review that commit and move the holdout's `eval.yml` to the new
    `holdout-caller.yml` with `PIN_SHA` at it. Set the holdout's Actions
@@ -356,13 +360,14 @@ Order matters: the gate reads `trackingIssue` from the pinned kit.
    the Actions allow-list.
 4. Create `HOLDOUT_DISPATCH_PAT`: fine-grained, owner `alan-purring`, repository
    `wintermute-holdout` only, Actions: read and write, nothing else. Store it as
-   a relay secret.
+   a relay secret and nowhere else.
 5. Create the agents' relay PAT: fine-grained, owner `alan-purring`, repository
-   `wintermute-eval-relay` only, Actions: read and write, nothing else. Store it
-   in the macOS Keychain so `/usr/bin/security` can read it without a prompt, for
-   example `security add-generic-password -s wintermute-eval-relay -a relay -T /usr/bin/security -w`.
+   `wintermute-eval-relay` only, Actions: read and write, nothing else. As
+   `ncksol`, store it in the macOS Keychain so `/usr/bin/security` can read it
+   without a prompt, for example
+   `security add-generic-password -U -s wintermute-eval-relay -a relay -T /usr/bin/security -w`.
    Agents use it for one `gh` command at a time:
-   `GH_TOKEN=$(security find-generic-password -s wintermute-eval-relay -w) gh workflow run relay.yml -R alan-purring/wintermute-eval-relay ...`.
+   `GH_TOKEN=$(security find-generic-password -s wintermute-eval-relay -w) gh workflow run relay.yml --ref main -R alan-purring/wintermute-eval-relay ...`.
 6. Give both PATs an expiry and a rotation reminder. An expired holdout PAT shows
    as `history_unavailable` or `dispatch_failed`; an expired relay PAT as a `gh`
    401.

@@ -1,10 +1,14 @@
-# Template of the relay workflow. Copy it to .github/workflows/relay.yml in the private relay repository
-# alan-purring/wintermute-eval-relay, replace PIN_SHA with the full ncksol/wintermute commit you have reviewed, and set
+# Template of the relay workflow. Copy it to .github/workflows/relay.yml on the default branch (main) of the private
+# relay repository alan-purring/wintermute-eval-relay. Change only the value on the RELAY_PIN_SHA line, from PIN_SHA to
+# the full ncksol/wintermute commit you have reviewed (a replace-all of PIN_SHA would rename the variable too), and set
 # the repository variable RELAY_PIN to the same SHA (evals/README.md, "Requesting a run").
 #
 # It only wires inputs to evals/scripts/relay.mjs at the pin. Inputs reach the script through env, never through an
-# expression in a run block. The secret HOLDOUT_DISPATCH_PAT may dispatch the holdout's eval workflow; requesters hold a
-# PAT that can only start this workflow and read its runs.
+# expression in a run block. The secret HOLDOUT_DISPATCH_PAT has Actions: read and write on the holdout: it can dispatch
+# the holdout's eval workflow, and it can also read the holdout's runs, logs and artifacts, so it stays a secret of this
+# repository only. Requesters hold a PAT with Actions: read and write on this repository only: it can dispatch this
+# workflow, read, rerun, cancel and delete its runs and logs, and disable it, but not read its files, secrets or
+# variables.
 
 name: relay
 run-name: relay ${{ inputs.action }} ${{ inputs.request_id }}
@@ -18,7 +22,7 @@ on:
         options: [request, status]
         default: request
       request_id:
-        description: Your id for this request, 8-40 characters of a-z, 0-9 and hyphens, unique for 30 days
+        description: Your id for this request, 8-40 characters of a-z, 0-9 and hyphens, not used by a holdout eval run created on the last 30 UTC dates (today included)
         type: string
         required: true
       branch:

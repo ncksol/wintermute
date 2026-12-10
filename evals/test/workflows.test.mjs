@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { CALLER_RUN_NAME, formatTitle, parseTitle } from '../lib/relay.mjs';
 
@@ -109,10 +110,50 @@ test('the relay template passes inputs through env only, holds one secret and ch
   assert.match(RELAY, /\n    permissions: \{\}\n/);
   assert.match(RELAY, /\n  cancel-in-progress: false\n  queue: max\n/);
   assert.match(RELAY, /\n      RELAY_PIN_SHA: PIN_SHA\n/);
-  assert.equal(RELAY.indexOf('      - name: '), RELAY.indexOf('      - name: Check the pin is the current one'));
   assert.match(step(RELAY, 'Check the pin is the current one'), /CURRENT: \$\{\{ vars\.RELAY_PIN \}\}/);
   const setupNode = text => text.match(/uses: actions\/setup-node@([0-9a-f]{40})/)?.[1];
   assert.ok(setupNode(RELAY));
   assert.equal(setupNode(RELAY), setupNode(EVAL_RUN), 'the same pinned setup-node as eval-run');
   assert.doesNotMatch(RELAY, /uses: (?!actions\/)/, 'GitHub-authored actions only');
+});
+
+// The relay job's steps, in order: the first line of each, at the steps list's indent.
+function relaySteps() {
+  const lines = RELAY.split('\n'), at = lines.indexOf('    steps:');
+  assert.ok(at >= 0, 'the relay job has steps');
+  return lines.slice(at + 1).filter(line => /^ {6}- /.test(line)).map(line => line.trim());
+}
+
+// The shell script of a step's block `run: |`, dedented, as the runner gets it.
+function shellOf(text, name) {
+  const [head, ...body] = runLines(step(text, name));
+  assert.equal(head, '|', `${name} has a block run`);
+  const indent = Math.min(...body.filter(l => l.trim()).map(l => l.search(/\S/)));
+  return body.map(l => l.slice(indent)).join('\n');
+}
+
+test('the relay checks the pin before anything else and runs only at RELAY_PIN', () => {
+  assert.deepEqual(relaySteps().slice(0, 2),
+    ['- name: Check the pin is the current one', '- name: Fetch the pinned kit without a token']);
+  const script = shellOf(RELAY, 'Check the pin is the current one');
+  const run = env => spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script],
+    { env: { PATH: process.env.PATH, ...env }, encoding: 'utf8' }).status;
+  const pin = '0123456789abcdef0123456789abcdef01234567';
+  assert.equal(run({ RELAY_PIN_SHA: pin, CURRENT: pin }), 0, 'the current pin');
+  assert.notEqual(run({ RELAY_PIN_SHA: pin, CURRENT: 'fedcba9876543210fedcba9876543210fedcba98' }), 0, 'a stale pin');
+  assert.notEqual(run({ RELAY_PIN_SHA: pin, CURRENT: '' }), 0, 'RELAY_PIN empty');
+  assert.notEqual(run({ RELAY_PIN_SHA: pin }), 0, 'RELAY_PIN missing');
+  assert.notEqual(run({ RELAY_PIN_SHA: 'PIN_SHA', CURRENT: 'PIN_SHA' }), 0, 'the template not filled in');
+  assert.notEqual(run({ RELAY_PIN_SHA: pin.toUpperCase(), CURRENT: pin.toUpperCase() }), 0, 'not a lowercase full SHA');
+});
+
+test('the relay fetches its kit anonymously and checks it is the pin', () => {
+  const fetch = step(RELAY, 'Fetch the pinned kit without a token');
+  assert.doesNotMatch(fetch.split('\n').slice(1).join('\n'), /env:|token|secrets|GH_|\$\{\{|@github\.com/);
+  assert.match(fetch, /^ +git -C kit fetch -q --depth 1 --no-tags https:\/\/github\.com\/ncksol\/wintermute\.git "\$RELAY_PIN_SHA"$/m);
+  assert.match(fetch, /^ +\[\[ "\$\(git -C kit rev-parse HEAD\)" == "\$RELAY_PIN_SHA" \]\]$/m);
+  assert.doesNotMatch(RELAY, /actions\/checkout/, 'no checkout action, which would use a token');
+  assert.match(RELAY, /uses: actions\/setup-node@[0-9a-f]{40} # v[\d.]+\n {8}with:\n {10}node-version: [\d.]+\n {10}token: ''\n/);
+  assert.deepEqual(relaySteps().slice(2), ['- uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0',
+    '- name: Relay']);
 });
