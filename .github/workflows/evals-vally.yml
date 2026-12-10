@@ -66,7 +66,7 @@ jobs:
 
   eval-lint:
     if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -84,7 +84,7 @@ jobs:
   eval-run:
     needs: [validate, eval-lint]
     if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read
@@ -110,14 +110,15 @@ jobs:
   eval-report:
     needs: [eval-lint, eval-run]
     if: always() && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       actions: read
       contents: read
       pull-requests: write
     concurrency:
-      group: evals-vally-report-${{ github.workflow_ref }}
+      # github/evals-action requires this exact group to serialize PR comment updates.
+      group: evals-${{ github.workflow_ref }}
       cancel-in-progress: false
     steps:
       - uses: github/evals-action@4c44624fb32c72885e55c92d3eda3d557fb04ec2 # v0.2.5

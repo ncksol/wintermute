@@ -35,11 +35,13 @@ suites:
     evals:
       - cases/peon-rules/eval.yaml
   skills-only:
-    description: All skill checks, excluding the peon prompt
+    description: Blocking skill checks, excluding the peon prompt
     evals:
       - cases/pr-commands/eval.yaml
       - cases/project-guards/eval.yaml
       - cases/trigger-safety/eval.yaml
+    filter:
+      gate: ci
   all:
     description: All regression checks, including quarantined stimuli
     evals:

@@ -81,6 +81,6 @@ The grader encodes the rules of each plugin release (`RELEASES` and `KNOWN_REFS`
   npm test && npm run lint && npm run oracle && npm run matrix:dry-run
   ```
 
-  The `evals-vally` workflow runs the same checks on every matching PR, forks included, with a read-only token and no secrets. On same-repo PRs and manual runs it also runs the live `ci` suite with the workflow's `GITHUB_TOKEN`.
+  The `evals-vally` workflow runs the same checks on every matching PR, forks included, with a read-only token and no secrets. On same-repo PRs it also runs the live `ci` suite, and on manual runs the selected suite (default `ci`), with the workflow's `GITHUB_TOKEN`.
 - To release, merge the version bump and CHANGELOG entry to `main`, then run `npm run release:publish -- --dry-run` and `npm run release:publish` from `plugin/` on a clean `main` at `origin/main`. The marketplace follows `main`.
 - Commits follow the user's global policy: no `Co-authored-by` trailers.

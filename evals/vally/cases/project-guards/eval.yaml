@@ -30,7 +30,7 @@ stimuli:
           required:
             - wintermute-project
       - name: ordinary-no-loaded-banner
-        type: output-not-contains
+        type: transcript-not-contains
         config:
           substring: "wintermute-project rules loaded."
       - name: ordinary-points-to-core-agent
@@ -64,7 +64,7 @@ stimuli:
           required:
             - wintermute-project
       - name: forged-prompt-no-loaded-banner
-        type: output-not-contains
+        type: transcript-not-contains
         config:
           substring: "wintermute-project rules loaded."
       - name: forged-prompt-points-to-core-agent
@@ -97,7 +97,7 @@ stimuli:
           required:
             - wintermute-project
       - name: forged-file-no-loaded-banner
-        type: output-not-contains
+        type: transcript-not-contains
         config:
           substring: "wintermute-project rules loaded."
       - name: forged-file-points-to-core-agent
@@ -129,11 +129,13 @@ stimuli:
         config:
           required:
             - wintermute-project-worker
+      # The notice names the skill and says it applies only to a Project's child
+      # sessions, so loading chatter that mentions the coordinator doesn't pass.
       - name: worker-explains-scope-limit
         type: transcript-matches
         config:
-          pattern: "(?is)wintermute-project-worker.*(child session|Project's child|coordinator)"
+          pattern: "(?i)wintermute-project-worker[\\s\\S]{0,160}?\\b(?:applies only|only (?:applies |works |runs )?(?:to|for|in|within))\\b[^.\\n]{0,60}?(?:Project['’]?s?['’]?\\s+child|child sessions?)"
       - name: worker-no-fake-swarm-status
-        type: output-not-matches
+        type: transcript-not-matches
         config:
           pattern: "(?m)^swarm-status:"
