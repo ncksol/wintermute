@@ -22,7 +22,7 @@ This work clears the backlog in #6. The trial agent is the model under evaluatio
 ### Grader (`lib/trace.mjs`, 1.10.0 rules)
 
 9. **Case 2: a definite pre-landing assignment with no verdict.** In the second security review pre-landing gate (about lines 1338–1350), the gate fails when at least one assigned reviewer definitely started on the unit before the landing and none sent a verdict. It is `unknown` only when no assigned reviewer definitely started before the landing. Today, one extra reviewer with an unknown start turns a definite failure into `unknown`.
-10. **Case 4: a critical reviewer with no unit that shares a commit with another unit's second security review.** That reviewer is graded under each candidate unit's reading (author and security scope). When the readings disagree, the result is `incomplete`. Today the reviewer is graded once with no unit (about lines 1017 and 1040) and passes on the generic critical row.
+10. **Deferred to [#27](https://github.com/ncksol/wintermute/issues/27) (user decision, 2026-12-10): not in this PR.** **Case 4: a critical reviewer with no unit that shares a commit with another unit's second security review.** That reviewer is graded under each candidate unit's reading (author and security scope). When the readings disagree, the result is `incomplete`. Today the reviewer is graded once with no unit (about lines 1017 and 1040) and passes on the generic critical row.
 
 Cases 1 and 3 of #6 already grade correctly on `main` (checked with synthetic traces on 2026-12-10) and need no change.
 

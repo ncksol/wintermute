@@ -1303,13 +1303,13 @@ second reviewer sent a verdict before a landing, one that definitely started on
 the unit before the landing fails the gate, whatever the others or the unit's
 own review did, and no limit on the readings of light reviews changes that; the
 gate is incomplete only when every one may have started on the unit after the
-landing. A critical or regular reviewer with no unit at all, whose report shares
-a commit with a second security review, may have done each completed job, with a
-commit or not, on a different unit, and been that unit's security review: every
-way to give its reports units is graded, with each unit's author and the scope
-its reports there show (a report with no commit shows none). A grade the same for
-every unit and scope stands however many reports there are; otherwise readings
-that disagree, or more than 4,096 distinct unit states, are incomplete.
+landing. Known limit under 1.10.0: a critical or regular reviewer with no
+attributable unit, whose report shares a commit with another unit's second
+security review, is graded once with no unit, against its own critical or
+regular row, though as that unit's security review it might fail. Core labelling
+every reviewer with its unit and tier row
+([#27](https://github.com/ncksol/wintermute/issues/27)) is to replace this
+inference.
 Unknown roles, verdicts or ambiguous exceptions remain incomplete, not
 validated violations. Delegation and the other invariants are judged only once
 a prompt reached the root session (its `user.message`, the driver's recorded
