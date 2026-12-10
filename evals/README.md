@@ -330,7 +330,11 @@ move the pin, read the hand-off (the new `main` SHA, the PRs since the old pin,
 and `git diff --name-only <old> <new> -- .github/workflows evals`),
 then edit `PIN_SHA` in the browser. To test eval-kit changes before they
 merge, pin the head of their branch or PR after reading its diff, and pin
-`main` again after it merges.
+`main` again after it merges. When a change alters what a task asks for or how
+it behaves, review and update the holdout's hidden tests and solution for
+that task together with the pin: the hidden files must match the pinned task
+versions. An oracle that still passes on the old seed and reference doesn't
+show that the hidden tests cover a new requirement.
 
 ### Jobs and endings
 
@@ -607,11 +611,14 @@ GH_TOKEN=$(security find-generic-password -s wintermute-eval-relay -w) \
 - `branch`: a branch of `ncksol/wintermute` whose name is a valid Git branch
   name of at most 80 characters of `A-Za-z0-9._/-`, starts with a letter or
   digit and isn't `HEAD` (`PATTERNS.branch` in `lib/eval-run-codes.mjs`).
-  Leave out `-f branch=...` for `main`. The relay evaluates the branch's head
-  at the moment of the request. For a branch other than `main`, don't push to,
-  rebase or delete it until the report appears: each trial job checks its head
-  again. A commit on `main` is checked by ancestry, so pushes to `main` don't
-  affect the run.
+  Leave out `-f branch=...` for `main`. The relay resolves the branch's head
+  when the relay job runs, not when you make the request. Requests queue, so a
+  push between your request and the relay job changes which commit is tested.
+  Compare the `sha:` line the relay prints, and the report's `Input SHA`, with
+  the commit you meant to test. After the relay job has run, pushes to `main`
+  are harmless: a commit on `main` is checked by ancestry. For a branch other
+  than `main`, don't push to, rebase or delete it until the report appears:
+  each trial job checks its head again.
 - `mode`: `check` (the infrastructure checks, no model calls) or `trials`.
   `tasks`: as for `eval-run`, 1 to 10 comma-separated task ids. `trials`: 1 to
   5 per task. The defaults are `check`, `smoke` and 1.
@@ -667,7 +674,10 @@ gh api "repos/ncksol/wintermute/issues/<N>/comments?since=<request time, ISO 860
 
 Check that the comment's `Run` link
 (`https://github.com/alan-purring/wintermute-holdout/actions/runs/<run>/attempts/<n>`)
-and its `run=` marker carry the run id the relay printed. Trial jobs run one at
+and its `run=` marker carry the run id the relay printed, and that its
+`Input SHA` is the commit you meant to test. A rerun of the holdout run posts
+one comment per attempt, and all of them match `request=` and `run=`. If
+several match, use the one with the highest `attempt=`. Trial jobs run one at
 a time, and each trial can use up to 45 minutes. The comment is a convenience:
 anything that can post as `ncksol` can post a look-alike. The holdout's
 `results` branch, which only the user can read, is the record.
@@ -701,6 +711,7 @@ them apart.
 
 | Jobs | Possible causes |
 | --- | --- |
+| no `job:` lines, `conclusion: startup_failure` | the holdout's caller workflow didn't start, for example because its `PIN_SHA` and its inputs don't match the pinned `eval-run.yml`; tell the user |
 | `gate` failed, nothing else ran | the pin wasn't proven or the gate errored |
 | `reject` failed | its pin check failed, the comment PAT failed, or there is no comment target: `trackingIssue` is `null` or unreadable at the pin, so the post step logs `no_target` and only the last step fails |
 | `report` failed | its pin check failed (a pinned branch moved), the report build failed, or the comment PAT failed |

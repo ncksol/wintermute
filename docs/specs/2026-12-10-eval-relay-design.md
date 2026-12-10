@@ -230,8 +230,9 @@ the script prints nothing else.)
    refuse with `history_unavailable`.
    - Busy: any run that is `queued`, `waiting`, `requested`, `pending` or
      `in_progress`. Code: `busy`.
-   - Duplicate: any run in the last 30 days whose title carries the same
-     `request_id`. Code: `duplicate_request`.
+   - Duplicate: any run created on the last 30 UTC calendar dates, today
+     included, whose title carries the same `request_id`. Code:
+     `duplicate_request`.
    - Dispatch cap: at most 20 `eval.yml` runs created since 00:00 UTC, of any
      mode, counting this one. Code: `cap_reached`.
    - Trial cap: the sum of tasks × trials over today's `trials`-mode runs whose
@@ -362,7 +363,8 @@ Order matters: the gate reads `trackingIssue` from the pinned kit.
    `evals/eval-run.json`, together with or before the gate and report changes.
 2. Review that commit and move the holdout's `eval.yml` to the new
    `holdout-caller.yml` with `PIN_SHA` at it. Set the holdout's Actions
-   retention to at least 30 days (the duplicate check reads 30 days).
+   retention to at least 30 days (the duplicate check reads runs created on the
+   last 30 UTC calendar dates).
 3. Create `alan-purring/wintermute-eval-relay` (private), add `relay.yml` from
    the template with the same reviewed `PIN_SHA`, set `RELAY_PIN` to it, and set
    the Actions allow-list.
@@ -440,7 +442,8 @@ that section.
 
 - The relay is owned by `alan-purring`, pinned like the holdout caller, and
   guarded against stale reruns by `RELAY_PIN`.
-- `request_id` is chosen by the requester and must be unique within 30 days.
+- `request_id` is chosen by the requester and must not be used by any holdout
+  run created on the last 30 UTC calendar dates, today included.
 - Caps: 10 admitted scored trials and 20 dispatches per UTC day. Gate-refused runs
   don't count toward the trial cap. A title that can't be parsed counts as the
   full trial cap; unreadable history refuses.
