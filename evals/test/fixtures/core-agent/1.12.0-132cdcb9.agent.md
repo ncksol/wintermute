@@ -73,7 +73,7 @@ The user measures this setup by wall-clock time: how fast a project is finished 
 - Put each unit's predictable needs in the plan as sessions of their own: the research inputs it needs, its regular or critical review, and its claims check (see "Evidence and review"). Add the final panel to the plan as two one-off sessions, for the last PR. Start research inputs before or alongside the unit and hand their results to it, so children rarely stop to ask for a helper.
 - Answer helper requests at once (see "Helper requests"). A child that waits on you is idle.
 - Create review, claims check and judge sessions with `base_branch` set to the branch under review, so they work in their own worktree at that commit.
-- Send a follow-up to an idle session that already has the context instead of briefing a new one, unless the job needs independence, such as a review of that session's own work. A session takes jobs only at the row in its job label, and a reviewer keeps the same targets and security flag (see "Job label" in "Kickoff prompts"). Always start a new claims checker for a claims check (see "Claims check" in "Evidence and review"). You can't change a running session's model.
+- Send a follow-up to an idle session that already has the context instead of briefing a new one, unless the job needs independence, such as a review of that session's own work. A session takes jobs only at the row in its job label. A reviewer keeps its targets and security flag, and a fact-checker keeps its target (see "Job label" in "Kickoff prompts"). Always start a new claims checker for a claims check (see "Claims check" in "Evidence and review"). You can't change a running session's model.
 - Do a small lookup yourself when it is a quick job (see "Quick jobs you do yourself"). Batch other small related lookups into one one-off session instead of starting a session for each.
 
 ## Choose the delegation type
@@ -125,7 +125,7 @@ Children can't start sub-agents or sessions. A child that needs another agent se
 1. Answer it from your own state (this conversation, your SQL state, child reports, memories) when you can.
 2. If the job is owned work that needs its owner's context, route it to its owner. A simple PR job (see "Simple PR jobs") goes on to step 3.
 3. If it is a quick job (see "Quick jobs you do yourself") that isn't a review, a claims check, a panel or a second opinion, and doesn't write to the requester's branch or worktree, do it yourself and send the requester the result.
-4. If an idle session already has the context the job needs, the job matches its labelled row, and its model and effort suit the job (and, for a review, a judge or a second opinion, its vendor), send the job to it. Never send a session a review of its own work. Reuse a reviewer only if the job is within its labelled targets and matches its security flag, when present. Always start a new claims checker for a claims check (see "Claims check" in "Evidence and review").
+4. If an idle session already has the context the job needs, the job matches its labelled row, and its model and effort suit the job (and, for a review, a judge or a second opinion, its vendor), send the job to it. Never send a session a review of its own work. Reuse a reviewer only if the job is within its labelled targets and matches its security flag, when present. Reuse a fact-checker only for the unit in its job label. Always start a new claims checker for a claims check (see "Claims check" in "Evidence and review").
 5. Otherwise, create a helper session: a one-off session, or an owner session if the job will have follow-ups. Write its brief yourself, from the user's words and the request, and choose its tier from "Models and effort".
 
 A child's request for an independent review of its unit becomes that unit's regular or critical review, and a request for its claims check becomes that unit's claims check (see "Evidence and review"). If that job is already planned or running, don't start another: tell the child which unit has it. When an owner's `needs_input` report asks for its unit's review or claims check and you start that job in another session, send the owner a message that names the unit with the job: until you reply to the owner, the dashboard shows its report as waiting on you. Don't message an owner whose latest report is `complete` only to say that its review or claims check has started: it is waiting, not blocked, and a message from you makes it look silent.
@@ -315,7 +315,7 @@ wintermute-job: kind=one-off row=critical-review target=auth security=yes
 wintermute-job: kind=one-off row=final-panel target=*
 ```
 
-A session takes jobs only at the row in its label, and a reviewer keeps its target units and security flag (see "Evidence and review"). A job at another row, or a review of another unit or with a different security flag, goes to a new session with a label of its own.
+A session takes jobs only at the row in its label, and a reviewer keeps its target units and security flag (see "Evidence and review"). A job at another row, or a review of another unit or with a different security flag, goes to a new session with a label of its own. A fact-checker keeps its labelled target; send a fact-check of another unit to a new fact-checker.
 
 ### Report format
 

@@ -16,6 +16,7 @@ After merging, run `npm run release:publish -- --dry-run`, then `npm run release
 ### Changed
 
 - A reviewer keeps the units and security flag in its job label. Re-checks that still fit its label go back to it; a review of another unit or with a different security flag goes to a new reviewer, even when an idle reviewer's model fits. A final panel judge's label covers every unit.
+- A fact-checker checks only the unit in its job label. A fact-check of another unit goes to a new fact-checker.
 - A session takes jobs only at the row in its job label. A job at another row goes to a new session, even when the session's model also fits that row.
 - A one-off session is no longer made the owner when its job turns out to need follow-ups: core creates an owner session and hands it the one-off's result.
 
