@@ -28,14 +28,18 @@ export function runnerCommands(output) {
   for (const line of String(output).split(/\r\n|\n|\r/)) {
     const command = parse(line, registered);
     if (!command) continue;
+    // The runner processes stop-commands and its resume token too; while stopped it processes nothing else.
     if (stopToken) {
-      if (command.command.toLowerCase() === stopToken.toLowerCase()) { registered.delete(stopToken.toLowerCase()); stopToken = null; }
+      if (command.command.toLowerCase() === stopToken.toLowerCase()) {
+        registered.delete(stopToken.toLowerCase());
+        stopToken = null;
+        found.push(command);
+      }
       continue;
     }
     if (command.command.toLowerCase() === 'stop-commands') {
       stopToken = command.data;
       registered.add(stopToken.toLowerCase());
-      continue;
     }
     found.push(command);
   }

@@ -74,6 +74,8 @@ test('a shutdown-cancelled compaction shows as a cost lower bound, and teardown 
 test('trial text in the summaries holds no workflow command the Actions runner would process', () => {
   const forged = '\n::error::v2 \r  ::warning::cr ##[error]legacy ###[set-output name=x;]y :::notice::z';
   assert.deepEqual(runnerCommands(forged).map(c => c.command), ['error', 'warning'], 'the forged text holds commands');
+  assert.deepEqual(runnerCommands('::stop-commands::t0k3n\n::error::x\n##[warning]y\n::t0k3n::\n::notice::z').map(c => c.command),
+    ['stop-commands', 't0k3n', 'notice'], 'stop-commands pauses both syntaxes until its token');
   assert.deepEqual(runnerCommands(`cell ${forged.replaceAll(/[\r\n]/g, ' ').replaceAll('::', '')}`).map(c => c.command), ['error'],
     'and a legacy command mid-line');
   const { result, summary } = render({ reason: 'infra_error', error: `App failure${forged}`,
