@@ -11,7 +11,7 @@ import { retainTrial, assertOutsideCheckout } from '../lib/retention.mjs';
 import { confirmStopped, importTrialOutput } from '../lib/host-artifacts.mjs';
 import { cleanupTrial } from '../lib/cleanup.mjs';
 import { accountClientId, accountGate, preflightVerdict, readWsFrames } from '../lib/account.mjs';
-import { trialSummary, preflightSummary } from '../lib/summary.mjs';
+import { trialSummary, preflightSummary, errorLine } from '../lib/summary.mjs';
 import { RETRY_POLICY, trialCaps, attemptSpend, retryDecision } from '../lib/retry.mjs';
 import { trialIdentity, workingTree } from '../lib/identity.mjs';
 import { readImagePin, verifyPinnedImage } from '../lib/image.mjs';
@@ -342,34 +342,43 @@ try {
     }
   }
 } catch (error) {
-  if (publishing) throw error;
-  // Failed before the trial output was imported: retain the host's own diagnostics, never the unverified output.
-  if (!current.dir) {
-    current.dir = path.join(temp, `host-${current.number}`);
-    fs.mkdirSync(current.dir, { mode: 0o700 });
-    if (current.log !== null) fs.writeFileSync(path.join(current.dir, 'container.log'), current.log, { flag: 'wx' });
+  // Errors can quote trial text (a JSON parse error quotes its input): the log gets only errorLine(), never the error.
+  // A failed publication is not retried, so nothing is published twice.
+  if (publishing) {
+    console.error(`Publishing the trial result failed: ${errorLine(error)}`);
+    exitCode = 1;
+  } else try {
+    // Failed before the trial output was imported: retain the host's own diagnostics, never the unverified output.
+    if (!current.dir) {
+      current.dir = path.join(temp, `host-${current.number}`);
+      fs.mkdirSync(current.dir, { mode: 0o700 });
+      if (current.log !== null) fs.writeFileSync(path.join(current.dir, 'container.log'), current.log, { flag: 'wx' });
+    }
+    fs.writeFileSync(path.join(current.dir, 'host-error.log'), `${error.stack ?? error}\n`, { flag: 'wx' });
+    exitCode = 1;
+    if (pending) {
+      const { result, number } = pending;
+      result.attempt = { ...result.attempt, number, final: true, policy: RETRY_POLICY, retry: null,
+        retryDecision: `not retried: host error after grading (${String(error.message ?? error).split('\n')[0].slice(0, 120)}); see host-error.log` };
+      publish(result, trialSummary(result, { taskId: task.id, trial, arm, resultsPath: path.join(current.output, 'results.json') }));
+    } else publish({ schema: 1, task: task.id, trial, identity, status: 'infra_error', passed: false,
+      infraErrors: ['Host setup or grading failed; see host-error.log'], costUsd: null, wallSeconds: null,
+      violations: null, trace: { complete: false, checks: {} },
+      attempt: { number: current.number, final: true, policy: RETRY_POLICY, ...(current.number > 1 ? { retryOf: trialBase } : {}),
+        retryDecision: 'host setup or grading failures are not retried' } },
+    `### ${preflight ? 'Account preflight' : `${task.id}, trial ${trial}`}, ${arm}${current.number > 1 ? ', attempt 2 (retry)' : ''}\n\n` +
+    '**Infrastructure failure:** host setup or grading failed; see `host-error.log`. ' +
+    `Task, cost, time and invariants are not fully evaluable. Results: \`${path.join(current.output, 'results.json')}\`\n\n`);
+    console.error('Host setup or grading failed; scanned diagnostics were retained.');
+  } catch (failure) {
+    console.error(`Host setup or grading failed, and so did keeping its diagnostics: ${errorLine(failure)}`);
+    exitCode = 1;
   }
-  fs.writeFileSync(path.join(current.dir, 'host-error.log'), `${error.stack ?? error}\n`, { flag: 'wx' });
-  exitCode = 1;
-  if (pending) {
-    const { result, number } = pending;
-    result.attempt = { ...result.attempt, number, final: true, policy: RETRY_POLICY, retry: null,
-      retryDecision: `not retried: host error after grading (${String(error.message ?? error).split('\n')[0].slice(0, 120)}); see host-error.log` };
-    publish(result, trialSummary(result, { taskId: task.id, trial, arm, resultsPath: path.join(current.output, 'results.json') }));
-  } else publish({ schema: 1, task: task.id, trial, identity, status: 'infra_error', passed: false,
-    infraErrors: ['Host setup or grading failed; see host-error.log'], costUsd: null, wallSeconds: null,
-    violations: null, trace: { complete: false, checks: {} },
-    attempt: { number: current.number, final: true, policy: RETRY_POLICY, ...(current.number > 1 ? { retryOf: trialBase } : {}),
-      retryDecision: 'host setup or grading failures are not retried' } },
-  `### ${preflight ? 'Account preflight' : `${task.id}, trial ${trial}`}, ${arm}${current.number > 1 ? ', attempt 2 (retry)' : ''}\n\n` +
-  '**Infrastructure failure:** host setup or grading failed; see `host-error.log`. ' +
-  `Task, cost, time and invariants are not fully evaluable. Results: \`${path.join(current.output, 'results.json')}\`\n\n`);
-  console.error('Host setup or grading failed; scanned diagnostics were retained.');
 } finally {
   for (const name of names) spawnSync('docker', ['rm', '-f', name], { stdio: 'ignore' });
   try { cleanupTrial(temp, image); }
   catch (error) {
-    console.error(`Trial cleanup failed at ${temp}: ${error.message}`);
+    console.error(`Trial cleanup failed at ${temp}: ${errorLine(error)}`);
     exitCode = 1;
   }
 }

@@ -7,6 +7,8 @@ const yes = v => v === true ? 'yes' : v === false ? 'no' : 'not reported';
 export const cell = v => String(v ?? 'none').replace(/[|`\s]+/g, ' ').slice(0, 200)
   .replace(/##\[/g, '## [').replace(/:(?=:)/g, ': ').trim() || 'none';
 const short = id => cell(id).slice(0, 8);
+// An error's first line as one safe cell: its message can quote trial text.
+export const errorLine = error => cell(String(error?.message ?? error).split(/\r\n|\n|\r/)[0]);
 const fixed = (v, digits) => typeof v === 'number' ? v.toFixed(digits) : cell(v);
 
 function diagnostics(result) {

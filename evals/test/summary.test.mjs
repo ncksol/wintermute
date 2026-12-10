@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { gradeEvidence } from '../lib/evidence.mjs';
-import { trialSummary, gradeSummary, preflightSummary } from '../lib/summary.mjs';
+import { trialSummary, gradeSummary, preflightSummary, errorLine } from '../lib/summary.mjs';
 import { runnerCommands } from './runner-commands.mjs';
 
 const ROOT = '3a7b9c1d-0000-4000-8000-000000000000', CHILD = '7c1d2e3f-0000-4000-8000-000000000001';
@@ -87,4 +87,14 @@ test('trial text in the summaries holds no workflow command the Actions runner w
   const preflight = preflightSummary({ status: 'infra_error', passed: false, reasons: [`driver: ${forged}`], app: { version: forged },
     accountGate: { status: 'unknown' }, sessions: 0 }, { arm: 'a', resultsPath: '/r/results.json' });
   assert.deepEqual(runnerCommands(preflight), []);
+});
+
+test('an error message that quotes trial text prints as one line with no workflow command', () => {
+  // As Node words a failed removal, a failed JSON parse and an error with a multi-line message.
+  for (const error of [new Error("EACCES: permission denied, unlink '/tmp/t/raw/locked ##[error]forged\n::warning::x/kept'"),
+    new SyntaxError('Unexpected token \'x\', "x\n::error::forged" is not valid JSON'), '##[set-output name=a;]b\r::error::c']) {
+    const line = `Trial cleanup failed at /tmp/t: ${errorLine(error)}`;
+    assert.doesNotMatch(line, /[\r\n]/);
+    assert.deepEqual(runnerCommands(line), [], line);
+  }
 });

@@ -12,6 +12,7 @@ import { attemptSpend } from '../lib/retry.mjs';
 import { TRIAL_TASK_FIELDS } from '../lib/launch.mjs';
 import { readImagePin, pinnedIds } from '../lib/image.mjs';
 import { IMPORT_LIMITS } from '../lib/host-artifacts.mjs';
+import { runnerCommands } from './runner-commands.mjs';
 import { TRIAL_DB_ROW_LIMIT, trialRows, trialSessionCount } from '../lib/trial-output.mjs';
 
 // The trial container owns everything it writes to /out. These cases plant what an agent could leave there and check
@@ -408,6 +409,28 @@ test('trial databases are read only from plain tables, and at most a capped numb
   assert.throws(() => trialRows(path.join(wide, 'data.db'), 'sessions', { bytes: 1024 }), /sessions holds more than 1024 bytes/);
   assert.equal(trialRows(path.join(wide, 'data.db'), 'sessions', { columns: ['total_nano_aiu'], bytes: 1024 }).length, 1,
     'only the selected columns count');
+}));
+
+test('grade prints trial text, and its own failures, with no workflow command the Actions runner would process', () => withTmp(tmp => {
+  const agents = path.join(tmp, 'plugin/com.github.copilot/agents');
+  fs.mkdirSync(agents, { recursive: true });
+  for (const role of ['core', 'peon']) fs.writeFileSync(path.join(agents, `wintermute-${role}.agent.md`), '---\ntools: ["bash"]\n---\n');
+  const grade = (dir, output) => spawnSync(process.execPath, ['--no-warnings', path.join(ROOT, 'scripts/grade.mjs'), dir, TASK,
+    path.join(tmp, 'plugin'), path.join(tmp, output)], { encoding: 'utf8' });
+  const forged = '\n::error::v2 \r##[warning]legacy';
+  const hostile = infraFixture(path.join(tmp, 'hostile'));
+  writeJSON(path.join(hostile, 'run-result.json'), runResult({ error: `App failure ${forged}` }));
+  const graded = grade(hostile, 'graded');
+  assert.equal(graded.status, 0, graded.stderr);
+  assert.match(graded.stdout, /Missing evidence: .*App failure : :error: :v2 ## \[warning\]legacy/);
+  assert.deepEqual(runnerCommands(graded.stdout + graded.stderr), []);
+
+  const malformed = infraFixture(path.join(tmp, 'malformed'));
+  fs.writeFileSync(path.join(malformed, 'run-result.json'), `x${forged}`);
+  const failed = grade(malformed, 'failed');
+  assert.notEqual(failed.status, 0);
+  assert.match(failed.stderr, /^Grading failed: /m);
+  assert.deepEqual(runnerCommands(failed.stdout + failed.stderr), []);
 }));
 
 test('session ids from trial evidence never become paths outside its session-state folder', () => withTmp(tmp => {
