@@ -136,8 +136,8 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
   // Session ids are the trial's own data: one that is not a plain folder name fails the grade (lib/session-ids.mjs).
   const state = rootId == null ? null : sessionStateDir(dir, rootId);
   const rootDb = state && path.join(state, 'session.db');
-  // A view or virtual table among these names is not read: only plain tables count as present.
-  const tables = rootDb && fs.existsSync(rootDb) ? trialTables(rootDb) : [];
+  // A view or virtual table at one of these names is not read: only plain tables count as present.
+  const tables = rootDb && fs.existsSync(rootDb) ? trialTables(rootDb, ['children', 'child_notes', 'own_units']) : [];
   const registry = tables.includes('children') ? trialRows(rootDb, 'children') : null;
   const notes = tables.includes('child_notes') ? trialRows(rootDb, 'child_notes') : [];
   // Core@a02804336f:45: core's own commits are units in own_units, never in children.

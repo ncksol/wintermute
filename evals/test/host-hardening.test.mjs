@@ -13,7 +13,7 @@ import { TRIAL_TASK_FIELDS } from '../lib/launch.mjs';
 import { readImagePin, pinnedIds } from '../lib/image.mjs';
 import { IMPORT_LIMITS } from '../lib/host-artifacts.mjs';
 import { runnerCommands } from './runner-commands.mjs';
-import { TRIAL_DB_ROW_LIMIT, trialRows, trialSessionCount } from '../lib/trial-output.mjs';
+import { TRIAL_DB_ROW_LIMIT, TRIAL_DB_CELL_LIMIT, trialRows, trialSessionCount } from '../lib/trial-output.mjs';
 
 // The trial container owns everything it writes to /out. These cases plant what an agent could leave there and check
 // that the host process (run-host, grade) neither trusts nor writes through it. Docker is faked; nothing here needs it.
@@ -461,6 +461,45 @@ test('hidden tests run only on the origin\'s main branch, never a tag of that na
   assert.throws(() => verifyOrigin(origin, 'fixture'), /no refs\/heads\/main/);
   // A repository the host didn't import is checked the same way.
   assert.throws(() => verifyOrigin(path.join(tmp, 'repo/.git'), 'fixture'), /no refs\/heads\/main/);
+}));
+
+test('the host reads trial database metadata with PRAGMA statements, and refuses a table by shape before reading it', () => withTmp(tmp => {
+  // A trial table named pragma_table_list shadows the table-valued PRAGMA function in a SELECT, and calls a view a table.
+  const shadow = path.join(tmp, 'shadow');
+  fs.mkdirSync(shadow);
+  const db = new DatabaseSync(path.join(shadow, 'data.db'));
+  db.exec('CREATE TABLE workspaces (session_id TEXT, project_id TEXT, creator_session_id TEXT); CREATE TABLE projects (id TEXT, default_branch TEXT); ' +
+    "CREATE VIEW sessions AS SELECT 's1' AS id, NULL AS agent, NULL AS model, NULL AS reasoning_effort, 0 AS total_nano_aiu; " +
+    'CREATE TABLE pragma_table_list (schema TEXT, name TEXT, type TEXT, ncol INT, wr INT, strict INT); ' +
+    "INSERT INTO pragma_table_list VALUES ('main', 'sessions', 'table', 5, 0, 0)");
+  db.close();
+  writeJSON(path.join(shadow, 'run-result.json'), runResult());
+  assert.throws(() => loadEvidence(shadow, TASK, TOOLS, { originGitDir: null }), /sessions is not a plain table/);
+  assert.match(attemptSpend(shadow).reason, /sessions is not a plain table/);
+  assert.throws(() => trialSessionCount(shadow), /sessions is not a plain table/);
+
+  // A wide, sparse table: NULLs store no bytes, but each is still a value in memory.
+  const wide = path.join(tmp, 'wide');
+  fs.mkdirSync(path.join(wide, 'session-state/root'), { recursive: true });
+  sessionsDb(path.join(wide, 'data.db'), [{ id: 'root', agent: 'wintermute:wintermute-core' }]);
+  writeJSON(path.join(wide, 'run-result.json'), runResult({ rootId: 'root', sessions: ['root'] }));
+  const columns = 1000, rows = Math.floor(TRIAL_DB_CELL_LIMIT / columns) + 1;
+  const root = new DatabaseSync(path.join(wide, 'session-state/root/session.db'));
+  root.exec(`CREATE TABLE children (${Array.from({ length: columns }, (_, i) => `c${i}`).join(', ')}); ` +
+    `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${rows}) INSERT INTO children (c0) SELECT NULL FROM n`);
+  root.close();
+  assert.throws(() => loadEvidence(wide, TASK, TOOLS, { originGitDir: null }), new RegExp(`children has more than ${TRIAL_DB_CELL_LIMIT} values`));
+
+  // Rows past the cap are never visited: here the table's last page is corrupt, and only a full count would reach it.
+  const long = path.join(tmp, 'long.db');
+  const big = new DatabaseSync(long);
+  big.exec("CREATE TABLE t (v BLOB); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 400) " +
+    'INSERT INTO t SELECT zeroblob(1000) FROM n');
+  big.close();
+  const bytes = fs.readFileSync(long), page = 4096;
+  bytes.fill(0xff, bytes.length - page, bytes.length);
+  fs.writeFileSync(long, bytes);
+  assert.throws(() => trialRows(long, 't', { limit: 10 }), /t has more than 10 rows/);
 }));
 
 test('session ids from trial evidence never become paths outside its session-state folder', () => withTmp(tmp => {
