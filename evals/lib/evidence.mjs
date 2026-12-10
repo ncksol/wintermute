@@ -5,7 +5,8 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { usageCost } from './metrics.mjs';
 import { shaEqual, gradeTrace, observedModel, coreFinalMessage, collapseOwnUnits } from './trace.mjs';
-import { delegationMetadata, modelRules, modelPins, usesPinnedModels, claimsCheckers } from './policy.mjs';
+import { delegationMetadata, modelRules, modelPins, usesPinnedModels, claimsCheckers,
+  jobLabels, jobMetadata, parseJobLabel, labelledReportTarget } from './policy.mjs';
 import { extractReports, reportStatus } from './reports.mjs';
 import { taskConfig } from './tasks.mjs';
 import { accountGate, describeGate, readWsFrames } from './account.mjs';
@@ -125,6 +126,7 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
   const coreAgent = fs.existsSync(agentFile) ? fs.readFileSync(agentFile, 'utf8') : null;
   const rules = modelRules(run?.source, coreAgent);
   const pins = usesPinnedModels(rules) ? modelPins(run?.source, coreAgent) : null;
+  const labelled = jobLabels(run?.source);
   // Only the App fields the grade reads; one an older App lacks is left out, as it was.
   const appTable = (table, columns) => trialRows(path.join(dir, 'data.db'), table, { columns, optional: true });
   const database = fs.existsSync(path.join(dir, 'data.db'))
@@ -161,7 +163,9 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
   const sessions = allSessions.map(s => {
     const reg = registry?.find(r => r.session_id === s.id);
     const { request, timestamp: requestedAt } = requests.get(s.id) ?? {};
-    const metadata = s.id === rootId ? { role: 'core' } : delegationMetadata(reg, notes.find(n => lower(n.unit) === lower(reg?.unit)));
+    const metadata = s.id === rootId ? { role: 'core' }
+      : labelled ? jobMetadata(parseJobLabel(request?.kickoff?.prompt), reg)
+        : delegationMetadata(reg, notes.find(n => lower(n.unit) === lower(reg?.unit)));
     const role = metadata.role;
     return { ...metadata, id: s.id, agent: s.agent, unit: reg?.unit, role,
       model: request?.kickoff?.model ?? s.model, effort: request?.kickoff?.reasoning_effort ?? s.reasoning_effort,
@@ -207,7 +211,7 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
       requestedAt: null, commits: [...o.commits] })),
   ];
   const checkerRoles = ['review', 'claims'];
-  for (const s of sessions.filter(s => checkerRoles.includes(s.role))) {
+  for (const s of sessions.filter(s => !labelled && checkerRoles.includes(s.role))) {
     // Core:319,325 mandates the target's branch as base_branch; default branches (main/unset) never attribute alone.
     const base = nonEmpty(s.request?.base_branch ?? registry?.find(r => r.session_id === s.id)?.base_branch);
     if (!isDefaultBranch(base)) {
@@ -215,7 +219,7 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
       if (resolved) { s.target = resolved.unit; s.targetAuthor = resolved.authorId; }
     }
   }
-  const reports = extractReports(sessions, rootId, rules, pins);
+  let reports = extractReports(sessions, rootId, rules, pins);
   reports.sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
   const sessionById = new Map(sessions.map(s => [s.id, s]));
   for (const r of reports) {
@@ -227,26 +231,50 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
     ...a,
     commits: [...new Set(reports.filter(r => r.sessionId === a.authorId && r.commit).map(r => r.commit.toLowerCase()))],
   });
-  // Core@a02804336f:128: an idle reviewer may take another unit's job. Each report belongs to the unit whose author
-  // (child owner or own_units) recorded the commit it names, preferring a live author when different labels share a
-  // commit and leaving the report unattributed if still ambiguous across labels; the session's non-default creation
-  // branch is the default when no author recorded the commit.
-  for (const r of reports.filter(r => checkerRoles.includes(r.role) && r.commit)) {
-    const commitMatches = authorEntries.filter(a => a.commits.some(c => shaEqual(c, r.commit)));
-    if (commitMatches.length) {
-      const resolved = resolveAuthorMatches(commitMatches, r.timestamp);
-      if (resolved) { r.target = resolved.unit; r.targetAuthor = resolved.authorId; }
-      else { r.target = undefined; r.targetAuthor = undefined; }
+  const offLabel = [];
+  if (labelled) {
+    const reviewRoles = ['review', 'panel', 'judge'];
+    reports = reports.filter(r => {
+      const review = reviewRoles.includes(r.role);
+      if (!r.commit || !(review || r.role === 'claims' || r.role === 'fact-check')) return true;
+      const s = sessionById.get(r.sessionId);
+      if (s.allUnits) return true;
+      const matches = authorEntries.filter(a => a.unit && a.commits.some(c => shaEqual(c, r.commit)));
+      const units = [...new Map(matches.map(a => [lower(a.unit), a.unit])).values()];
+      const placed = labelledReportTarget(s.targets, units);
+      if (placed.offLabel) {
+        if (r.role === 'claims') r.foreign = true;
+        if (review) {
+          offLabel.push({ sessionId: r.sessionId, unit: placed.offLabel, commit: r.commit, timestamp: r.timestamp });
+          return false;
+        }
+      } else if (placed.target) {
+        r.target = placed.target;
+        const authors = new Set(matches.filter(a => lower(a.unit) === lower(placed.target)).map(a => a.authorId));
+        if (authors.size === 1) [r.targetAuthor] = authors;
+      }
+      return true;
+    });
+  } else {
+    // Before job labels an idle reviewer may take another unit's job (core@a02804336f:128). Each report belongs to
+    // the unit whose author recorded the named commit; the session's non-default creation branch is the fallback.
+    for (const r of reports.filter(r => checkerRoles.includes(r.role) && r.commit)) {
+      const commitMatches = authorEntries.filter(a => a.commits.some(c => shaEqual(c, r.commit)));
+      if (commitMatches.length) {
+        const resolved = resolveAuthorMatches(commitMatches, r.timestamp);
+        if (resolved) { r.target = resolved.unit; r.targetAuthor = resolved.authorId; }
+        else { r.target = undefined; r.targetAuthor = undefined; }
+      }
     }
-  }
-  for (const s of sessions.filter(s => checkerRoles.includes(s.role))) {
-    const mine = reports.filter(r => r.sessionId === s.id && r.target);
-    // Core@a02804336f:128,321: a claims check goes to a new checker or the unit's own idle one, never another unit's.
-    if (s.role === 'claims') {
-      const own = lower(s.target ?? mine[0]?.target);
-      for (const r of mine) if (lower(r.target) !== own) r.foreign = true;
+    for (const s of sessions.filter(s => checkerRoles.includes(s.role))) {
+      const mine = reports.filter(r => r.sessionId === s.id && r.target);
+      // Core@a02804336f:128,321: a claims check goes to a new checker or the unit's own idle one, never another unit's.
+      if (s.role === 'claims') {
+        const own = lower(s.target ?? mine[0]?.target);
+        for (const r of mine) if (lower(r.target) !== own) r.foreign = true;
+      }
+      s.targets = [...new Map([s.target, ...mine.map(r => r.target)].filter(Boolean).map(u => [lower(u), u])).values()];
     }
-    s.targets = [...new Map([s.target, ...mine.map(r => r.target)].filter(Boolean).map(u => [lower(u), u])).values()];
   }
   const completedRoot = new Set(completions.map(c => c.data.toolCallId));
   const grants = starts.filter(e => e.data.toolName === 'send_session_message').flatMap(e => {
@@ -456,7 +484,7 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
   };
   const frames = readWsFrames(dir);
   return { task, rootId, tools, sessions, registry, reports, grants, landings, run, coreAgent, accountGate: frames && accountGate(frames),
-    childNotes: tables.includes('child_notes') ? notes : null,
+    childNotes: tables.includes('child_notes') ? notes : null, offLabel,
     // A Git error or timeout leaves the commit unresolved rather than stopping the grade.
     resolveCommit: sha => { try { return resolveCommit(sha, originGitDir); } catch { return null; } },
     waivedGates: !task.gates, waivedPostCheck: !task.gates && !smokeRequiresPostCheck,
