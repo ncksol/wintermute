@@ -81,6 +81,15 @@ test('a completed run with no jobs is not charged only for startup failure or ca
   }
 });
 
+test('cancellation before matrix expansion leaves the trial budget untouched', async () => {
+  for (const [name, expected] of [['eval / run (matrix.key)', 'dispatched'], ['run (${{ matrix.key }})', 'dispatched'],
+    ['eval / run', 'dispatched'], ['eval / run (smoke_1)', 'cap_reached']]) {
+    const h = holdout({ runs: [done(1, tenTrials, undefined, 'cancelled')],
+      jobs: { 1: [job('eval / gate', 'cancelled'), job(name, 'cancelled')] } });
+    assert.equal((await relay(h)).code, expected, name);
+  }
+});
+
 test('a failed or unconfirmed dispatch never repeats the POST or includes response text', async () => {
   const failed = await relay(holdout({ sent: { status: 'dispatch_failed', http: 422 } }));
   assert.deepEqual(failed.lines, ['relay: dispatch_failed', 'action: request', 'request: req-0001-abc', 'http: 422']);

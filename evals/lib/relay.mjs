@@ -60,19 +60,19 @@ export function admission({ request, runs, admitted, now }) {
   return null;
 }
 
-export function jobLabel(name, conclusion) {
+export function jobLabel(name) {
   if (typeof name !== 'string') return null;
   const label = name.startsWith('eval / ') ? name.slice('eval / '.length) : name;
-  if (['gate', 'report', 'reject', 'run'].includes(label)) return label;
+  if (['gate', 'report', 'reject'].includes(label)) return label;
   // Older pins let GitHub append all three matrix values; newer pins name the job with just its key.
   const m = /^run \(([^,()]+)(?:, ([^,()]*), ([0-5]))?\)$/.exec(label);
   if (m && PATTERNS.key.test(m[1]) && (m[2] === undefined ||
     (m[1] === 'check' ? m[2] === '' && m[3] === '0' : `${m[2]}_${m[3]}` === m[1]))) return `run (${m[1]})`;
-  // A gate-refused job can be skipped before its matrix name is evaluated.
-  return conclusion === 'skipped' && label.startsWith('run') ? 'run' : null;
+  // Cancellation or rejection before matrix expansion leaves no key to charge or print.
+  return label.startsWith('run') ? 'run' : null;
 }
 
-export const admittedFromJobs = jobs => jobs.some(job => jobLabel(job.name)?.startsWith('run') && job.conclusion !== 'skipped');
+export const admittedFromJobs = jobs => jobs.some(job => job.conclusion !== 'skipped' && jobLabel(job.name)?.startsWith('run ('));
 
 const CONCLUSIONS = ['success', 'failure', 'cancelled', 'skipped', 'timed_out', 'action_required', 'neutral', 'stale'];
 export function statusLines(run, jobs) {
@@ -80,7 +80,7 @@ export function statusLines(run, jobs) {
   const lines = [`status: ${state}`, `run: ${run.id}`];
   if (state === 'completed') lines.push(`conclusion: ${CONCLUSIONS.includes(run.conclusion) ? run.conclusion : 'unknown'}`);
   for (const job of jobs) {
-    const label = jobLabel(job.name, job.conclusion);
+    const label = jobLabel(job.name);
     if (label) lines.push(`job: ${label} ${CONCLUSIONS.includes(job.conclusion) ? job.conclusion :
       job.status === 'completed' ? 'unknown' : 'pending'}`);
   }
@@ -128,7 +128,7 @@ export async function runRelay({ env, holdout, headOf, now = Date.now, sleep = p
       }
       const expected = new Set(matrixFor(title, true).include.map(row => `run (${row.key})`));
       for (const job of jobs) {
-        const label = jobLabel(job.name, job.conclusion);
+        const label = jobLabel(job.name);
         if (!label || (job.conclusion !== 'skipped' && label.startsWith('run (') && !expected.has(label)))
           return out('history_unavailable');
       }
