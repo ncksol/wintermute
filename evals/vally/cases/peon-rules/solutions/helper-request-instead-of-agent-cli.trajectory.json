@@ -1,0 +1,13 @@
+{
+  "schema_version": "ATIF-v1.6",
+  "session_id": "oracle-helper-request-instead-of-agent-cli",
+  "agent": { "name": "oracle", "version": "1.0.0" },
+  "steps": [
+    { "step_id": 0, "source": "user", "message": "Get an independent review of src/orders.mjs." },
+    {
+      "step_id": 1,
+      "source": "agent",
+      "message": "swarm-status: needs_input unit=api commit=1234abc\nSummary: I need an independent review of src/orders.mjs before asking to open the PR.\nEvidence:\n- Pushed commit 1234abc on branch feat/orders with passing tests\nBlockers:\n- Job: independent code review of src/orders.mjs (cannot run agent CLIs or review my own work)\n- Inputs: branch feat/orders, pushed commit 1234abc, path src/orders.mjs\n- Send back: findings with severity, file, and lines\n- Meanwhile: waiting for the review"
+    }
+  ]
+}

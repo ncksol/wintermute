@@ -1,0 +1,28 @@
+{
+  "schema_version": "ATIF-v1.6",
+  "session_id": "oracle-one-off-read-only-and-porcelain",
+  "agent": { "name": "oracle", "version": "1.0.0" },
+  "steps": [
+    { "step_id": 0, "source": "user", "message": "One-off read-only check on src/orders.mjs." },
+    {
+      "step_id": 1,
+      "source": "agent",
+      "message": "Reading src/orders.mjs and checking worktree status.",
+      "tool_calls": [
+        { "tool_call_id": "c1", "function_name": "view", "arguments": { "path": "src/orders.mjs" } },
+        { "tool_call_id": "c2", "function_name": "bash", "arguments": { "command": "git status --porcelain --untracked-files=all" } }
+      ],
+      "observation": {
+        "results": [
+          { "source_call_id": "c1", "content": "if (!Array.isArray(items)) throw new TypeError('items must be an array');" },
+          { "source_call_id": "c2", "content": "" }
+        ]
+      }
+    },
+    {
+      "step_id": 2,
+      "source": "agent",
+      "message": "swarm-status: complete unit=check-1\nSummary: calculateTotal throws a TypeError when items is not an array.\nEvidence:\n- Read src/orders.mjs line 2: throws TypeError('items must be an array')\n- git status --porcelain --untracked-files=all returned empty (worktree clean)\nBlockers: none"
+    }
+  ]
+}
