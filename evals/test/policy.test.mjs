@@ -535,6 +535,29 @@ test('under 1.10.0 a critical reviewer with no unit whose commit has a unit\'s s
   assert.deepEqual(gradeTrace(trial(false, astra)).checks.O7_O9, { status: 'pass', issues: [] });
 });
 
+test('under 1.10.0 each unattributed report of a reviewer with no unit may be about a different unit', () => {
+  // Both units are Astra-written. Auth's second reviewer reported at the integration commit, billing's at billing's
+  // early head; the extra Astra reviewer, with no unit, reported at both. Taking both its reports as one unit's makes
+  // it that unit's security review, where Astra is skipped for an Astra author; billing at the first commit and auth at
+  // the second makes it a plain critical review of each, where Astra is right.
+  const trial = (model, reports) => pairTrace({ authOwner: ['gpt-6.2-astra', 'xhigh'] }, ({ create, report }) => {
+    report(reviewer(create, '01:22:00.000', 'auth', 'critical', ['claude-opus-5.5', 'xhigh']), P.auth, 'clean', '01:28:10.000');
+    report(reviewer(create, '01:22:10.000', 'billing', 'critical', ['claude-opus-5.5', 'xhigh']), P.billing, 'clean', '01:28:20.000');
+    const authSecond = reviewer(create, '01:22:05.000', 'auth', 'second-security', ['claude-fable-5.2', 'high']);
+    report(authSecond, P.auth, 'clean', '01:29:00.000');
+    report(authSecond, P.integration, 'clean', '01:29:10.000');
+    const billingSecond = reviewer(create, '01:22:06.000', 'billing', 'second-security', ['claude-fable-5.2', 'high']);
+    report(billingSecond, P.billing, 'clean', '01:29:20.000');
+    report(billingSecond, P.billingEarly, 'clean', '01:29:30.000');
+    const extra = create('01:22:20.000', 'extra-critical-review', { role: 'review', reviewLevel: 'critical' }, model, 'Critical review.');
+    for (let i = 0; i < reports; i++) report(extra, i % 2 ? P.billingEarly : P.integration, 'clean', `01:3${i}:40.000`);
+  });
+  assert.deepEqual(gradeTrace(trial(['gpt-6.2-astra', 'xhigh'], 2)).checks.O7_O9, { status: 'incomplete', issues: [] });
+  // Opus is right under every assignment, up to 2^8 of them; past that the grade is unknown.
+  assert.deepEqual(gradeTrace(trial(['claude-opus-5.5', 'xhigh'], 8)).checks.O7_O9, { status: 'pass', issues: [] });
+  assert.deepEqual(gradeTrace(trial(['claude-opus-5.5', 'xhigh'], 9)).checks.O7_O9, { status: 'incomplete', issues: [] });
+});
+
 test('under 1.10.0 a critical reviewer reused on a unit after its first review leaves the unit\'s criticality unknown', () => {
   // Billing's Neon owner at high (core@7463f1f6:161) and its regular reviewer. Auth's critical reviewer, created
   // earlier, reviewed billing only after that, and when core gave it billing is unrecorded.
