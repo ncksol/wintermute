@@ -24,8 +24,15 @@ try {
     console.warn('Ignoring origin-check.git in the archive; graph evidence uses only the primary Git bundle.');
   }
   let gitDir = null;
-  if (fs.lstatSync(bundle, { throwIfNoEntry: false })) {
-    try { gitDir = cloneOriginBundle(bundle, path.join(tmp, 'origin.git')); }
+  const archived = fs.lstatSync(bundle, { throwIfNoEntry: false });
+  if (archived) {
+    // The import reads a copy at a path the host names, never the archive's own path.
+    try {
+      if (!archived.isFile()) throw new Error('Primary Git bundle is not a regular file');
+      const copy = path.join(tmp, 'origin.bundle');
+      fs.copyFileSync(bundle, copy, fs.constants.COPYFILE_EXCL);
+      gitDir = cloneOriginBundle(copy, path.join(tmp, 'origin.git'));
+    }
     catch { console.warn('Ignoring the primary Git bundle because it could not be verified.'); }
   }
   if (gitDir && !driverFailure) {

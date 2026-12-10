@@ -7,7 +7,7 @@ import { randomInt, randomUUID } from 'node:crypto';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { ROOT, taskConfig } from '../lib/tasks.mjs';
-import { loadEvidence } from '../lib/evidence.mjs';
+import { loadEvidence, cloneOriginBundle } from '../lib/evidence.mjs';
 import { attemptSpend } from '../lib/retry.mjs';
 import { TRIAL_TASK_FIELDS } from '../lib/launch.mjs';
 import { readImagePin, pinnedIds } from '../lib/image.mjs';
@@ -322,6 +322,25 @@ test('a primary Git bundle is kept only when it is a regular file whose inflated
   assert.equal(fs.existsSync(path.join(secretCase.trialDir(), 'origin.bundle')), false, 'a credential-bearing bundle was retained');
   assert.match(secretCase.run.stderr, /could not be verified/);
   assert.ok(fs.existsSync(path.join(secretCase.trialDir(), 'results.json')), secretCase.run.stderr);
+}));
+
+test('the primary Git bundle is read only as a bundle: no pointer file or sibling repository is followed', () => withTmp(tmp => {
+  const repo = (name, subject) => {
+    const r = gitRepo(path.join(tmp, name));
+    r.commit('f.txt', `${subject}\n`, subject);
+    return r;
+  };
+  const hostRepo = repo('host-repo', 'host');
+  const pointer = path.join(tmp, 'pointer.bundle');
+  fs.writeFileSync(pointer, `gitdir: ${path.join(tmp, 'host-repo/.git')}\n`);
+  assert.throws(() => cloneOriginBundle(pointer, path.join(tmp, 'pointer.git')), /bundle header/);
+  assert.equal(fs.existsSync(path.join(tmp, 'pointer.git')), false);
+
+  const bundle = path.join(tmp, 'origin.bundle');
+  repo('bundled-repo', 'bundled').git('bundle', 'create', '--quiet', bundle, '--all');
+  hostRepo.git('clone', '--quiet', '--bare', '.', `${bundle}.git`);
+  const gitDir = cloneOriginBundle(bundle, path.join(tmp, 'imported.git'));
+  assert.equal(execFileSync('git', ['--git-dir', gitDir, 'log', '-1', '--format=%s', 'main'], { encoding: 'utf8' }).trim(), 'bundled');
 }));
 
 test('session ids from trial evidence never become paths outside its session-state folder', () => withTmp(tmp => {

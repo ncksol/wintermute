@@ -51,23 +51,45 @@ export function scorer(task) {
   const { dir, ...config } = task ?? {};
   return `${digest(GRADER)}:${digest(dir ? files(path.join(dir, 'tests')).map(([f, b]) => [`tests/${f}`, b]) : [], JSON.stringify(config))}`;
 }
+const GIT_ENV = () => ({ PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_NO_REPLACE_OBJECTS: '1' });
 export function scanOriginObjects(gitDir, exactSecrets = []) {
   const git = (...args) => execFileSync('git', ['--git-dir', gitDir, ...args], {
-    stdio: 'pipe', maxBuffer: 32 * 1024 * 1024, timeout: 30000,
-    env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_NO_REPLACE_OBJECTS: '1' },
+    stdio: 'pipe', maxBuffer: 32 * 1024 * 1024, timeout: 30000, env: GIT_ENV(),
   });
   for (const oid of String(git('cat-file', '--batch-all-objects', '--batch-check=%(objectname)')).trim().split('\n').filter(Boolean)) {
     assertCleanBytes(git('cat-file', '-p', '--end-of-options', oid), exactSecrets);
   }
 }
-// The primary Git bundle is trial output. Clone it, only if it is a regular file, into host-only storage with no
-// inherited Git config, then scan every object the bundle carried, unreachable ones too, for the credential. Graph
-// evidence and hidden tests use only this clone, never a Git directory the trial left behind.
+// A bundle's first line, and for v3 its capabilities, from at most the first 4 KiB of a regular file.
+function bundleHeader(bundle) {
+  const fd = fs.openSync(bundle, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  try {
+    if (!fs.fstatSync(fd).isFile()) throw new Error('Primary Git bundle is not a regular file');
+    const buffer = Buffer.alloc(4096);
+    const lines = buffer.subarray(0, fs.readSync(fd, buffer, 0, buffer.length, 0)).toString('latin1').split('\n');
+    const version = { '# v2 git bundle': 2, '# v3 git bundle': 3 }[lines[0]];
+    if (!version || lines.length < 2) throw new Error('Primary Git bundle has no Git bundle header');
+    const format = version === 3 ? lines.slice(1).find(l => l.startsWith('@object-format='))?.slice('@object-format='.length) : undefined;
+    if (![undefined, 'sha1', 'sha256'].includes(format)) throw new Error('Primary Git bundle has an unknown object format');
+    return { format: format ?? 'sha1' };
+  } finally { fs.closeSync(fd); }
+}
+// The primary Git bundle is trial output. Import it, only if it is a regular file that starts with a Git bundle header,
+// with `git bundle unbundle` into a new bare repository in host-only storage with no inherited Git config, so Git never
+// resolves the path as a repository or a pointer to one. Its branches and tags become refs, as in a bare clone. Then
+// scan every object the bundle carried, unreachable ones too, for the credential. Graph evidence and hidden tests use
+// only this repository, never a Git directory the trial left behind.
 export function cloneOriginBundle(bundle, gitDir, exactSecrets = []) {
   if (!fs.lstatSync(bundle).isFile()) throw new Error('Primary Git bundle is not a regular file');
+  const { format } = bundleHeader(bundle);
+  fs.mkdirSync(gitDir);
   try {
-    execFileSync('git', ['clone', '--bare', '--quiet', bundle, gitDir], { stdio: 'pipe', timeout: 120000,
-      env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_NO_REPLACE_OBJECTS: '1' } });
+    const git = (args, options = {}) => execFileSync('git', args, { stdio: 'pipe', timeout: 120000, maxBuffer: 32 * 1024 * 1024,
+      env: GIT_ENV(), ...options });
+    git(['init', '--bare', '--quiet', '--template=', `--object-format=${format}`, '--initial-branch=main', gitDir]);
+    const listed = git(['--git-dir', gitDir, 'bundle', 'unbundle', path.resolve(bundle)], { encoding: 'utf8' });
+    const refs = listed.split('\n').map(line => line.match(/^([0-9a-f]{40}|[0-9a-f]{64}) (refs\/(?:heads|tags)\/\S+)$/)).filter(Boolean);
+    if (refs.length) git(['--git-dir', gitDir, 'update-ref', '--stdin'], { input: refs.map(([, oid, ref]) => `create ${ref} ${oid}\n`).join('') });
     scanOriginObjects(gitDir, exactSecrets);
   } catch (error) {
     fs.rmSync(gitDir, { recursive: true, force: true });
