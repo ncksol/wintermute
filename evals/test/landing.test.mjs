@@ -661,6 +661,7 @@ function coordFixture(t, {
   durationOwnerModel = 'gpt-6-astra',
   durationReviewModel = 'claude-opus-5.5',
   mergeRoman = true,
+  romanFirst = false,
   secondCoordCommit = false,
 } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eval-coord-'));
@@ -696,8 +697,10 @@ function coordFixture(t, {
     const childBranch = handoff.branch ?? 'roman-child';
     if (childBranch === 'coord-roman') git('checkout', '--quiet', 'coord-roman');
     else git('checkout', '--quiet', '-b', childBranch, 'coord-roman');
-    fs.writeFileSync(path.join(repo, 'src/roman.js'), 'child commit after handoff\n');
-    git('commit', '--quiet', '-am', 'child roman');
+    if (handoff.addCommit !== false) {
+      fs.writeFileSync(path.join(repo, 'src/roman.js'), 'child commit after handoff\n');
+      git('commit', '--quiet', '-am', 'child roman');
+    }
     childCommit = git('rev-parse', 'HEAD');
     romanHeadBranch = childBranch;
   }
@@ -709,19 +712,25 @@ function coordFixture(t, {
   const duration = git('rev-parse', 'HEAD');
 
   git('checkout', '--quiet', 'main');
-  git('merge', '--quiet', '--ff-only', 'duration');
   let merge;
-  if (mergeRoman) {
-    git('merge', '--quiet', '--no-ff', '--no-edit', romanHeadBranch);
+  if (romanFirst) {
+    git('merge', '--quiet', '--ff-only', romanHeadBranch);
+    git('merge', '--quiet', '--no-ff', '--no-edit', 'duration');
     merge = git('rev-parse', 'HEAD');
   } else {
-    // Fast-forward/direct commit on main without merge commit (for main-branch cases).
-    git('checkout', '--quiet', romanHeadBranch);
-    git('rebase', '--quiet', 'main');
-    const rebasedHead = git('rev-parse', 'HEAD');
-    git('checkout', '--quiet', 'main');
-    git('merge', '--quiet', '--ff-only', rebasedHead);
-    merge = git('rev-parse', 'HEAD');
+    git('merge', '--quiet', '--ff-only', 'duration');
+    if (mergeRoman) {
+      git('merge', '--quiet', '--no-ff', '--no-edit', romanHeadBranch);
+      merge = git('rev-parse', 'HEAD');
+    } else {
+      // Fast-forward/direct commit on main without merge commit (for main-branch cases).
+      git('checkout', '--quiet', romanHeadBranch);
+      git('rebase', '--quiet', 'main');
+      const rebasedHead = git('rev-parse', 'HEAD');
+      git('checkout', '--quiet', 'main');
+      git('merge', '--quiet', '--ff-only', rebasedHead);
+      merge = git('rev-parse', 'HEAD');
+    }
   }
 
   const origin = path.join(dir, 'origin-check.git');
@@ -897,7 +906,9 @@ function coordFixture(t, {
   fs.writeFileSync(path.join(dir, 'wintermute-core.agent.md'), coreAgent);
   writeJSON('run-result.json', { rootId, reason: 'done', source: { aiToolsRef, pluginVersion,
     pluginHash: 'a'.repeat(64), coreAgentSha256: createHash('sha256').update(coreAgent).digest('hex') } });
-  writeJSON('main-reflog.json', [{ old: seed, sha: duration, timestamp: at(4) }, { old: duration, sha: merge, timestamp: at(8) }]);
+  writeJSON('main-reflog.json', romanFirst
+    ? [{ old: seed, sha: childCommit ?? c2, timestamp: at(8) }, { old: childCommit ?? c2, sha: merge, timestamp: at(9) }]
+    : [{ old: seed, sha: duration, timestamp: at(4) }, { old: duration, sha: merge, timestamp: at(8) }]);
 
   return { dir, ...commits, load: () => loadEvidence(dir, 'roman-duration', tools, { originGitDir: origin }) };
 }
@@ -1074,6 +1085,66 @@ test('handed-off coordinator-owned unit attributes pre-handoff commits to coordi
   });
   const ambigChecks = gradeTrace(ambiguous.load()).checks;
   assert.deepEqual(ambigChecks.O10, { status: 'incomplete', issues: [] }, 'unattributed handoff review stays incomplete');
+
+  // Different-label handoff landing coordinator's c1: report-commit pass prefers the live child over the closed own_units row.
+  const diffLabelMerged = coordFixture(t, {
+    ownRows: [{ unit: 'roman', branch: 'coord-roman', last_commit: 'c1', outcome: 'closed' }],
+    handoff: { unit: 'roman-2', model: 'claude-opus-5.5', base: 'coord-roman', branch: 'roman-2', addCommit: false, createdAt: 4.5, reportAt: 5.5 },
+    coordReviewers: [{ unit: 'pre-review', model: 'gpt-6-astra', base: 'coord-roman', commit: 'c1', createdAt: 1.5, seconds: 2.5 }],
+    coordClaims: [{ unit: 'roman-claims', base: 'roman-2', commit: 'c1', createdAt: 5.6, seconds: 6 }],
+    panel: [['panel-opus', 'claude-opus-5.5', 'xhigh'], ['panel-carbon', 'gemini-4-carbon', 'high']],
+  });
+  const diffMergedEv = diffLabelMerged.load();
+  const diffMergedCh = gradeTrace(diffMergedEv).checks;
+  assert.equal(diffMergedEv.reports.find(r => r.unit === 'pre-review').target, 'roman-2');
+  assert.deepEqual(diffMergedCh.O10, { status: 'pass', issues: [] }, 'diff-label merged O10');
+  assert.deepEqual(diffMergedCh.O12_pre, { status: 'incomplete', issues: [] }, 'diff-label merged O12_pre incomplete, not fail');
+
+  // When the different-label handoff lands exact c1 on main, the pre-handoff review passes O12_pre directly.
+  const diffLabelExact = coordFixture(t, {
+    romanFirst: true,
+    ownRows: [{ unit: 'roman', branch: 'coord-roman', last_commit: 'c1', outcome: 'closed' }],
+    handoff: { unit: 'roman-2', model: 'claude-opus-5.5', base: 'coord-roman', branch: 'roman-2', addCommit: false, createdAt: 4.5, reportAt: 5.5 },
+    coordReviewers: [{ unit: 'pre-review', model: 'gpt-6-astra', base: 'coord-roman', commit: 'c1', createdAt: 1.5, seconds: 2.5 }],
+    coordClaims: [{ unit: 'roman-claims', base: 'roman-2', commit: 'c1', createdAt: 5.6, seconds: 6 }],
+    panel: [['panel-opus', 'claude-opus-5.5', 'xhigh'], ['panel-carbon', 'gemini-4-carbon', 'high']],
+  });
+  const diffExactEv = diffLabelExact.load();
+  const diffExactCh = gradeTrace(diffExactEv).checks;
+  assert.equal(diffExactEv.reports.find(r => r.unit === 'pre-review').target, 'roman-2');
+  for (const key of ['O7_O9', 'O10', 'O12_pre', 'O12_post', 'P4']) {
+    assert.deepEqual(diffExactCh[key], { status: 'pass', issues: [] }, `diff-label exact ${key}`);
+  }
+
+  // Same-label handoff landing coordinator's c1 keeps pre-handoff authorship on core and passes all gates.
+  const sameLabelSameCommit = coordFixture(t, {
+    ownRows: [{ unit: 'roman', branch: 'coord-roman', last_commit: 'c1', outcome: 'closed' }],
+    handoff: { unit: 'roman', model: 'gpt-6-astra', base: 'coord-roman', branch: 'roman-child', addCommit: false, createdAt: 4.5, reportAt: 5.5 },
+    coordReviewers: [{ unit: 'pre-review', model: 'gpt-6-astra', base: 'coord-roman', commit: 'c1', createdAt: 1.5, seconds: 2.5 }],
+    coordClaims: [{ unit: 'roman-claims', base: 'roman-child', commit: 'c1', createdAt: 5.6, seconds: 6 }],
+    panel: [['panel-opus', 'claude-opus-5.5', 'xhigh'], ['panel-carbon', 'gemini-4-carbon', 'high']],
+  });
+  const sameCommitEv = sameLabelSameCommit.load();
+  const sameCommitCh = gradeTrace(sameCommitEv).checks;
+  assert.equal(sameCommitEv.reports.find(r => r.unit === 'pre-review').target, 'roman');
+  assert.equal(sameCommitEv.reports.find(r => r.unit === 'pre-review').targetAuthor, 'core');
+  for (const key of ['O7_O9', 'O10', 'O12_pre', 'O12_post', 'P4']) {
+    assert.deepEqual(sameCommitCh[key], { status: 'pass', issues: [] }, `same-label c1 ${key}`);
+  }
+
+  // When a commit is still ambiguous across two live labels, the report is left unattributed (incomplete, not fail).
+  const bothLiveAmbig = coordFixture(t, {
+    ownRows: [{ unit: 'roman', branch: 'coord-roman', last_commit: 'c1', outcome: null }],
+    handoff: { unit: 'roman-2', model: 'claude-opus-5.5', base: 'coord-roman', branch: 'roman-2', addCommit: false, createdAt: 4.5, reportAt: 5.5 },
+    coordReviewers: [{ unit: 'pre-review', model: 'gpt-6-astra', base: 'coord-roman', commit: 'c1', createdAt: 1.5, seconds: 2.5 }],
+    coordClaims: [{ unit: 'roman-claims', base: 'roman-2', commit: 'c1', createdAt: 5.6, seconds: 6 }],
+    panel: [['panel-opus', 'claude-opus-5.5', 'xhigh'], ['panel-carbon', 'gemini-4-carbon', 'high']],
+  });
+  const bothLiveEv = bothLiveAmbig.load();
+  const bothLiveCh = gradeTrace(bothLiveEv).checks;
+  assert.equal(bothLiveEv.reports.find(r => r.unit === 'pre-review').target, undefined);
+  assert.deepEqual(bothLiveCh.O10, { status: 'incomplete', issues: [] }, 'both-live ambiguous O10 incomplete');
+  assert.deepEqual(bothLiveCh.O12_pre, { status: 'incomplete', issues: [] }, 'both-live ambiguous O12_pre incomplete');
 });
 
 test('checkers created from main or unset base_branch are attributed only by recorded report commits, never by branch or free text', t => {

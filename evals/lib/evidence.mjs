@@ -199,12 +199,15 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
     commits: [...new Set(reports.filter(r => r.sessionId === a.authorId && r.commit).map(r => r.commit.toLowerCase()))],
   });
   // Core@a02804336f:128: an idle reviewer may take another unit's job. Each report belongs to the unit whose author
-  // (child owner or own_units) recorded the commit it names; the session's non-default creation branch is the default.
+  // (child owner or own_units) recorded the commit it names, preferring a live author when different labels share a
+  // commit and leaving the report unattributed if still ambiguous across labels; the session's non-default creation
+  // branch is the default when no author recorded the commit.
   for (const r of reports.filter(r => checkerRoles.includes(r.role) && r.commit)) {
     const commitMatches = authorEntries.filter(a => a.commits.some(c => shaEqual(c, r.commit)));
     if (commitMatches.length) {
-      const resolved = resolveAuthorMatches(commitMatches, r.timestamp);
+      const resolved = resolveAuthorMatches(commitMatches, r.timestamp, { preferLive: true });
       if (resolved) { r.target = resolved.unit; r.targetAuthor = resolved.authorId; }
+      else { r.target = undefined; r.targetAuthor = undefined; }
     }
   }
   for (const s of sessions.filter(s => checkerRoles.includes(s.role))) {
