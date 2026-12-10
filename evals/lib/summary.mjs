@@ -42,7 +42,7 @@ function attemptNote(a) {
   if (!a) return '';
   if (a.number > 1) return `**Attempt ${a.number} (final), retry of \`${cell(a.retryOf)}\`:** shared caps left: ` +
     `$${a.caps.budgetUsd.toFixed(4)} and ${a.caps.timeoutSeconds} s, after attempt 1 (${cell(a.previous?.termination)}) ` +
-    `counted $${(a.previous?.countedUsd ?? 0).toFixed(4)} and used ${a.previous?.agentSeconds ?? 0} s of agent time.\n\n`;
+    `counted $${(a.previous?.countedUsd ?? 0).toFixed(4)} and used ${a.previous?.hostSeconds ?? 0} s of attempt time.\n\n`;
   if (a.retry) return `**Attempt 1, retried:** ${cell(a.retryDecision)}. Statistics use the retry, \`${cell(a.retry)}\`.\n\n`;
   return '';
 }

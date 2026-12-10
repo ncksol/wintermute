@@ -62,7 +62,8 @@ test('J3, R4 and R15: a trial identity changes with what the container receives 
 
 test('J3: run-host assembles the inputs and launch from lib/launch.mjs, the code identity fingerprints', () => {
   const host = fs.readFileSync(path.join(ROOT, 'scripts/run-host.mjs'), 'utf8');
-  for (const use of ['kickoffText(', 'INPUT_FILES', 'seedDir(', 'dockerRunArgs(', 'HOST_TIMEOUT_PAD_SECONDS']) assert.ok(host.includes(use), use);
+  // Each attempt's Docker timeout comes from its own caps (a retry's are reduced) plus the fingerprinted pad.
+  for (const use of ['kickoffText(', 'INPUT_FILES', 'seedDir(', 'dockerRunArgs(', 'timeout: hostTimeoutMs(caps)']) assert.ok(host.includes(use), use);
   assert.ok(!host.includes("'--cpus'") && !host.includes('kickoff-rules.md'), 'no second copy of the launch or the kickoff assembly');
   // The baseline descriptor is preserved only for the exact collector launch fragment and approved wrapper bytes. The
   // hosted runner's container limits (TRIAL_LIMITS) replaced the VM's and are the only difference.

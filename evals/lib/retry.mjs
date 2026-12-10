@@ -8,7 +8,9 @@ import { trialRows } from './trial-output.mjs';
 // first attempt already used. Missing usage is never free budget.
 // v2: spend accounting skips runtime housekeeping folders such as .session-operation-locks, which changes when a
 // retry is affordable.
-export const RETRY_POLICY = 'infra-once-shared-caps-v2';
+// v3: the first attempt's time is the host's clock around its Docker run, boot included, not the times in the trial's
+// run-result.json; the retry's Docker timeout comes from its reduced caps.
+export const RETRY_POLICY = 'infra-once-shared-caps-v3';
 const INFRA_TERMINATIONS = new Set(['infra_error', 'budget_unknown']);
 const AGENT_TERMINATIONS = new Set(['timeout', 'stalled', 'budget', 'no_landing', 'human_wait', 'agent_error']);
 
@@ -72,17 +74,9 @@ export function attemptSpend(dir) {
   }
 }
 
-// The agent clock starts at the prompt's acknowledgment, or at its dispatch when no acknowledgment arrived.
-// A root without either time may have run for an unknown time, so it is not retried.
-function agentSeconds(run) {
-  const start = run.promptAt ?? run.promptSentAt;
-  if (!start) return run.rootId ? null : 0;
-  const seconds = (Date.parse(run.samplingEndedAt) - Date.parse(start)) / 1000;
-  return Number.isFinite(seconds) && seconds >= 0 ? seconds : null;
-}
-
-// `spend` may be a function: it is called only when nothing cheaper has ruled the retry out.
-export function retryDecision(result, spend, caps, run = {}) {
+// `spend` may be a function: it is called only when nothing cheaper has ruled the retry out. `hostSeconds` is how long
+// the first attempt's Docker run took by the host's clock; a started second counts whole.
+export function retryDecision(result, spend, caps, hostSeconds) {
   const no = reason => ({ retry: false, reason });
   if (result.status !== 'infra_error') return no('not an infrastructure error');
   if (AGENT_TERMINATIONS.has(result.termination)) return no(`agent ${result.termination} is a graded failure`);
@@ -90,8 +84,8 @@ export function retryDecision(result, spend, caps, run = {}) {
   if (result.infraClass === 'account_gate') return no('account-gate failures fail fast');
   if (result.driver?.failFast) return no(`${result.driver.failFast} failures fail fast`);
   if (!result.infraClass && !INFRA_TERMINATIONS.has(result.termination)) return no('no infrastructure stop to retry');
-  const used = agentSeconds(run);
-  if (used === null) return no("the first attempt's agent time is unknown");
+  if (!(typeof hostSeconds === 'number' && Number.isFinite(hostSeconds) && hostSeconds >= 0)) return no("the first attempt's time is unknown");
+  const used = Math.ceil(hostSeconds);
   if (typeof spend === 'function') spend = spend();
   if (spend.status !== 'known') return no(`the first attempt's spend is unknown (${spend.reason})`);
   const budgetUsd = Math.round((caps.budgetUsd - spend.usd) * 1e7) / 1e7;

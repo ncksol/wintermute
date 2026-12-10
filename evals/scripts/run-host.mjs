@@ -15,7 +15,7 @@ import { trialSummary, preflightSummary } from '../lib/summary.mjs';
 import { RETRY_POLICY, trialCaps, attemptSpend, retryDecision } from '../lib/retry.mjs';
 import { trialIdentity, workingTree } from '../lib/identity.mjs';
 import { readImagePin, verifyPinnedImage } from '../lib/image.mjs';
-import { kickoffText, INPUT_FILES, seedDir, dockerRunArgs, HOST_TIMEOUT_PAD_SECONDS, COLLECTOR_MOUNTS, trialTaskConfig } from '../lib/launch.mjs';
+import { kickoffText, INPUT_FILES, seedDir, dockerRunArgs, hostTimeoutMs, COLLECTOR_MOUNTS, trialTaskConfig } from '../lib/launch.mjs';
 import { CAPTURE_DONE, RETIRED_PACK, restoreRetiredHeads } from '../lib/retired-heads.mjs';
 
 const task = taskConfig(process.env.EVAL_TASK ?? 'smoke');
@@ -177,10 +177,13 @@ try {
     fs.writeFileSync(path.join(input, 'config.json'), JSON.stringify({ task: trialTaskConfig(task), trial, identity, attempt: number, caps,
       mode: preflight ? 'preflight' : 'trial',
       modelLogin: 'ncksol', outputUid: process.getuid(), outputGid: process.getgid() }));
+    // The attempt's time for the retry decision is the host's own clock around the Docker run, never the trial's.
+    const started = performance.now();
     const run = spawnSync('docker', dockerRunArgs({ name, plugin, input, raw, root: ROOT, image }), {
-        input: credential ?? '', encoding: 'utf8', timeout: (task.timeout_seconds + HOST_TIMEOUT_PAD_SECONDS) * 1000,
+        input: credential ?? '', encoding: 'utf8', timeout: hostTimeoutMs(caps),
         maxBuffer: 8 * 1024 * 1024,
       });
+    const hostSeconds = (performance.now() - started) / 1000;
     current.log = `${run.stdout ?? ''}${run.stderr ?? ''}`;
     // The Docker CLI can return while the container still runs and writes raw: until Docker confirms it stopped,
     // nothing is read from raw and nothing (the oracle result above all) is written there.
@@ -212,7 +215,7 @@ try {
       driver.source = trialSource;
       fs.writeFileSync(runFile, JSON.stringify(driver, null, 2));
     }
-    return { run, driver, bundle: fs.existsSync(bundle) ? bundle : null, capture, driverFailure, trialSource };
+    return { run, driver, bundle: fs.existsSync(bundle) ? bundle : null, capture, driverFailure, trialSource, hostSeconds };
   }
 
   // The quarantined bundle is kept, and its host-built clone used, only once every object in it has been scanned, on
@@ -320,7 +323,7 @@ try {
     pending = { result, number: 1 };
     exitCode = exit;
     let spend = null, decision;
-    try { decision = retryDecision(result, () => (spend = attemptSpend(current.dir)), caps, driver); }
+    try { decision = retryDecision(result, () => (spend = attemptSpend(current.dir)), caps, first.hostSeconds); }
     catch (error) { decision = { retry: false, reason: `retry accounting failed (${String(error.message ?? error).split('\n')[0].slice(0, 120)})` }; }
     result.attempt = { number: 1, final: !decision.retry, policy: RETRY_POLICY, caps, countedUsd: spend?.usd ?? null,
       retry: decision.retry ? `${trialBase}-retry` : null, retryDecision: decision.reason };
@@ -328,7 +331,7 @@ try {
     publish(result, summarise(result));
     if (decision.retry) {
       const previous = { trial: trialBase, status: result.status, termination: result.termination,
-        infraErrors: result.infraErrors, countedUsd: decision.spentUsd, agentSeconds: decision.usedSeconds };
+        infraErrors: result.infraErrors, countedUsd: decision.spentUsd, hostSeconds: decision.usedSeconds };
       startAttempt(2);
       const retry = runAttempt(decision.caps);
       ({ result, exit } = gradeTrial(retry));
