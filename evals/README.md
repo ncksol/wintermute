@@ -993,6 +993,25 @@ outside an affected O12_pre gate. Archives that predate the snapshot keep the
 rows that their exact commit and plugin hash fix. A re-pin touches no row; a
 changed row needs the table and the matching check updated.
 
+Job labels. From plugin 1.12.0 every kickoff prompt core writes starts with a
+`wintermute-job:` line: the child's kind (`owner` or `one-off`), its tier-table
+row as a code, the units under review or check for the review rows,
+`claims-check` and `fact-check` (`*`, every unit, for a final panel judge), and
+`security=yes|no` on regular and critical reviews. For these trials the grader
+takes each child's role, row and units from its label only, never from
+`child_notes`, base branches or report timing; the 1.12.0 rule set otherwise uses
+the 1.10.0 tier rows and pins. A recorded `create_session` request whose kickoff
+has no label, or a malformed one, fails O7_O9, and its child's role is unknown.
+A job labelled `row=none` leaves O7_O9 incomplete, with a note. A unit with a
+second security review and no regular or critical review labelled
+`security=yes` fails O7_O9. A reviewer reviews only its labelled units: a report
+whose commit only another unit's author recorded fails O10 and counts toward no
+unit's gates. A light review needs a regular or critical review of its unit
+reported before the light reviewer was created; a unit is critical when its
+earliest-created review, other than a second security review, is a critical
+review. Other wrong review kinds are not detected
+([#28](https://github.com/ncksol/wintermute/issues/28)).
+
 In plugin 1.6.x the fact-check row allows Sol at `high`, Astra at `xhigh` for a
 source-backed check of a load-bearing document, or Argon at `high` for a
 closed-book check. Plugin 1.7.0 changed the closed-book option to Carbon at
@@ -1288,10 +1307,10 @@ otherwise they stay unattributed and dependent checks can be incomplete. Core
 assigns a reviewer's first unit, the one its `base_branch` names, when it
 creates it; when core gave it a later unit (or assigned a checker created
 without a matching non-default `base_branch`) is unrecorded (rule P: core's
-messages are free text), so the reviewer started on that unit at some point from
-its creation to its first report on it. A reused reviewer is graded for each
-unit with that unit's author and security scope: any failure fails, otherwise
-any unknown is incomplete. Whether a
+messages are free text), so before 1.12.0 the reviewer started on that unit at
+some point from its creation to its first report on it. A reused reviewer is
+graded for each unit with that unit's author and security scope: any failure
+fails, otherwise any unknown is incomplete. Whether a
 unit is critical and whether a second security reviewer was assigned before a
 landing are decided from these start windows from plugin 1.10.0 (earlier
 releases time unit criticality from reviewer creation); where start windows
@@ -1303,13 +1322,11 @@ second reviewer sent a verdict before a landing, one that definitely started on
 the unit before the landing fails the gate, whatever the others or the unit's
 own review did, and no limit on the readings of light reviews changes that; the
 gate is incomplete only when every one may have started on the unit after the
-landing. Known limit under 1.10.0: a critical or regular reviewer with no
-attributable unit, whose report shares a commit with another unit's second
+landing. Known limit from 1.10.0 to 1.11.x: a critical or regular reviewer with
+no attributable unit, whose report shares a commit with another unit's second
 security review, is graded once with no unit, against its own critical or
-regular row, though as that unit's security review it might fail. Core labelling
-every reviewer with its unit and tier row
-([#27](https://github.com/ncksol/wintermute/issues/27)) is to replace this
-inference.
+regular row, though as that unit's security review it might fail. From 1.12.0
+job labels replace this inference (see Job labels).
 Unknown roles, verdicts or ambiguous exceptions remain incomplete, not
 validated violations. Delegation and the other invariants are judged only once
 a prompt reached the root session (its `user.message`, the driver's recorded
