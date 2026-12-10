@@ -5,11 +5,12 @@ import crypto from 'node:crypto';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { ROOT, taskConfig, verifyOrigin } from '../lib/tasks.mjs';
 import { agentTools, loadEvidence, gradeEvidence, gradeInterruptedTrial, cloneOriginBundle } from '../lib/evidence.mjs';
-import { validateCredential, scanArtifacts, assertCleanBytes } from '../lib/security.mjs';
+import { validateCredential, assertCleanBytes } from '../lib/security.mjs';
+import { scanTrialArtifacts, trialSessionCount } from '../lib/trial-output.mjs';
 import { retainTrial, assertOutsideCheckout } from '../lib/retention.mjs';
 import { confirmStopped, importTrialOutput } from '../lib/host-artifacts.mjs';
 import { cleanupTrial } from '../lib/cleanup.mjs';
-import { accountClientId, accountGate, preflightVerdict, readWsFrames, recordedSessions } from '../lib/account.mjs';
+import { accountClientId, accountGate, preflightVerdict, readWsFrames } from '../lib/account.mjs';
 import { trialSummary, preflightSummary } from '../lib/summary.mjs';
 import { RETRY_POLICY, trialCaps, attemptSpend, retryDecision } from '../lib/retry.mjs';
 import { trialIdentity, workingTree } from '../lib/identity.mjs';
@@ -113,7 +114,7 @@ function publish(result, summary) {
   // dir never holds the driver's manifest (lib/host-artifacts.mjs); this one covers the host-side grade.
   fs.writeFileSync(path.join(dir, 'results.json'), JSON.stringify(result, null, 2), { flag: 'wx' });
   fs.writeFileSync(path.join(dir, 'summary.md'), summary, { flag: 'wx' });
-  const files = scanArtifacts(dir, exactSecrets);
+  const files = scanTrialArtifacts(dir, exactSecrets);
   fs.writeFileSync(path.join(dir, 'MANIFEST.sha256'), files.sort().map(f =>
     `${crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex')}  ${path.relative(dir, f)}`).join('\n') + '\n', { flag: 'wx' });
   const retained = retainTrial(resultsRoot, runId, trialId, dir, {
@@ -192,7 +193,7 @@ try {
     if (dropped.length) console.warn(`Dropped trial output at host-owned names: ${dropped.join(', ')}`);
     if (oracleFile) fs.copyFileSync(oracleFile, path.join(dir, 'oracle.json'), fs.constants.COPYFILE_EXCL);
     fs.writeFileSync(path.join(dir, 'container.log'), current.log, { flag: 'wx' });
-    scanArtifacts(dir, exactSecrets);
+    scanTrialArtifacts(dir, exactSecrets);
     const runFile = path.join(dir, 'run-result.json');
     const hasRunResult = fs.existsSync(runFile);
     const driverFailure = preflight ? null : driverInterruption(dir, run, hasRunResult);
@@ -299,7 +300,7 @@ try {
   if (preflight) {
     const frames = readWsFrames(current.dir) ?? [];
     const gate = accountGate(frames);
-    const sessions = recordedSessions(current.dir, frames);
+    const sessions = trialSessionCount(current.dir, frames);
     const verdict = preflightVerdict(gate, sessions);
     if (driver.reason !== 'preflight') verdict.reasons.push(`driver: ${driver.error ?? driver.reason}`);
     const passed = verdict.passed && driver.reason === 'preflight';

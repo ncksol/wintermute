@@ -4,13 +4,13 @@ import os from 'node:os';
 import { agentTools, loadEvidence, gradeEvidence, gradeInterruptedTrial, cloneOriginBundle } from '../lib/evidence.mjs';
 import { ROOT, taskConfig, verifyOrigin } from '../lib/tasks.mjs';
 import { rescoreIdentity, recordedFacts } from '../lib/identity.mjs';
-import { scanArtifacts } from '../lib/security.mjs';
+import { scanTrialArtifacts } from '../lib/trial-output.mjs';
 import { RETIRED_PACK, restoreRetiredHeads } from '../lib/retired-heads.mjs';
 import { readImagePin, verifyPinnedImage } from '../lib/image.mjs';
 
 const [dir, task, plugin, output, explicitImage] = process.argv.slice(2);
 if (!dir || !task || !plugin || !output) throw new Error('Usage: grade ARCHIVE TASK PLUGIN OUTPUT [IMAGE]');
-scanArtifacts(dir);
+scanTrialArtifacts(dir);
 const { driverFailure, identity: hostIdentity, trial: hostTrial, ...facts } = recordedFacts(dir);
 const bundle = path.join(dir, 'origin.bundle');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'eval-grade-'));
@@ -69,6 +69,6 @@ try {
       `${v.notes?.length ? ` (${v.notes.join('; ')})` : ''}`).join('\n') +
     (result.infraErrors.length ? `\n\nMissing evidence: ${result.infraErrors.join(', ')}.\n` : '\n');
   fs.writeFileSync(path.join(output, 'summary.md'), summary);
-  scanArtifacts(output);
+  scanTrialArtifacts(output);
   console.log(summary);
 } finally { fs.rmSync(tmp, { recursive: true, force: true }); }

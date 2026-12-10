@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { gzipSync } from 'node:zlib';
 import { scanArtifacts, validateCredential, sanitizedEnv } from '../lib/security.mjs';
+import { scanTrialArtifacts } from '../lib/trial-output.mjs';
 
 test('only a fine-grained PAT is accepted and errors never include it', () => {
   const fine = 'github_pat_' + 'a'.repeat(75);
@@ -21,6 +23,17 @@ test('binary, nested and linked artifacts are checked before any publication', (
     fs.unlinkSync(path.join(dir, 'data.db'));
     fs.symlinkSync('/etc/hosts', path.join(dir, 'escape'));
     assert.throws(() => scanArtifacts(dir), /link/i);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the host refuses a gzip member that expands past the import limit, and still scans what it inflates', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eval-gzip-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'events.jsonl.gz'), gzipSync(Buffer.alloc(4096)));
+    assert.throws(() => scanTrialArtifacts(dir, [], { bytes: 1024 }), /expands past the import limit/);
+    assert.equal(scanTrialArtifacts(dir, [], { bytes: 4096 }).length, 1);
+    fs.writeFileSync(path.join(dir, 'events.jsonl.gz'), gzipSync(Buffer.from('github_pat_' + 'a'.repeat(75))));
+    assert.throws(() => scanTrialArtifacts(dir, [], { bytes: 4096 }), /credential/i);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 

@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { usageCost, spendState } from './metrics.mjs';
 import { isSessionId, sessionStateDir } from './session-ids.mjs';
+import { trialRows } from './trial-output.mjs';
 
 // Design rule 6: an infrastructure stop is retried once, with the same policy in both arms, inside the caps the
 // first attempt already used. Missing usage is never free budget.
@@ -50,9 +50,7 @@ export function attemptSpend(dir) {
   try {
     const file = path.join(dir, 'data.db');
     if (!fs.existsSync(file)) return unknown('no session database');
-    const db = new DatabaseSync(file, { readOnly: true });
-    let rows;
-    try { rows = db.prepare('SELECT id, total_nano_aiu FROM sessions').all(); } finally { db.close(); }
+    const rows = trialRows(file, 'sessions', { columns: ['id', 'total_nano_aiu'] });
     const state = path.join(dir, 'session-state');
     // Session folders only: the runtime also keeps hidden housekeeping folders such as .session-operation-locks there.
     const ids = new Set([...rows.map(r => r.id), ...(fs.existsSync(state) ? fs.readdirSync(state).filter(f => !f.startsWith('.')) : [])]);

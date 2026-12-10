@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { scanArtifacts } from './security.mjs';
+import { scanTrialArtifacts } from './trial-output.mjs';
 
 const RUN_ID = /^\d+(?:-\d+)?$/;
 const MARKER = 'wintermute-eval-results-v1';
@@ -42,7 +42,7 @@ export function assertOutsideCheckout(root, ...checkouts) {
 export function retainTrial(root, runId, trialId, source, { keepRuns = 20, exactSecrets = [] } = {}) {
   if (!RUN_ID.test(runId) || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,80}$/.test(trialId) ||
       !Number.isInteger(keepRuns) || keepRuns < 1) throw new Error('Invalid retention identity or limit');
-  scanArtifacts(source, exactSecrets);
+  scanTrialArtifacts(source, exactSecrets);
   // Run folders are private (0700); an existing root keeps the mode its owner chose.
   const created = fs.mkdirSync(root, { recursive: true, mode: 0o700 });
   directory(root);
@@ -61,7 +61,7 @@ export function retainTrial(root, runId, trialId, source, { keepRuns = 20, exact
   try {
     fs.cpSync(source, staging, { recursive: true, errorOnExist: true, force: false });
     fs.chmodSync(staging, 0o700);
-    scanArtifacts(staging, exactSecrets);
+    scanTrialArtifacts(staging, exactSecrets);
     fs.renameSync(staging, output);
   } finally {
     if (fs.existsSync(staging)) fs.rmSync(staging, { recursive: true, force: true });

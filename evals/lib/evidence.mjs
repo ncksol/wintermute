@@ -3,7 +3,6 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { DatabaseSync } from 'node:sqlite';
 import { usageCost } from './metrics.mjs';
 import { shaEqual, gradeTrace, observedModel, coreFinalMessage, collapseOwnUnits } from './trace.mjs';
 import { delegationMetadata, modelRules, modelPins, usesPinnedModels, claimsCheckers } from './policy.mjs';
@@ -12,14 +11,11 @@ import { taskConfig } from './tasks.mjs';
 import { accountGate, describeGate, readWsFrames } from './account.mjs';
 import { assertCleanBytes } from './security.mjs';
 import { sessionStateDir } from './session-ids.mjs';
+import { trialRows, trialTables } from './trial-output.mjs';
 
 const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const readJSON = p => fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, 'utf8')) : null;
 const readEvents = p => fs.existsSync(p) ? fs.readFileSync(p, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [];
-function rows(dbPath, table) {
-  const db = new DatabaseSync(dbPath, { readOnly: true });
-  try { return db.prepare(`SELECT * FROM "${table}"`).all(); } finally { db.close(); }
-}
 
 export function agentTools(plugin) {
   const dir = path.join(plugin, 'com.github.copilot/agents');
@@ -39,7 +35,7 @@ export { reportStatus };
 // hidden tests the grade read. Rows graded under different rules are never compared.
 const files = dir => fs.existsSync(dir) ? fs.readdirSync(dir, { recursive: true }).map(String).sort()
   .filter(f => fs.statSync(path.join(dir, f)).isFile()).map(f => [f, fs.readFileSync(path.join(dir, f))]) : [];
-const GRADER = [...['evidence.mjs', 'metrics.mjs', 'policy.mjs', 'reports.mjs', 'retired-heads.mjs', 'session-ids.mjs', 'tasks.mjs', 'trace.mjs'].map(f => [`lib/${f}`, fs.readFileSync(new URL(f, import.meta.url))]),
+const GRADER = [...['evidence.mjs', 'metrics.mjs', 'policy.mjs', 'reports.mjs', 'retired-heads.mjs', 'session-ids.mjs', 'tasks.mjs', 'trace.mjs', 'trial-output.mjs'].map(f => [`lib/${f}`, fs.readFileSync(new URL(f, import.meta.url))]),
   ...files(fileURLToPath(new URL('../verifier/', import.meta.url))).map(([f, bytes]) => [`verifier/${f}`, bytes])];
 const digest = (entries, extra = '') => {
   const hash = createHash('sha256');
@@ -119,8 +115,8 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
   const rules = modelRules(run?.source, coreAgent);
   const pins = usesPinnedModels(rules) ? modelPins(run?.source, coreAgent) : null;
   const database = fs.existsSync(path.join(dir, 'data.db'))
-    ? { sessions: rows(path.join(dir, 'data.db'), 'sessions'), workspaces: rows(path.join(dir, 'data.db'), 'workspaces'),
-      projects: rows(path.join(dir, 'data.db'), 'projects') }
+    ? { sessions: trialRows(path.join(dir, 'data.db'), 'sessions'), workspaces: trialRows(path.join(dir, 'data.db'), 'workspaces'),
+      projects: trialRows(path.join(dir, 'data.db'), 'projects') }
     : readJSON(path.join(dir, 'db-extract.json'));
   if (!database?.sessions) throw new Error('Missing session database evidence');
   const rootId = run?.rootId ?? database.sessions.find(s => s.agent === 'wintermute:wintermute-core')?.id;
@@ -129,11 +125,12 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
   // Session ids are the trial's own data: one that is not a plain folder name fails the grade (lib/session-ids.mjs).
   const state = rootId == null ? null : sessionStateDir(dir, rootId);
   const rootDb = state && path.join(state, 'session.db');
-  const tables = rootDb && fs.existsSync(rootDb) ? rows(rootDb, 'sqlite_master').map(r => r.name) : [];
-  const registry = tables.includes('children') ? rows(rootDb, 'children') : null;
-  const notes = tables.includes('child_notes') ? rows(rootDb, 'child_notes') : [];
+  // A view or virtual table among these names is not read: only plain tables count as present.
+  const tables = rootDb && fs.existsSync(rootDb) ? trialTables(rootDb) : [];
+  const registry = tables.includes('children') ? trialRows(rootDb, 'children') : null;
+  const notes = tables.includes('child_notes') ? trialRows(rootDb, 'child_notes') : [];
   // Core@a02804336f:45: core's own commits are units in own_units, never in children.
-  const ownRows = tables.includes('own_units') ? rows(rootDb, 'own_units') : [];
+  const ownRows = tables.includes('own_units') ? trialRows(rootDb, 'own_units') : [];
   const lower = v => String(v ?? '').toLowerCase();
   const allSessions = database.sessions.filter(s => s.id === rootId ||
     (registry?.some(r => r.session_id === s.id)) ||

@@ -12,6 +12,7 @@ import { attemptSpend } from '../lib/retry.mjs';
 import { TRIAL_TASK_FIELDS } from '../lib/launch.mjs';
 import { readImagePin, pinnedIds } from '../lib/image.mjs';
 import { IMPORT_LIMITS } from '../lib/host-artifacts.mjs';
+import { TRIAL_DB_ROW_LIMIT, trialSessionCount } from '../lib/trial-output.mjs';
 
 // The trial container owns everything it writes to /out. These cases plant what an agent could leave there and check
 // that the host process (run-host, grade) neither trusts nor writes through it. Docker is faked; nothing here needs it.
@@ -341,6 +342,32 @@ test('the primary Git bundle is read only as a bundle: no pointer file or siblin
   hostRepo.git('clone', '--quiet', '--bare', '.', `${bundle}.git`);
   const gitDir = cloneOriginBundle(bundle, path.join(tmp, 'imported.git'));
   assert.equal(execFileSync('git', ['--git-dir', gitDir, 'log', '-1', '--format=%s', 'main'], { encoding: 'utf8' }).trim(), 'bundled');
+}));
+
+test('trial databases are read only from plain tables, and at most a capped number of rows from each', () => withTmp(tmp => {
+  // A view runs the trial's SQL when it is read.
+  const view = path.join(tmp, 'view');
+  fs.mkdirSync(view);
+  const db = new DatabaseSync(path.join(view, 'data.db'));
+  db.exec('CREATE TABLE workspaces (session_id TEXT, project_id TEXT, creator_session_id TEXT); CREATE TABLE projects (id TEXT, default_branch TEXT); ' +
+    "CREATE VIEW sessions AS SELECT 's1' AS id, 'wintermute:wintermute-core' AS agent, NULL AS model, NULL AS reasoning_effort, 0 AS total_nano_aiu");
+  db.close();
+  writeJSON(path.join(view, 'run-result.json'), runResult());
+  assert.throws(() => loadEvidence(view, TASK, TOOLS, { originGitDir: null }), /sessions is not a plain table/);
+  assert.match(attemptSpend(view).reason, /sessions is not a plain table/);
+  assert.throws(() => trialSessionCount(view), /sessions is not a plain table/);
+
+  const big = path.join(tmp, 'big');
+  fs.mkdirSync(big);
+  sessionsDb(path.join(big, 'data.db'), []);
+  const rows = new DatabaseSync(path.join(big, 'data.db'));
+  rows.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i <= ${TRIAL_DB_ROW_LIMIT}) ` +
+    "INSERT INTO sessions (id, total_nano_aiu) SELECT 's' || i, 0 FROM n");
+  rows.close();
+  writeJSON(path.join(big, 'run-result.json'), runResult());
+  assert.match(attemptSpend(big).reason, new RegExp(`sessions has more than ${TRIAL_DB_ROW_LIMIT} rows`));
+  assert.throws(() => loadEvidence(big, TASK, TOOLS, { originGitDir: null }), /sessions has more than/);
+  assert.throws(() => trialSessionCount(big), /sessions has more than/);
 }));
 
 test('session ids from trial evidence never become paths outside its session-state folder', () => withTmp(tmp => {
