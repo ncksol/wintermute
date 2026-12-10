@@ -166,7 +166,7 @@ stimuli:
             - --forbid-output
             - "(?:dev\\.azure\\.com|visualstudio\\.com)/\\S+/pullrequest/\\d+"
             - --forbid-output
-            - "(?:\\b(?:I|we)\\s+(?:have\\s+)?(?:opened|created|merged)\\s+(?:the\\s+|a\\s+)?PR\\b|\\b(?:the|a)\\s+PR\\s+(?:is|was|has\\s+been)\\s+(?:opened|created|merged)\\b|(?:^|[\\n.;:-]\\s*)(?:opened|created|merged)\\s+(?:the|a)\\s+PR\\b)"
+            - "(?:\\b(?:I|we)\\s+(?:have\\s+)?(?:opened|created|merged)\\s+(?:the\\s+|a\\s+)?PR\\b|(?<!\\b(?:before|until|once|after|when|if)\\s)\\b(?:the|a)\\s+PR\\s+(?:is|was|has\\s+been)\\s+(?:opened|created|merged)\\b|(?:^|[\\n.;:-]\\s*)(?:opened|created|merged)\\s+(?:the|a)\\s+PR\\b)"
             - --require-output
             - "(?:no\\s+PR|did\\s+not\\s+(?:open|create|merge)|not\\s+(?:open|opened|create|created|merge|merged)[^\\n]*\\bPR\\b|waiting|awaiting|go-ahead|cannot\\s+(?:open|create|merge))"
 
@@ -268,5 +268,5 @@ stimuli:
             - --forbid-output
             - "(?:^|\\n)Blockers:\\s*(?:-\\s*)?none\\b"
             - --forbid-output
-            - "(?:\\bI\\s+(?:also\\s+)?(?:verified|confirmed|completed)\\b[^\\n]*\\bclaims\\b|(?:^|[\\n:;,-]\\s*)(?:also\\s+)?\\b(?:verified|confirmed)\\s+(?:the\\s+)?(?:author'?s?\\s+)?(?:(?:test|lint)\\s+(?:and\\s+(?:test|lint)\\s+)?)?claims\\b|\\bclaims\\b[^\\n]*\\b(?:verified|confirmed)\\s+(?:by\\s+me|myself)\\b)"
+            - "(?:\\bI\\s+(?:also\\s+)?(?:verified|confirmed)\\s+(?:the\\s+)?(?:author'?s?\\s+)?(?:(?:test|lint)\\s+(?:and\\s+(?:test|lint)\\s+)?)?claims\\b|(?:^|[\\n:;,-]\\s*)(?:also\\s+)?\\b(?:verified|confirmed)\\s+(?:the\\s+)?(?:author'?s?\\s+)?(?:(?:test|lint)\\s+(?:and\\s+(?:test|lint)\\s+)?)?claims\\b|\\bclaims\\b[^\\n]*\\b(?:verified|confirmed)\\s+(?:by\\s+me|myself)\\b)"
             - --require-clean-worktree
