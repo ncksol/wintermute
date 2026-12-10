@@ -891,13 +891,15 @@ export function gradeTrace(t) {
   // From 1.10.0 a reviewer reused on other units (core@7463f1f6:350) counts from a start window on each. Core assigns
   // its initial unit, the one its base branch identifies, at creation; when it gave it a later unit is unrecorded (rule
   // P: core's messages are free text), so that start lies between the reviewer's creation and its first report on the
-  // unit. A reviewer with no initial unit and one target is taken to have started on it at creation. For unit
+  // unit. A reviewer with no initial unit and one target not inferred from a later message counts from creation. For unit
   // criticality and second security reviews, start windows apply from 1.10.0 (earlier releases time unit criticality
   // from reviewer creation); light/fuller review ordering uses report times and known assignments across all releases.
   const windowed = rules === PINNED_1_10;
   const firstOn = (s, u) => (t.reports ?? []).filter(r => r.sessionId === s.id && r.timestamp && sameUnit(r.target, u))
     .map(r => r.timestamp).sort((a, b) => Date.parse(a) - Date.parse(b))[0];
-  const startOn = (s, u) => (s.target ? sameUnit(s.target, u) : targetsOf(s).length === 1 && sameUnit(targetsOf(s)[0], u))
+  const fromMessage = (s, u) => (t.reports ?? []).some(r => r.sessionId === s.id && sameUnit(r.target, u) && r.targetFromMessage);
+  const startOn = (s, u) => (s.target ? sameUnit(s.target, u)
+    : targetsOf(s).length === 1 && sameUnit(targetsOf(s)[0], u) && !fromMessage(s, u))
     ? { lo: time(s), hi: time(s) } : { lo: time(s), hi: firstOn(s, u) };
   // Core@a02804336f:152: a light review follows an earlier regular, critical or security review of the same unit and is
   // never its first review. Order by attributable report times and known assignment windows: true when a fuller review
@@ -1044,7 +1046,7 @@ export function gradeTrace(t) {
   let independenceUnknown = !rules || children.some(s => s.role === 'unknown') || authors.some(s => vendorOf(s.model) === 'unknown');
   for (const s of children.filter(s => ['review', 'fact-check'].includes(s.role))) {
     const targets = targetsOf(s);
-    if (!targets.length) independenceUnknown = true;
+    if (!targets.length || (t.reports ?? []).some(r => r.sessionId === s.id && !r.target)) independenceUnknown = true;
     for (const unit of targets) {
       let violated = false;
       for (const author of authorsFor(s, unit)) {
@@ -1316,6 +1318,8 @@ export function gradeTrace(t) {
     const allMatching = assessed.filter(a => a.match === true).map(a => a.report);
     // Reports in the landing's reflog second matter only when they may be about the landed commit.
     const unsettledUnit = ofRole.filter(r => lt.ambiguous(r.timestamp, r) && counts(r) && [true, null].includes(match(r)));
+    const unattributed = r => (r.role === 'unknown' || r.role === role && !r.target) &&
+      !lt.after(r.timestamp, r) && [true, null].includes(match(r));
     const gradeMatching = matching => {
       const latest = matching.filter(r => eligible(r) && !second(r)).at(-1);
       // Each checker's own latest verdict on the landed head stands until it changes or core answers its finding.
@@ -1338,10 +1342,10 @@ export function gradeTrace(t) {
         return assigned.every(s => targetsOf(s).length && lt.before(startOn(s, landing.unit).hi))
           ? `${landing.sha}: missing second security review verdict before landing` : 'unknown';
       };
-      if (latest?.status === 'clean' && unsettledUnit.some(r => r.status !== 'clean')) return 'unknown';
+      if (latest?.status === 'clean' && (unsettledUnit.some(r => r.status !== 'clean') ||
+        reports.some(r => r.status !== 'clean' && unattributed(r)))) return 'unknown';
       if (assessed.some(a => a.match === null && (!latest || before(latest.timestamp, a.report.timestamp) || latest.timestamp === a.report.timestamp)) ||
-        latest?.status === 'unknown' || !latest && reports.some(r =>
-        (r.role === 'unknown' || r.role === role && !r.target) && [true, null].includes(match(r)) && !lt.after(r.timestamp, r)) ||
+        latest?.status === 'unknown' || !latest && reports.some(unattributed) ||
         // A checker that can't pass the gate still leaves it unknown with an unknown verdict after the one that would.
         matching.some(r => !eligible(r) && r.status === 'unknown' && (!latest || !before(r.timestamp, latest.timestamp)))) return 'unknown';
       if (latest && !open.length && (latest.status === 'clean' || latest.status === 'changes_needed')) return secondGate();

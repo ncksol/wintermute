@@ -256,51 +256,70 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
       targetFromText.add(s.id);
     }
   }
-  // Stamp the creation-time base_branch/brief target only on reports before the first later root message that names a
-  // different unit. Reports after such a message take that message's unit when unique, else stay unattributed; reports
-  // that cannot be ordered with a differing message also stay unattributed.
+  // Message text never overrides a base_branch target. For a brief-only target, stamp it only on reports before the
+  // first later root message naming a different unit; leave later (or unorderable) reports unattributed unless commit
+  // evidence below identifies their unit. When neither base_branch nor brief names a unit, attribute reports from the
+  // session's first uniquely named unit in root messages only before any message naming a different unit.
   for (const s of sessions.filter(s => checkerRoles.includes(s.role))) {
-    const initial = s.target ? { unit: s.target, authorId: s.targetAuthor, fromText: targetFromText.has(s.id) } : null;
+    if (s.target && !targetFromText.has(s.id)) continue;
+    const initial = s.target ? { unit: s.target, authorId: s.targetAuthor } : null;
     const unitMsgs = (rootMessagesTo.get(s.id) ?? [])
       .map((m, index) => ({ ...m, index, ts: Date.parse(m.timestamp), ...analyzeText(m.message, m.timestamp ?? s.requestedAt) }))
       .filter(m => m.units.length > 0);
     if (unitMsgs.every(m => Number.isFinite(m.ts))) unitMsgs.sort((a, b) => a.ts - b.ts || a.index - b.index);
-    const diffMsgs = initial ? unitMsgs.filter(m => m.units.some(u => lower(u) !== lower(initial.unit))) : unitMsgs;
     const hasUntimed = unitMsgs.some(m => !Number.isFinite(m.ts));
-    for (const r of reports.filter(r => r.sessionId === s.id)) {
-      if (!diffMsgs.length) {
-        if (initial) {
+    if (initial) {
+      const diffMsgs = unitMsgs.filter(m => m.units.some(u => lower(u) !== lower(initial.unit)));
+      for (const r of reports.filter(r => r.sessionId === s.id)) {
+        if (!diffMsgs.length) {
           r.target = initial.unit;
           r.targetAuthor = initial.authorId;
-          if (initial.fromText) reportFromText.add(r);
+          reportFromText.add(r);
+          continue;
+        }
+        const rTs = Date.parse(r.timestamp);
+        if (!Number.isFinite(rTs) || hasUntimed || unitMsgs.some(m => m.ts === rTs)) {
+          r.target = undefined;
+          r.targetAuthor = undefined;
+          continue;
+        }
+        const prior = unitMsgs.filter(m => m.ts < rTs);
+        if (!prior.some(m => diffMsgs.includes(m))) {
+          r.target = initial.unit;
+          r.targetAuthor = initial.authorId;
+          reportFromText.add(r);
         } else {
           r.target = undefined;
           r.targetAuthor = undefined;
         }
+      }
+      continue;
+    }
+    const first = !hasUntimed && unitMsgs[0]?.resolved ? unitMsgs[0] : null;
+    const diffMsgs = first ? unitMsgs.filter(m => m.units.some(u => lower(u) !== lower(first.resolved.unit))) : unitMsgs;
+    for (const r of reports.filter(r => r.sessionId === s.id)) {
+      if (!first) {
+        r.target = undefined;
+        r.targetAuthor = undefined;
         continue;
       }
       const rTs = Date.parse(r.timestamp);
-      if (!Number.isFinite(rTs) || hasUntimed || unitMsgs.some(m => m.ts === rTs)) {
+      if (!Number.isFinite(rTs) || unitMsgs.some(m => m.ts === rTs)) {
         r.target = undefined;
         r.targetAuthor = undefined;
         continue;
       }
       const prior = unitMsgs.filter(m => m.ts < rTs);
-      if (!prior.some(m => diffMsgs.includes(m))) {
-        if (initial) {
-          r.target = initial.unit;
-          r.targetAuthor = initial.authorId;
-          if (initial.fromText) reportFromText.add(r);
-        } else {
-          r.target = undefined;
-          r.targetAuthor = undefined;
-        }
+      if (!prior.length || prior.some(m => diffMsgs.includes(m))) {
+        r.target = undefined;
+        r.targetAuthor = undefined;
         continue;
       }
       const last = prior.at(-1);
       if (last.resolved) {
         r.target = last.resolved.unit;
         r.targetAuthor = last.resolved.authorId;
+        r.targetFromMessage = true;
         reportFromText.add(r);
       } else {
         r.target = undefined;
@@ -315,7 +334,10 @@ export function loadEvidence(dir, taskId, tools, options = {}) {
     const commitMatches = authorEntries.filter(a => a.commits.some(c => shaEqual(c, r.commit)));
     if (commitMatches.length) {
       const resolved = resolveAuthorMatches(commitMatches, r.timestamp);
-      if (resolved) { r.target = resolved.unit; r.targetAuthor = resolved.authorId; reportFromText.delete(r); commitAttributed.add(r); }
+      if (resolved) {
+        if (r.target && lower(r.target) !== lower(resolved.unit)) delete r.targetFromMessage;
+        r.target = resolved.unit; r.targetAuthor = resolved.authorId; reportFromText.delete(r); commitAttributed.add(r);
+      }
     }
   }
   for (const s of sessions.filter(s => checkerRoles.includes(s.role))) {
