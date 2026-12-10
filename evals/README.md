@@ -177,7 +177,16 @@ over the import budget of 2 GiB or 100,000 entries, counted at the sizes the
 files claim (`IMPORT_LIMITS` in `lib/host-artifacts.mjs`). The task's oracle
 result (`oracle.json`), the logs and the grades are written only to that
 host-owned folder, which is the one retained, so no trial sees the oracle result,
-retries included. The trial has outbound model access; it is not a network-deny
+retries included. The host reads the trial's SQLite files (`data.db` and the
+root's `session.db`) read-only with `trusted_schema` off, from plain tables only
+(no views or virtual tables), and at most 100,000 rows of a table; more is an
+error, never a partial read. Its credential scans inflate a gzip file only up
+to the 2 GiB import limit, and a larger one fails the scan. That code is in
+`lib/trial-output.mjs`, which is host-only: the container's own
+`lib/security.mjs` and `lib/account.mjs` are unchanged, so the trial identity
+is too, and the container's scan of its own export has no inflation limit.
+Text from the trial goes into the job log and step summary only as a single
+table cell, so it can't start a line, and with it a workflow command. The trial has outbound model access; it is not a network-deny
 sandbox.
 
 The driver samples usage every 10 seconds, aborting at $15 or 45 minutes from the
@@ -196,15 +205,17 @@ is graded `infra_error` with `infraClass: account_gate`: a credential or
 infrastructure failure, never an agent result. Any such evidence keeps normal
 grading and the full invariant summary.
 
-**Infrastructure retry** (policy `infra-once-shared-caps-v2`, recorded in every
+**Infrastructure retry** (policy `infra-once-shared-caps-v3`, recorded in every
 run's identity and compared for retried attempts; v2 counts spend without the
-runtime's housekeeping folders such as `.session-operation-locks`). A trial that grades `infra_error` with an infrastructure termination
+runtime's housekeeping folders such as `.session-operation-locks`; v3 times the
+first attempt with the host's clock). A trial that grades `infra_error` with an infrastructure termination
 (`infra_error` or `budget_unknown`) is retried once, automatically.
 - The retry shares the original caps. Its budget is $15 minus the spend counted
   across every session of the first attempt, and its time is 45 minutes minus
-  the first attempt's agent time, from the prompt's dispatch (or its
-  acknowledgment) to the end of sampling. A root with no recorded prompt time is
-  not retried.
+  the first attempt's time by the host's clock around its Docker run, boot
+  included, with a started second counted whole. Times the trial recorded in
+  `run-result.json` don't count. The retry's Docker timeout comes from these
+  reduced caps, plus the usual 15-minute pad.
 - If any first-attempt usage is unknown or incomplete, there is no retry.
   Missing usage is never free budget. That includes a model call with no
   usage receipt, a session the driver or the App's WebSocket named but the
@@ -228,11 +239,18 @@ App/runtime logs, a scrubbed database, origin bundle and reflog. Sensitive text
 columns are cleared and the database is vacuumed. Credential scans check text,
 binary and gzip files, plus inflated objects in the primary origin bundle.
 A hit in these primary trial artifacts fails the job and prevents retention.
-The host checks the primary bundle again itself, on every exit: it clones the
-bundle, only if it is a regular file, into host-only storage with no inherited
-Git config, and scans every object the bundle carries, unreachable ones too.
-Graph evidence and hidden tests use only that clone, never a Git directory the
-trial left behind. A bundle that fails is discarded, not retained, and the trial
+The host checks the primary bundle again itself, on every exit. It imports the
+bundle only if it is a regular file that starts with a Git bundle header
+(`# v2 git bundle` or `# v3 git bundle`), with `git bundle unbundle` into a new
+bare repository in host-only storage with no inherited Git config, so Git never
+treats the path as a repository or a pointer to one. The bundle's branches and
+tags become refs, as in a bare clone; `npm run grade` imports a copy of the
+archive's bundle at a path it names. The host then scans every object the bundle
+carries, unreachable ones too. Graph evidence and hidden tests use only that
+repository, never a Git directory the trial left behind. The commit ids in the
+trial's `main-reflog.json` must be full object ids (40 or 64 lowercase hex
+digits), or grading fails as an infrastructure error, and every host Git command
+ends option parsing before the revisions it is given. A bundle that fails is discarded, not retained, and the trial
 is an infrastructure error without hidden-test results.
 Results and complete transcripts stay on the host that ran the trial; the kit
 uploads nothing.
@@ -263,7 +281,8 @@ collector cannot recover commits no longer in the origin's reflogs.
 This changes the scorer, not the trial identity. Re-grade both arms with
 `npm run grade` before running `npm run compare`.
 
-Hidden tests run against a fresh clone of `origin/main` in a separate container
+Hidden tests run against a fresh clone of `origin/main`, made with no host Git
+config, in a separate container
 with `--network none`, no credential and a read-only filesystem. The trusted
 Node test-runner parent owns a structured reporter file in container tmpfs,
 not on a host bind mount; test workers drop to
@@ -273,6 +292,8 @@ Workers retain no effective capabilities. Workers cannot write or
 replace its reporter. The parent returns its structured events over its own
 stdout, with test stdout captured separately. Individual results must match its summary and the
 trusted task count (2 or 14). Candidate stdout and exit(0) cannot supply counts.
+A `.hidden-tests` entry in the candidate, a dangling link included, is a graded
+candidate failure (`reserved_path`), and nothing is copied through it.
 Local, non-container oracles are for trusted seed/reference code only.
 Verifier code has a 110-second timeout and a 1 MiB combined report/diagnostic
 limit. A timeout or overflow is a graded candidate failure, not infrastructure.
@@ -1260,8 +1281,14 @@ releases time unit criticality from reviewer creation); where start windows
 don't settle it, the result is incomplete, not a failure. An unattributed
 non-critical review that could have come first leaves criticality unknown. An
 unattributed report from an assigned second security reviewer can show that a
-verdict was sent without proving that it cleared the gate. Grading of reviewers
-reused across units under 1.10.0 has known limits.
+verdict was sent without proving that it cleared the gate. When no assigned
+second reviewer sent a verdict before a landing, one that definitely started on
+the unit before the landing fails the gate, whatever the others did; the gate is
+incomplete only when every one may have started on the unit after the landing.
+A critical or regular reviewer with no unit at all, whose report shares a commit
+with a second security review, may be any unit's review, and so that unit's
+security review: it is graded under each unit's reading, with that unit's author
+and scope, and readings that disagree are incomplete.
 Unknown roles, verdicts or ambiguous exceptions remain incomplete, not
 validated violations. Delegation and the other invariants are judged only once
 a prompt reached the root session (its `user.message`, the driver's recorded
