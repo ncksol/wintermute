@@ -1,9 +1,11 @@
 # Template of the holdout's caller workflow. Copy it to .github/workflows/eval.yml in the private holdout and
 # replace PIN_SHA with the full ncksol/wintermute commit SHA you have reviewed (evals/README.md, "eval-run").
 # It only passes inputs and secrets: caller-level env doesn't
-# reach a reusable workflow.
+# reach a reusable workflow. Keep `run-name` as it is: the relay reads each run's request id, mode, trials and tasks
+# from it (`CALLER_RUN_NAME` in lib/relay.mjs).
 
 name: eval
+run-name: "eval|req=${{ inputs.request_id || '-' }}|mode=${{ inputs.mode }}|trials=${{ inputs.trials }}|ref=${{ inputs.branch || (inputs.pr && format('pr:{0}', inputs.pr)) || '-' }}|tasks=${{ inputs.tasks }}"
 
 on:
   workflow_dispatch:

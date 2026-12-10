@@ -2,9 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { CALLER_RUN_NAME, formatTitle, parseTitle } from '../lib/relay.mjs';
 
 const read = relative => fs.readFileSync(fileURLToPath(new URL(relative, import.meta.url)), 'utf8');
 const EVAL_RUN = read('../../.github/workflows/eval-run.yml'), CALLER = read('../holdout-caller.yml');
+const RELAY = read('../relay.yml');
 
 // The block of `- name: <name>`, up to the next line at the same or a lower indent.
 function step(text, name) {
@@ -65,4 +67,52 @@ test('the caller template takes branch and request_id and passes them on', () =>
     assert.match(CALLER, new RegExp(`\\n      ${input}:\\n        description: .+\\n        type: string\\n        required: false\\n        default: ''\\n`), input);
     assert.match(CALLER, new RegExp(`\\n      ${input}: \\$\\{\\{ inputs\\.${input} \\}\\}\\n`), input);
   }
+});
+
+// Every line of every `run:` value, inline or block.
+function runLines(text) {
+  const lines = text.split('\n'), out = [];
+  lines.forEach((line, i) => {
+    const m = /^(\s*)(?:- )?run: ?(.*)$/.exec(line);
+    if (!m) return;
+    out.push(m[2]);
+    if (!/^[|>][-+]?$/.test(m[2])) return;
+    for (let j = i + 1; j < lines.length && (!lines[j].trim() || lines[j].search(/\S/) > m[1].length); j++) out.push(lines[j]);
+  });
+  return out;
+}
+
+test('the caller\'s run-name is the title the relay parses', () => {
+  assert.ok(CALLER.includes(`\nrun-name: "${CALLER_RUN_NAME}"\n`), 'holdout-caller.yml sets run-name to CALLER_RUN_NAME');
+  const rendered = CALLER_RUN_NAME
+    .replace("${{ inputs.request_id || '-' }}", 'req-0001-abc')
+    .replace('${{ inputs.mode }}', 'trials')
+    .replace('${{ inputs.trials }}', '2')
+    .replace("${{ inputs.branch || (inputs.pr && format('pr:{0}', inputs.pr)) || '-' }}", 'feature/x')
+    .replace('${{ inputs.tasks }}', 'smoke,roman-duration');
+  assert.equal(rendered, formatTitle({ requestId: 'req-0001-abc', mode: 'trials', trials: 2, branch: 'feature/x',
+    tasks: ['smoke', 'roman-duration'] }));
+  assert.equal(parseTitle(rendered).requestId, 'req-0001-abc');
+});
+
+test('the relay template passes inputs through env only, holds one secret and checks RELAY_PIN first', () => {
+  const runs = runLines(RELAY);
+  assert.ok(runs.length >= 3);
+  for (const line of runs) assert.doesNotMatch(line, /\$\{\{/, line);
+  assert.equal(RELAY.match(/secrets\./g).length, 1);
+  const relayStep = step(RELAY, 'Relay');
+  assert.match(relayStep, /HOLDOUT_DISPATCH_PAT: \$\{\{ secrets\.HOLDOUT_DISPATCH_PAT \}\}/);
+  for (const name of ['ACTION', 'REQUEST_ID', 'BRANCH', 'MODE', 'TASKS', 'TRIALS'])
+    assert.match(relayStep, new RegExp(`RELAY_${name}: \\$\\{\\{ inputs\\.${name.toLowerCase()} \\}\\}`), name);
+  assert.match(relayStep, /run: node kit\/evals\/scripts\/relay\.mjs$/m);
+  assert.match(RELAY, /\npermissions: \{\}\n/);
+  assert.match(RELAY, /\n    permissions: \{\}\n/);
+  assert.match(RELAY, /\n  cancel-in-progress: false\n  queue: max\n/);
+  assert.match(RELAY, /\n      RELAY_PIN_SHA: PIN_SHA\n/);
+  assert.equal(RELAY.indexOf('      - name: '), RELAY.indexOf('      - name: Check the pin is the current one'));
+  assert.match(step(RELAY, 'Check the pin is the current one'), /CURRENT: \$\{\{ vars\.RELAY_PIN \}\}/);
+  const setupNode = text => text.match(/uses: actions\/setup-node@([0-9a-f]{40})/)?.[1];
+  assert.ok(setupNode(RELAY));
+  assert.equal(setupNode(RELAY), setupNode(EVAL_RUN), 'the same pinned setup-node as eval-run');
+  assert.doesNotMatch(RELAY, /uses: (?!actions\/)/, 'GitHub-authored actions only');
 });

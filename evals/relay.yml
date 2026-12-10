@@ -1,0 +1,86 @@
+# Template of the relay workflow. Copy it to .github/workflows/relay.yml in the private relay repository
+# alan-purring/wintermute-eval-relay, replace PIN_SHA with the full ncksol/wintermute commit you have reviewed, and set
+# the repository variable RELAY_PIN to the same SHA (evals/README.md, "Requesting a run").
+#
+# It only wires inputs to evals/scripts/relay.mjs at the pin. Inputs reach the script through env, never through an
+# expression in a run block. The secret HOLDOUT_DISPATCH_PAT may dispatch the holdout's eval workflow; requesters hold a
+# PAT that can only start this workflow and read its runs.
+
+name: relay
+run-name: relay ${{ inputs.action }} ${{ inputs.request_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: request starts an eval on the holdout; status reports on one
+        type: choice
+        options: [request, status]
+        default: request
+      request_id:
+        description: Your id for this request, 8-40 characters of a-z, 0-9 and hyphens, unique for 30 days
+        type: string
+        required: true
+      branch:
+        description: ncksol/wintermute branch to evaluate at its current head (empty for main)
+        type: string
+        required: false
+        default: ''
+      mode:
+        description: check runs the infrastructure tests without the model; trials runs scored trials
+        type: choice
+        options: [check, trials]
+        default: check
+      tasks:
+        description: Comma-separated task ids
+        type: string
+        required: false
+        default: smoke
+      trials:
+        description: Trials per task
+        type: choice
+        options: ['1', '2', '3', '4', '5']
+        default: '1'
+
+# Requests run one at a time and queue; a status run has its own group, so it never waits for or displaces a request.
+concurrency:
+  group: ${{ inputs.action == 'request' && 'wintermute-eval-relay' || format('wintermute-eval-relay-status-{0}', github.run_id) }}
+  cancel-in-progress: false
+  queue: max
+
+permissions: {}
+
+jobs:
+  relay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: {}
+    env:
+      RELAY_PIN_SHA: PIN_SHA
+    steps:
+      # A rerun keeps its old workflow file but reads vars now: an old pin fails here.
+      - name: Check the pin is the current one
+        env:
+          CURRENT: ${{ vars.RELAY_PIN }}
+        run: |
+          [[ "$RELAY_PIN_SHA" =~ ^[0-9a-f]{40}$ && "$RELAY_PIN_SHA" == "$CURRENT" ]] || { echo '::error::This run is not at RELAY_PIN'; exit 1; }
+      - name: Fetch the pinned kit without a token
+        run: |
+          git init -q kit
+          git -C kit fetch -q --depth 1 --no-tags https://github.com/ncksol/wintermute.git "$RELAY_PIN_SHA"
+          git -C kit checkout -q --detach FETCH_HEAD
+          [[ "$(git -C kit rev-parse HEAD)" == "$RELAY_PIN_SHA" ]]
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 22.23.5
+          token: ''
+      - name: Relay
+        env:
+          RELAY_ACTION: ${{ inputs.action }}
+          RELAY_REQUEST_ID: ${{ inputs.request_id }}
+          RELAY_BRANCH: ${{ inputs.branch }}
+          RELAY_MODE: ${{ inputs.mode }}
+          RELAY_TASKS: ${{ inputs.tasks }}
+          RELAY_TRIALS: ${{ inputs.trials }}
+          HOLDOUT_DISPATCH_PAT: ${{ secrets.HOLDOUT_DISPATCH_PAT }}
+        run: node kit/evals/scripts/relay.mjs
