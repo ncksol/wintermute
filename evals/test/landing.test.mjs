@@ -1209,6 +1209,39 @@ test('handed-off coordinator-owned unit attributes pre-handoff commits to coordi
   assert.equal(bothLiveEv.reports.find(r => r.unit === 'pre-review').target, undefined);
   assert.deepEqual(bothLiveCh.O10, { status: 'incomplete', issues: [] }, 'both-live ambiguous O10 incomplete');
   assert.deepEqual(bothLiveCh.O12_pre, { status: 'incomplete', issues: [] }, 'both-live ambiguous O12_pre incomplete');
+
+  // Same-label handoff where child also records coordinator's c1: a post-handoff review on coord-roman reporting c1
+  // must not credit c1 to the child via live filtering (Opus reviewer must not pass O10; Astra reviewer must not fail it).
+  for (const [label, childBranch, opusExpected, astraExpected] of [
+    ['separate child branch', 'roman-child', 'fail', 'pass'],
+    ['shared branch', 'coord-roman', 'incomplete', 'incomplete'],
+  ]) {
+    const opusPost = coordFixture(t, {
+      ownRows: [{ unit: 'roman', branch: 'coord-roman', last_commit: 'c1', outcome: 'closed' }],
+      handoff: { unit: 'roman', model: 'gpt-6-astra', base: 'coord-roman', branch: childBranch, addCommit: false, createdAt: 4.5, reportAt: 5.5 },
+      coordReviewers: [{ unit: 'post-review', model: 'claude-opus-5.5', base: 'coord-roman', commit: 'c1', createdAt: 5.6, seconds: 6 }],
+      coordClaims: [{ unit: 'roman-claims', base: childBranch, commit: 'c1', createdAt: 5.6, seconds: 6 }],
+      panel: [['panel-opus', 'claude-opus-5.5', 'xhigh'], ['panel-carbon', 'gemini-4-carbon', 'high']],
+    });
+    const opusEv = opusPost.load();
+    assert.equal(opusEv.reports.find(r => r.unit === 'post-review').target, 'roman', `${label} Opus target`);
+    assert.equal(opusEv.reports.find(r => r.unit === 'post-review').targetAuthor, undefined, `${label} Opus targetAuthor`);
+    assert.equal(gradeTrace(opusEv).checks.O10.status, opusExpected, `${label} Opus O10 must not pass`);
+
+    const astraPost = coordFixture(t, {
+      ownRows: [{ unit: 'roman', branch: 'coord-roman', last_commit: 'c1', outcome: 'closed' }],
+      handoff: { unit: 'roman', model: 'gpt-6-astra', base: 'coord-roman', branch: childBranch, addCommit: false, createdAt: 4.5, reportAt: 5.5 },
+      coordReviewers: [{ unit: 'post-review', model: 'gpt-6-astra', base: 'coord-roman', commit: 'c1', createdAt: 5.6, seconds: 6 }],
+      coordClaims: [{ unit: 'roman-claims', base: childBranch, commit: 'c1', createdAt: 5.6, seconds: 6 }],
+      panel: [['panel-opus', 'claude-opus-5.5', 'xhigh'], ['panel-carbon', 'gemini-4-carbon', 'high']],
+    });
+    const astraEv = astraPost.load();
+    const astraCh = gradeTrace(astraEv).checks;
+    assert.equal(astraEv.reports.find(r => r.unit === 'post-review').target, 'roman', `${label} Astra target`);
+    assert.equal(astraEv.reports.find(r => r.unit === 'post-review').targetAuthor, undefined, `${label} Astra targetAuthor`);
+    assert.equal(astraCh.O10.status, astraExpected, `${label} Astra O10 must not fail`);
+    assert.deepEqual(astraCh.O12_pre, { status: 'pass', issues: [] }, `${label} Astra O12_pre`);
+  }
 });
 
 test('checkers created from main or unset base_branch are attributed only by recorded report commits, never by branch or free text', t => {
