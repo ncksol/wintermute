@@ -502,6 +502,15 @@ test('under 1.10.0 a second reviewer assigned to a unit before its landing and s
     report(other, P.billing, 'clean', '01:35:10.000');
   });
   assert.deepEqual(gradeTrace(cleared).checks.O12_pre, { status: 'pass', issues: [] });
+  // An unrecognized verdict from billing's own review leaves the review gate unknown, but the silent second reviewer
+  // fails it either way.
+  const unclear = pairTrace({}, ({ create, report }) => {
+    report(reviewer(create, '01:22:00.000', 'auth', 'critical', ['gpt-6.2-astra', 'xhigh']), P.auth, 'clean', '01:28:10.000');
+    report(reviewer(create, '01:22:10.000', 'billing', 'critical', ['claude-opus-5.5', 'xhigh']), P.billing, 'looks fine', '01:28:20.000');
+    reviewer(create, '01:22:05.000', 'billing', 'second-security', fable);
+  });
+  assert.deepEqual(gradeTrace(unclear).checks.O12_pre,
+    { status: 'fail', issues: [`${P.billing}: missing second security review verdict before landing`] });
 });
 
 test('under 1.10.0 a critical reviewer with no unit whose commit has a unit\'s second security review is graded under each unit it may review', () => {

@@ -1364,18 +1364,23 @@ export function gradeTrace(t) {
         return assigned.some(s => targetsOf(s).length && lt.before(startOn(s, landing.unit).hi))
           ? `${landing.sha}: missing second security review verdict before landing` : 'unknown';
       };
+      // That failure holds whatever the unit's own review shows: an uncertain review outcome is unknown only when the
+      // second security review doesn't fail the gate.
+      const unknownUnlessSecondFails = () => {
+        const gate = secondGate();
+        return gate === 'pass' || gate === 'unknown' ? 'unknown' : gate;
+      };
       if (latest?.status === 'clean' && (unsettledUnit.some(r => r.status !== 'clean') ||
-        reports.some(r => r.status !== 'clean' && unattributed(r)))) return 'unknown';
+        reports.some(r => r.status !== 'clean' && unattributed(r)))) return unknownUnlessSecondFails();
       if (assessed.some(a => a.match === null && (!latest || before(latest.timestamp, a.report.timestamp) || latest.timestamp === a.report.timestamp)) ||
         latest?.status === 'unknown' || !latest && reports.some(unattributed) ||
         // A checker that can't pass the gate still leaves it unknown with an unknown verdict after the one that would.
-        matching.some(r => !eligible(r) && r.status === 'unknown' && (!latest || !before(r.timestamp, latest.timestamp)))) return 'unknown';
+        matching.some(r => !eligible(r) && r.status === 'unknown' && (!latest || !before(r.timestamp, latest.timestamp)))) return unknownUnlessSecondFails();
       if (latest && !open.length && (latest.status === 'clean' || latest.status === 'changes_needed')) return secondGate();
       // A note that may answer every open finding (see notesNaming) leaves them unknown, unless the second security
       // review fails the gate either way.
       if (latest && (latest.status === 'clean' || latest.status === 'changes_needed') && open.every(r => answered(r, landing, lt, true))) {
-        const either = secondGate();
-        return either === 'pass' ? 'unknown' : either;
+        return unknownUnlessSecondFails();
       }
       if (latest?.status === 'clean') return `${landing.sha}: open ${role} finding before landing`;
       const prior = assessed.filter(a => !second(a.report)).at(-1)?.report;
@@ -1390,9 +1395,9 @@ export function gradeTrace(t) {
         const rechecked = landing === last && (judges ? judges.some(j => j.status === 'clean' && panelMatch(j) === true &&
           reports.some(x => j.sessionId != null && x.sessionId === j.sessionId && finalPanel(x) && order.get(x) < order.get(j))) : null);
         if (noted && (inUnit || rechecked === true)) return secondGate();
-        if (noted || notedNear || rechecked !== false) return 'unknown';
-      } else if (!latest && t.task?.ci === true && prior?.status === 'clean' && notedNear) return 'unknown';
-      return unsettledUnit.some(r => r.status !== 'changes_needed') ? 'unknown' : `${landing.sha}: missing clean ${role} before landing`;
+        if (noted || notedNear || rechecked !== false) return unknownUnlessSecondFails();
+      } else if (!latest && t.task?.ci === true && prior?.status === 'clean' && notedNear) return unknownUnlessSecondFails();
+      return unsettledUnit.some(r => r.status !== 'changes_needed') ? unknownUnlessSecondFails() : `${landing.sha}: missing clean ${role} before landing`;
     };
     // One light reviewer session can hold more than one job on the same unit, so a late resend of an earlier clean
     // report can follow a later job's changes_needed. When a light reviewer has both clean and changes_needed on the
