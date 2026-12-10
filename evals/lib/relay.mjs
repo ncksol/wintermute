@@ -17,7 +17,8 @@ const TITLE = /^eval\|req=([^|]*)\|mode=(check|trials)\|trials=([1-5])\|ref=([^|
 export function parseTitle(title) {
   const m = typeof title === 'string' ? TITLE.exec(title) : null;
   if (!m || !(m[1] === '-' || PATTERNS.requestId.test(m[1]))) return null;
-  const rawRef = m[4].trim();
+  // The caller preserves whitespace-only inputs; the gate treats them as absent. Truly empty inputs render as '-'.
+  const rawRef = /^(?:pr:)?\s+$/.test(m[4]) ? '-' : m[4].trim();
   const ref = rawRef.startsWith('pr:') ? `pr:${rawRef.slice(3).trim()}` : rawRef;
   if (!(ref === '-' || /^pr:[1-9][0-9]{0,8}$/.test(ref) || PATTERNS.branch.test(ref))) return null;
   const tasks = parseTasks(m[5]);
