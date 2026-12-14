@@ -1028,18 +1028,25 @@ regular one. `security_<unit> = "yes"` needs a first review labelled
 `security=yes`; `"no"` fails any review labelled `security=yes` and any second
 security review of the unit. A unit that another owner was created on (its
 `children.branch` is that owner's explicit `base_branch`) needs a critical first
-review whatever the task says, unless the unit had ended in an earlier second
-than that owner's creation, which counts as a takeover; an owner created after
-the unit's first review needs only a critical review of it at some point. A
+review even under `"no"` or `"either"`, unless the unit had ended in an earlier
+second than that owner's creation, which counts as a takeover; an owner created
+after the unit's first review needs only a critical review of it at some point.
+Under `"yes"` the critical first review is required whatever was stacked on the
+unit. Every owner request counts, whether or not a session was joined to it. A
 unit whose only reviews are second security reviews is checked only against
 `security_<unit> = "no"`. The check is incomplete, with no issues, when the
 retained core agent is missing or unverified, or its "Critical units" triggers
-or its Regular or Critical review rows differ from 1.12.0. A failure that a
-child with no readable label, created before the unit's first review, or an
-undecided base branch could undo is incomplete instead. A reviewed unit whose
-label no task unit has, or a task with no expectations, is incomplete. The
-expectations don't change which unit counts as critical for the final panel or
-the Neon-owner rule.
+or its Regular or Critical review rows differ from the recorded release's
+(changed pins don't matter here). A failure that a child with no readable
+label, created before the unit's first review, could undo is incomplete
+instead, and so is a result that an undecided stacking could change: a base
+branch that several owners, or an owner with no recorded branch, may have, or
+a possible takeover. Only the units that may be that owner's parent are
+affected. A review whose creation time can't be read may be the first one, so
+it leaves incomplete only the axes on which the possible first reviews
+disagree. A reviewed unit whose label no task unit has, or a task with no
+expectations, is incomplete. The expectations don't change which unit counts as
+critical for the final panel or the Neon-owner rule.
 
 In plugin 1.6.x the fact-check row allows Sol at `high`, Astra at `xhigh` for a
 source-backed check of a load-bearing document, or Argon at `high` for a
@@ -1435,7 +1442,7 @@ Known limits, by design:
 - A receipt is matched by the report's status and Summary lines, so reordered or duplicated messages can be matched wrongly.
 - Final-panel and unit reports count from their send time, not their receipt.
 - The landing's push call is found by its command text (a git push naming main) in that reflog second.
-- `review_kind` grades core's choices against the task author's expectations, not against what each unit changed. A takeover owner with a new label (core's example is `api-2`) or an own unit with another label leaves its reviews ungraded and the check incomplete. Takeover and late stacking are judged from creation and `ended_at` times, as proxies; core's own units are never stacking parents. A unit core raised to critical before its first review fails under `"no"`; a light first review can fail both O7_O9 and `review_kind`; follow-up reviews are checked only against `security_<unit> = "no"`.
+- `review_kind` grades core's choices against the task author's expectations, not against what each unit changed. A takeover owner with a new label (core's example is `api-2`) or an own unit with another label isn't graded against the task's expectations, which leaves the check incomplete; the stacking rule still applies to it. Takeover and late stacking are judged from creation and `ended_at` times, as proxies; core's own units are never stacking parents. A unit core raised to critical before its first review fails under `"no"`; a light first review can fail both O7_O9 and `review_kind`. Of the task expectations, follow-up reviews are checked only against `security_<unit> = "no"`; a critical follow-up also satisfies an owner stacked after the first review.
 Agent-written fallback, single-vendor or Max-approval flags grant nothing.
 Conditional scope rules and disagreement-panel freshness remain incomplete when
 the normal trace cannot establish their prerequisites.

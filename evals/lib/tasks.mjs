@@ -22,7 +22,7 @@ export function reviewKinds(config) {
   if (!keyed.length) return null;
   const stray = keyed.find(k => !units.includes(k.replace(/^(critical|security)_/, '')));
   if (stray) throw invalid(`${stray} names no unit_ key`);
-  const kinds = {};
+  const kinds = [];
   for (const unit of units) {
     const critical = config[`critical_${unit}`], security = config[`security_${unit}`];
     if (!KIND_VALUES.includes(critical) || !KIND_VALUES.includes(security)) {
@@ -32,9 +32,10 @@ export function reviewKinds(config) {
     if (security === 'yes' && critical !== 'yes' || security === 'either' && critical === 'no') {
       throw invalid(`unit ${unit}: security_${unit} = "${security}" with critical_${unit} = "${critical}"`);
     }
-    kinds[unit] = { critical, security };
+    kinds.push([unit, { critical, security }]);
   }
-  return kinds;
+  // fromEntries, so a unit labelled __proto__ stays an own key.
+  return Object.fromEntries(kinds);
 }
 
 export function taskConfig(id) {

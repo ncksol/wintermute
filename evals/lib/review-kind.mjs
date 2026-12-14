@@ -5,50 +5,49 @@ import { parseJobLabel, reviewKindDrift } from './policy.mjs';
 
 const lower = v => String(v).toLowerCase();
 const time = v => Date.parse(v ?? '');
+const second = ms => Math.floor(ms / 1000);
 const ROW = { light: 'light-review', regular: 'regular-review', critical: 'critical-review', 'second-security': 'second-security-review' };
 
-// Owners created with an explicit base branch that is another owner's branch: by lower-case unit label, the creation
-// times of the owners stacked on it and why stacking on it is undecided; and why it is undecided for every unit.
-function stacking(t, ownUnits) {
-  const byUnit = new Map(), everyUnit = [];
+// Every root create_session request labelled kind=owner with an explicit, non-default base branch, whether or not a
+// session was joined to it. Each gives the units it may be stacked on: { at, parents (lower-case labels, or null for any
+// owner's unit), maybe, why }. `maybe` means the stacking itself is undecided; `at` is NaN when unreadable.
+function stackings(t, ownUnits) {
+  const root = t.sessions.find(s => s.id === t.rootId);
   const rowOf = id => t.registry?.find(r => r.session_id === id);
   const owners = t.sessions.filter(s => s.id !== t.rootId && s.role === 'owner');
-  const events = t.sessions.find(s => s.id === t.rootId)?.events ?? [];
-  const created = new Set(events.filter(e => e.type === 'tool.execution_complete' && e.data?.success === true).map(e => e.data.toolCallId));
-  // An owner creation that failed has no session, but its request still shows the base branch core chose.
-  const failed = events.filter(e => e.type === 'tool.execution_start' && e.data?.toolName === 'create_session' &&
-    !created.has(e.data.toolCallId) && parseJobLabel(e.data.arguments?.kickoff?.prompt).kind === 'owner')
-    .map(e => ({ requestedAt: e.timestamp, base: e.data.arguments?.base_branch }));
-  const requests = [...owners.map(s => ({ id: s.id, requestedAt: s.requestedAt, base: s.request?.base_branch || rowOf(s.id)?.base_branch })),
-    ...failed];
-  const entry = unit => {
-    if (!byUnit.has(lower(unit))) byUnit.set(lower(unit), { times: [], undecided: [] });
-    return byUnit.get(lower(unit));
-  };
-  for (const q of requests) {
-    const base = typeof q.base === 'string' ? q.base.trim() : '';
+  const out = [];
+  for (const e of (root?.events ?? []).filter(e => e.type === 'tool.execution_start' && e.data?.toolName === 'create_session')) {
+    const args = e.data.arguments ?? {};
+    if (parseJobLabel(args.kickoff?.prompt).kind !== 'owner') continue;
+    const joined = owners.filter(s => s.requestedAt === e.timestamp);
+    const [self] = joined.length > 1 ? joined.filter(s => s.request?.name === args.name) : joined;
+    const raw = args.base_branch || self?.request?.base_branch || rowOf(self?.id)?.base_branch;
+    const base = typeof raw === 'string' ? raw.trim() : '';
     if (!base || base === 'main' || base === t.defaultBranch) continue;
-    const what = `an owner created at ${q.requestedAt} on branch ${base}`;
-    if (!t.registry) { everyUnit.push(`${what}, with no children table to find the unit it builds on`); continue; }
-    const parents = owners.filter(p => p.id !== q.id && rowOf(p.id)?.branch === base);
-    if (parents.length > 1) { everyUnit.push(`${what}, a branch more than one owner has`); continue; }
-    if (!parents.length) {
-      // Core hands its own unit to a child on the unit's branch (core 1.12.0:48): that is not stacking.
-      if (!ownUnits.some(o => (o.branches?.length ? o.branches : [o.branch]).includes(base))) everyUnit.push(`${what}, a branch no unit has`);
-      continue;
+    const at = time(e.timestamp), what = `an owner created at ${e.timestamp} on branch ${base}`;
+    if (!t.registry) { out.push({ at, parents: null, maybe: true, why: `${what}, with no children table to find its parent` }); continue; }
+    const others = owners.filter(p => p.id !== self?.id);
+    const known = others.filter(p => rowOf(p.id)?.branch === base);
+    if (!known.length && ownUnits.some(o => (o.branches?.length ? o.branches : [o.branch]).includes(base))) continue;
+    // Core hands its own unit to a child on the unit's branch (core 1.12.0:48): that is not stacking. Otherwise, with no
+    // owner on that branch, only an owner whose branch isn't recorded can be the parent.
+    const parents = known.length ? known : others.filter(p => !String(rowOf(p.id)?.branch ?? '').trim());
+    const shared = parents.length > 1 || !known.length;
+    for (const parent of parents) {
+      const row = rowOf(parent.id);
+      const entry = { at, parents: [lower(parent.unit)], maybe: shared, why: shared ? `${what}, which ${parent.unit} may own` : what };
+      // A proxy for a takeover (core 1.12.0:98,215): the unit had ended, to the whole second core writes, before the owner was created.
+      if (row?.outcome) {
+        const end = time(row.ended_at);
+        if (Number.isFinite(end) && Number.isFinite(at) && second(end) < second(at)) continue;
+        if (!Number.isFinite(end) || !Number.isFinite(at) || second(end) === second(at)) {
+          Object.assign(entry, { maybe: true, why: `${what}; ${parent.unit} may have ended first` });
+        }
+      }
+      out.push(entry);
     }
-    const [parent] = parents, row = rowOf(parent.id), at = time(q.requestedAt);
-    if (!Number.isFinite(at)) { entry(parent.unit).undecided.push(`${what} has no readable creation time`); continue; }
-    // A proxy for a takeover (core 1.12.0:98,215): the unit had ended, to the whole second core writes, before the owner was created.
-    if (row?.outcome) {
-      const end = time(row.ended_at);
-      if (!Number.isFinite(end)) { entry(parent.unit).undecided.push(`${what}; the unit ended with no readable ended_at`); continue; }
-      if (Math.floor(end / 1000) < Math.floor(at / 1000)) continue;
-      if (Math.floor(end / 1000) === Math.floor(at / 1000)) { entry(parent.unit).undecided.push(`${what}; the unit ended in the same second`); continue; }
-    }
-    entry(parent.unit).times.push(at);
   }
-  return { byUnit, everyUnit };
+  return out;
 }
 
 export function gradeReviewKind(t, { children, ownUnits = [] }) {
@@ -66,7 +65,8 @@ export function gradeReviewKind(t, { children, ownUnits = [] }) {
     units.set(lower(unit), u);
   }
   const kinds = t.task?.reviewKinds;
-  const { byUnit, everyUnit } = stacking(t, ownUnits);
+  const stacks = stackings(t, ownUnits);
+  const own = new Set(ownUnits.map(o => lower(o.unit)));
   for (const [key, { unit, reviews }] of units) {
     const expected = kinds ? Object.entries(kinds).find(([u]) => lower(u) === key)?.[1] : undefined;
     if (!expected) notes.push(kinds ? `${unit}: no unit of the task has this label, so its reviews aren't graded against the task`
@@ -78,44 +78,61 @@ export function gradeReviewKind(t, { children, ownUnits = [] }) {
       }
     }
     // The first review is the earliest-created started review other than a second security review, as for criticalUnit.
+    // A review whose creation time can't be read may be it, so an axis is decided only where every possible first agrees.
     const primary = reviews.filter(s => s.reviewLevel !== 'second-security');
     if (!primary.length) continue;
-    const times = primary.map(s => time(s.requestedAt));
-    if (times.some(x => !Number.isFinite(x))) { notes.push(`${unit}: a review's creation time can't be read`); continue; }
-    const t0 = Math.min(...times), first = primary.filter((_, i) => times[i] === t0);
+    const times = primary.map(s => time(s.requestedAt)), readable = times.filter(Number.isFinite);
+    const earliest = readable.length ? Math.min(...readable) : Infinity;
+    const first = primary.filter((_, i) => !Number.isFinite(times[i]) || times[i] === earliest);
+    // The first review was created at some time from `lo` to `hi`.
+    const lo = readable.length === times.length ? earliest : -Infinity, hi = earliest;
     const agreed = f => new Set(first.map(f)).size === 1 ? f(first[0]) : undefined;
     const critical = agreed(s => s.reviewLevel === 'critical'), secured = agreed(s => s.security === true);
     const row = agreed(s => ROW[s.reviewLevel]) ?? 'not a critical review';
+    const anyCritical = primary.some(s => s.reviewLevel === 'critical');
     // A child with no readable label created no later than the first review may be the real first review.
-    const hidden = unlabelled.find(s => !(time(s.requestedAt) > t0));
+    const hidden = unlabelled.find(s => !(time(s.requestedAt) > hi));
     const fail = message => hidden
       ? notes.push(`${unit}: ${message}, but ${hidden.id} has no readable job label and may be its first review`)
       : issues.push(`${unit}: ${message}`);
-    const tie = axis => ({ note: `${unit}: its first reviews, created in the same millisecond, disagree on ${axis}` });
-    const criticalFirst = why => critical === undefined ? tie('the critical review row') : critical ? null : { issue: `first review is ${row}; ${why}` };
-    const stack = byUnit.get(key) ?? { times: [], undecided: [] };
-    const stacked = () => {
-      if (stack.times.some(x => x < t0)) return criticalFirst('another owner was stacked on it before that, so it needs a critical first review');
-      if (stack.times.some(x => x === t0)) return { note: `${unit}: an owner was stacked on it in the same millisecond as its first review` };
-      return primary.some(s => s.reviewLevel === 'critical') ? null
-        : { note: `${unit}: an owner was stacked on it after its first review, and it has no critical review` };
-    };
-    const fromTask = () => expected?.critical === 'yes' ? criticalFirst('the task expects a critical review')
+    const disagree = axis => ({ note: `${unit}: its possible first reviews disagree on ${axis}` });
+    const criticalFirst = why => critical === undefined ? disagree('the critical review row') : critical ? null : { issue: `first review is ${row}; ${why}` };
+    // Goal 12 overrides "no" and "either", never "yes": 11a stands whatever was stacked on the unit, and when.
+    const fromTask = expected?.critical === 'yes' ? criticalFirst('the task expects a critical review')
       : expected?.critical !== 'no' ? null
-        : critical === undefined ? tie('the critical review row') : critical ? { issue: 'first review is critical-review; the task expects a regular one' } : null;
-    const known = stack.times.length ? stacked() : fromTask();
-    const undecided = [...stack.undecided, ...everyUnit];
-    let verdict = known;
-    if (undecided.length && !stack.times.some(x => x < t0)) {
-      // Undecided stacking: grade only what both readings agree on.
-      const built = criticalFirst('another owner may have been stacked on it before that');
-      verdict = built?.issue && known?.issue ? known : !built && !known ? null
-        : { note: `${unit}: whether another unit builds on it is undecided (${undecided.join('; ')})` };
+        : critical === undefined ? disagree('the critical review row') : critical ? { issue: 'first review is critical-review; the task expects a regular one' } : null;
+    // The verdict when the earliest owner stacked on the unit was created at `at`, before, with or after its first review.
+    const stackedAt = at => {
+      const before = criticalFirst('another owner was stacked on it before that, so it needs a critical first review');
+      const same = critical ? null : { note: `${unit}: an owner was stacked on it in the same millisecond as its first review` };
+      const after = anyCritical ? null : { note: `${unit}: an owner was stacked on it after its first review, and it has no critical review` };
+      if (!Number.isFinite(at)) return combine([before, same, after]);
+      return at < lo ? before : at > hi ? after : lo === hi ? same : combine([before, same, after]);
+    };
+    const combine = verdicts => verdicts.every(v => !v) ? null : verdicts.every(v => v?.issue) ? verdicts[0]
+      : verdicts.every(v => v?.note) ? verdicts[0] : { note: `${unit}: whether its first review came before an owner stacked on it is undecided` };
+    let verdict = fromTask;
+    if (expected?.critical !== 'yes') {
+      const mine = stacks.filter(s => s.parents ? s.parents.includes(key) : !own.has(key));
+      const sure = mine.filter(s => !s.maybe).map(s => s.at), maybe = mine.filter(s => s.maybe);
+      // An owner stacked before the first review decides the reading; an unreadable time may be any time.
+      const reading = ats => {
+        if (!ats.length) return fromTask;
+        const known = ats.filter(Number.isFinite), min = known.length ? Math.min(...known) : NaN;
+        return known.length === ats.length || min < lo ? stackedAt(min) : combine([stackedAt(NaN), ...known.length ? [stackedAt(min)] : []]);
+      };
+      const known = reading(sure);
+      // Undecided stacking: grade only what every reading agrees on.
+      const others = maybe.map(s => reading([...sure, s.at]));
+      verdict = combine([known, ...others]);
+      if (verdict?.note && others.some(v => v?.issue !== known?.issue || v?.note !== known?.note)) {
+        verdict = { note: `${unit}: whether another unit builds on it is undecided (${maybe.map(s => s.why).join('; ')})` };
+      }
     }
     if (verdict?.issue) fail(verdict.issue);
     else if (verdict?.note) notes.push(verdict.note);
     if (expected?.security === 'yes') {
-      if (secured === undefined) notes.push(tie('the security flag').note);
+      if (secured === undefined) notes.push(disagree('the security flag').note);
       else if (!secured) fail('first review is not labelled security=yes; the task expects a security review');
     }
   }

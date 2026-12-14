@@ -185,11 +185,14 @@ export function reviewKindDrift(source, coreAgent) {
   const text = verifiedAgent(source, coreAgent);
   if (!text) return ['Retained core agent is missing or not verified by its recorded checksum; review_kind needs its "Critical units" triggers'];
   const lines = text.split(/\r?\n/), at = lines.indexOf(CRITICAL_UNITS_112[0]);
+  // The list ends at the first line after a blank one that isn't another indented item.
+  const next = lines.slice(at + CRITICAL_UNITS_112.length).find(l => l.trim());
   const same = at !== -1 && lines.filter(l => l === CRITICAL_UNITS_112[0]).length === 1 &&
-    CRITICAL_UNITS_112.every((l, i) => lines[at + i] === l) && !/^\s+- /.test(lines[at + CRITICAL_UNITS_112.length] ?? '');
+    CRITICAL_UNITS_112.every((l, i) => lines[at + i] === l) && !/^\s+- /.test(next ?? '');
   const reasons = same ? [] : ['The retained core agent\'s "Critical units" triggers differ from 1.12.0; review_kind needs an update'];
-  const rules = modelRules(source, coreAgent);
-  if (!rules) return [...reasons, 'Model rules are unknown, so the Regular and Critical review rows can\'t be compared; review_kind needs them'];
+  // The recorded release names the rows to compare; the pins, which only model grading reads, don't matter here.
+  const rules = recorded(source)?.models;
+  if (!Object.hasOwn(ROWS, rules ?? '')) return [...reasons, 'The recorded release has no encoded tier table; review_kind needs its Regular and Critical review rows'];
   return [...reasons, ...tierDrift(source, coreAgent, rules)
     .filter(d => d.row === null || d.checks === ALL_CHECKS || ['Regular review', 'Critical review'].includes(d.row)).map(d => d.reason)];
 }

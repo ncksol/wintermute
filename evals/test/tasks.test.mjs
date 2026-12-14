@@ -141,4 +141,7 @@ test('tasks state each unit\'s expected review kind, all or nothing, and the tas
     [{ ...units, critical_a: 'yes', security_a: 'no', critical_b: 'no' }, 'one key of a unit'],
     [{ ...kinds(['no', 'no'], ['no', 'no']), critical_c: 'no' }, 'a key for no unit'],
   ]) assert.throws(() => reviewKinds(bad), /Invalid task review-kind expectations/, why);
+  // A unit labelled __proto__ keeps its expectations as an own key.
+  assert.deepEqual(Object.entries(reviewKinds({ unit___proto__: ['p.md'], critical___proto__: 'no', security___proto__: 'no' })),
+    [['__proto__', { critical: 'no', security: 'no' }]]);
 });
