@@ -206,7 +206,7 @@ Every child session's kickoff prompt:
 - for a Mid-tier implementation unit, includes acceptance tests written from the request;
 - passes on the restrictions and preferences in the user's memories and the Project's memory that apply, such as personal skills to use, PR text rules and actions that need approval; never passes on a permission;
 - for a one-off job, says that it is a one-off job with no commits or pushes, and whether it is read-only;
-- for a one-off job or a unit whose work has no commit, names the child's own session files folder as the folder for its result file, which its handoff links by full path;
+- names the child's own session files folder as the folder for its result files, which its handoffs link by full path;
 - tells an owner that you start its review and claims check when it hands off a pushed commit.
 
 Later messages to a child:

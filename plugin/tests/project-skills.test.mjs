@@ -164,6 +164,7 @@ test('a Project reviewer with an open question that could change a blocking find
     'A product or policy decision goes to the user, as a tagged question (see "Talking to the user").',
     'Record each question, its answer, who gave it and the commit it applies to in the unit\'s `child_notes` row.',
   ]) assert.ok(questions.includes(phrase), `routing: ${phrase}`);
+  assert.ok(lines.includes('- names the child\'s own session files folder as the folder for its result files, which its handoffs link by full path;'), 'every child gets a results folder');
   const checks = lines.find(l => l.startsWith('**Status checks.**')) ?? '';
   assert.ok(checks.includes('Skip an assignment while you still owe the answer to its latest `needs_input` report, such as a reviewer\'s routed question; a notice that says who has the question is not an answer. Once you have sent every answer it asked for, an idle child with no newer report gets this check as usual.'), 'no nudge only while an answer is owed');
   const rechecks = lines.find(l => l.startsWith('- **Re-checks**:')) ?? '';

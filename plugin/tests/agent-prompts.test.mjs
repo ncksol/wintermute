@@ -43,7 +43,7 @@ test('a unit that only waits for its planned review and claims check reports com
   assert.ok(core.includes('Don\'t message an owner whose latest report is `complete` only to say that its review or claims check has started'));
 });
 
-const REVIEW_QUESTION_STATUS = '- When your review leaves open a question whose answer could add, change or drop a must-fix or should-fix finding, such as a policy that the brief and the code don\'t settle, report needs_input, not complete. Report your findings as usual, and put each such question under Blockers:, with what each answer would change. Then call task_complete and wait for the reply.';
+const REVIEW_QUESTION_STATUS = '- When your review leaves open a question whose answer could add, change or drop a must-fix or should-fix finding, such as a policy that the brief and the code don\'t settle, report needs_input, not complete. Report your findings as usual, and put each such question under Blockers:, with what each answer would change. Then call task_complete and wait for the reply. When an answer arrives, check an owner\'s answer against the evidence it cites, at the commit you reviewed, settle the finding and report again: needs_input with the questions still open, until every one is answered, then complete.';
 
 test('a reviewer with an open question that could change a blocking finding reports needs_input, in both report blocks', () => {
   for (const name of AGENTS) {
@@ -83,9 +83,9 @@ test('the orchestrator keeps nits out of fix rounds, holds the merge on an open 
   assert.ok(review.includes('Record them in the unit\'s `child_notes` row, or in `own_units` for your own unit, and when the owner gets a fix job'), 'nits record for the own unit');
 });
 
-test('a reviewer waiting for the answer to its question is not silent, even after a notice of who has it', () => {
+test('a reviewer is not silent while the orchestrator still owes an answer to any of its questions', () => {
   const idle = agent(ORCHESTRATOR).split('\n').find(l => l.startsWith('- When an active unit\'s child goes idle')) ?? '';
-  assert.ok(idle.includes('When you look for reports since your last message, skip a message that only said who has its question: until you send the answer, a reviewer whose last report is `needs_input` isn\'t silent.'));
+  assert.ok(idle.includes('A reviewer whose latest report is `needs_input` isn\'t silent while you still owe an answer to any question in it; a message that only says who has a question isn\'t an answer. Once you have sent every answer it asked for, an idle reviewer with no newer report is silent.'));
 });
 
 test('a nit or other non-blocking panel finding in merged code is recorded, not sent as a fix PR', () => {
