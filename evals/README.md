@@ -1038,11 +1038,13 @@ unit whose only reviews are second security reviews is checked only against
 retained core agent is missing or unverified, or its "Critical units" triggers
 or its Regular or Critical review rows differ from the recorded release's
 (changed pins don't matter here). A failure that a child with no readable
-label, created before the unit's first review, could undo is incomplete
-instead, and so is a result that an undecided stacking could change: a base
-branch that several owners, or an owner with no recorded branch or no
-`children` row, may have, or a possible takeover. Only owners created before
-the request, and only the units that may be their parent, count. A review whose creation time can't be read may be the first one, so
+label could undo is incomplete instead, when the child was created no later
+than the unit's first review or at a time that can't be read. So is a result
+that undecided stacking could change: no `children` table, a base branch that
+several owners may have (including an owner with no recorded branch or no
+`children` row), an owner request time that can't be read, or a parent's
+`ended_at` that can't be read or falls in the same second. Only owners created
+before the request, and only the units that may be their parent, count. A review whose creation time can't be read may be the first one, so
 it leaves incomplete only the axes on which the possible first reviews
 disagree. A reviewed unit whose label no task unit has, or a task with no
 expectations, leaves the check incomplete unless another rule fails it. The expectations don't change which unit counts as
