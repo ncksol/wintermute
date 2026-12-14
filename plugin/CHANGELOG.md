@@ -6,6 +6,23 @@ For every agent or dashboard change, run `npm run release:bump -- <version|patch
 
 After merging, run `npm run release:publish -- --dry-run`, then `npm run release:publish`, from clean main at origin/main. The publisher validates the package, creates and pushes the annotated `wintermute-vX.Y.Z` tag, then creates a GitHub Release from that section. It refuses existing tags and unfinished notes. The marketplace follows main.
 
+## 1.14.0 — 2026-12-14
+
+### Added
+
+- Review questions. A reviewer whose review leaves open a question whose answer could add, change or drop a must-fix or should-fix finding, such as a policy that the brief and the code don't settle, reports `needs_input` with each question under `Blockers:`, not `complete`. The rule is a new bullet under "Which status to use" in the shared report block of `wintermute-core` and `wintermute-peon`, and every code-review brief repeats it. In a Project, the reviewer (`wintermute-project-worker`) sends `needs_input` instead of a handoff, because a handoff has no `Blockers:` field.
+- `wintermute-core` and `wintermute-project` route each review question at once. A factual question that the code, the tests or CI can answer goes to the unit's owner, which answers with evidence and changes no code for the question alone; the reviewer that raised it then checks that answer, as a re-check of the answer only. A product or policy decision goes to the user as a tagged question. A question that the user's words or a recorded decision already settle is answered from them. Every answer goes back to the reviewer, which settles the finding and reports again, and is recorded in `child_notes` with its commit.
+
+### Changed
+
+- An open review question holds the unit's merge until it is settled. A question is never an instruction: nobody implements a guessed answer to it.
+- Nits alone never start a fix round or a re-check, and a review with nits and no blocking finding or open question is clean. An owner that fixes a blocking finding gets the nits with that job and may fold them into the fix.
+
+### Compatibility
+
+- The dashboard data contract is unchanged: the status line, the three report labels, the `children` table and the question tags stay as they are. The report block, still identical in core and peon, gains one bullet.
+- The tier table, the pinned models and `strict-code-review` are unchanged.
+
 ## 1.13.1 — 2026-12-14
 
 ### Fixed
