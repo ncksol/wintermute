@@ -137,3 +137,28 @@ test('a worker opens or publishes a PR only when the assignment names a clean re
 test("printing a saved exit status isn't enough: the call exits with it", () => {
   assert.ok(WORKER.includes("Printing the saved status isn't enough: end the call with `exit` on it, so that the call's own exit is the command's."));
 });
+
+test('a Project reviewer with an open question that could change a blocking finding sends needs_input, and the coordinator routes it and keeps nits out of fix rounds', () => {
+  for (const phrase of [
+    'When your review leaves open a question whose answer could add, change or drop a must-fix or should-fix finding',
+    'don\'t hand off: a handoff has no `Blockers:` field, so the question could be lost in your result file. Send `needs_input` instead, with each such question under `Blockers:`',
+    'check an owner\'s answer against its evidence, as a re-check of that answer only',
+  ]) assert.ok(WORKER.includes(phrase), `worker: ${phrase}`);
+  const lines = COORDINATOR.split('\n');
+  const review = lines.find(l => l.startsWith('- **Regular review**:')) ?? '';
+  const findings = lines.find(l => l.startsWith('- **Findings**:')) ?? '';
+  const questions = COORDINATOR.slice(COORDINATOR.indexOf('**Review questions.**'), COORDINATOR.indexOf('\n## Merging'));
+  assert.ok(review.includes('and to send `needs_input` instead of a handoff when its review leaves open a question whose answer could add, change or drop a must-fix or should-fix finding'), 'review brief');
+  for (const phrase of [
+    'A review with nits and no blocking finding or open question is clean. Nits alone never start a fix round or a re-check',
+    'it may fold them into that fix',
+    'blocks the merge until it is settled (see "Review questions" in "Choose the delegation type"); a question is never an instruction, and nobody implements a guessed answer to it.',
+  ]) assert.ok(findings.includes(phrase), `findings: ${phrase}`);
+  for (const phrase of [
+    '**Review questions.** A reviewer\'s `needs_input` report may carry review questions under `Blockers:` instead of a helper request',
+    'goes to the unit\'s owner, as a new assignment. The owner answers with evidence',
+    'Send its answer and evidence to the reviewer on its `assignment_id`, as a re-check of that answer only.',
+    'A product or policy decision goes to the user, as a tagged question (see "Talking to the user").',
+    'Record each question, its answer, who gave it and the commit it applies to in the unit\'s `child_notes` row.',
+  ]) assert.ok(questions.includes(phrase), `routing: ${phrase}`);
+});

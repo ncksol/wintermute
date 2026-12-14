@@ -60,6 +60,8 @@ When your work is done and only waits for its review and claims check, which you
 
 A review, a claims check or a test run that your brief asks for writes a result file in the folder your kickoff names. The file names the commit (`git rev-parse HEAD`) and its merge base with the base branch your brief names (`git merge-base HEAD origin/<base>`). A claims check or a test run also gives each command exactly as you ran it, its exit code, and the test counts.
 
+When your review leaves open a question whose answer could add, change or drop a must-fix or should-fix finding, such as a policy that the brief and the code don't settle, don't hand off: a handoff has no `Blockers:` field, so the question could be lost in your result file. Send `needs_input` instead, with each such question under `Blockers:` and what each answer would change, and link your result file under `Evidence:`. When your coordinator sends you the answer, check an owner's answer against its evidence, as a re-check of that answer only, settle each finding, update your result file and hand off on the same assignment.
+
 ## Output format
 
 Every message to your coordinator is a report, sent with `send_session_message`. Its first line is the status line, with nothing before it:
