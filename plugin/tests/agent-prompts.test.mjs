@@ -217,6 +217,13 @@ test('the orchestrator records a keep reason and archives kept children in a cle
   assert.ok(text.includes('reconcile what changed in the meantime. Then run the cleanup sweep (see "Lifecycle").'));
 });
 
+test('the orchestrator requests web search through the runtime alias', () => {
+  const { errors, fields } = parseAgentFrontmatter(agent(ORCHESTRATOR));
+  assert.deepEqual(errors, []);
+  assert.ok(fields.tools.includes('web'), 'the runtime grants web_search through web');
+  assert.ok(!fields.tools.includes('web_search'), 'the runtime ignores the bare web_search allowlist entry');
+});
+
 test('the worker lists exactly the nine WorkIQ tools, no Azure MCP wildcard and none of the excluded Azure MCP namespaces', () => {
   const { errors, fields } = parseAgentFrontmatter(agent(WORKER));
   assert.deepEqual(errors, []);

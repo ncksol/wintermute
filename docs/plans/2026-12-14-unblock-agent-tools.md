@@ -19,7 +19,7 @@
 - No Microsoft Learn MCP anywhere. No change to `evals/lib/policy.mjs`.
 - The report-format block stays word for word the same in both agents. The "Pinned models:" list, the tier table and the "Never use these:" list don't change. Sentences that `plugin/tests/agent-prompts.test.mjs` pins stay word for word; new sentences go after them.
 - Prompts keep their bans on invented results.
-- In a `tools` list, built-in and app tools are bare names; MCP tools are `<server>/<tool>` or `<server>/*`. `session.tool_baseline` shows them as `<server>-<tool>`.
+- In a `tools` list, built-in and app tools use bare names or runtime aliases; MCP tools are `<server>/<tool>` or `<server>/*`. `session.tool_baseline` shows MCP tools as `<server>-<tool>`.
 - No `Co-authored-by` trailers or other AI attribution in commits.
 - npm goes through the registry proxy configured in `~/.npmrc`: never run npm with `env -i` or a scratch `HOME`.
 - Validation: from `plugin/`, `npm test && npm run validate`; from `evals/vally/`, `npm test && npm run lint && npm run oracle && npm run matrix:dry-run` (run `npm ci` there first in a fresh worktree).
@@ -30,7 +30,7 @@ These findings come from logs and tools on the machine where the plan ran, with 
 
 - An unfiltered default-agent `session.tool_baseline` listed every added name except `exit_plan_mode` and `web_search`. MCP tools appear there as `<server>-<tool>`: nine WorkIQ tools that read (`ask`, `retrieve`, `fetch`, `fetch_blob`, `search_paths`, `get_schema`, `discover`, `list_agents`, `call_function`), four that write (`create_entity`, `update_entity`, `delete_entity`, `do_action`), and 73 Azure MCP namespaces.
 - `exit_plan_mode` is offered only in plan mode. The runtime describes it as "Use this tool when you have created a plan and want to get user approval before implementing", and its approval menu can include an `autopilot_fleet` action.
-- `web_search` reached peon sessions through peon's `web` entry. The runtime's alias table names `web_search` as a built-in tool.
+- `web_search` reached peon sessions through peon's `web` entry. A fresh core session on 1.13.0 did not get `web_search` from the bare allowlist entry, even though that is the runtime tool name. Core switched to the same `web` alias in 1.13.1.
 - The Azure MCP server's own descriptions: `sreagent` creates and deletes agents, creates threads, sends messages to them and creates scheduled tasks; `foundryextensions` creates completions and embeddings and says to use `foundry` "for deployments, agents, evaluations, sessions, connections, monitoring, and data-generation jobs"; `communication` sends SMS; `eventgrid events publish` sends events to Event Grid topics. The server picks its identity from its own credential chain, not necessarily the `az` sign-in. The security re-check also reported, and this plan did not re-verify, that `resiliencyagent`'s reviews start a conversation with a remote agent and can send it project source, that `documentation` queries Microsoft Learn MCP, and that `extension_cli_generate` sends its request to a remote model.
 - The ten GitHub MCP read tools in peon's list that never appeared in a peon baseline (`get_commit`, `issue_read`, `list_branches`, `list_commits`, `list_issues`, `list_pull_requests`, `pull_request_read`, `search_issues`, `search_pull_requests`, `search_repositories`) are the server's own names. Copilot hides exactly these ten before the `tools` filter when its `copilot_cli_gh_cli_over_mcp` setting prefers the `gh` CLI (result of a separate research session). They stay.
 
@@ -51,13 +51,20 @@ for agent in ['wintermute-core', 'wintermute-peon']:
     before = set(tools(subprocess.run(['git', 'show', f'main:{path}'], capture_output=True, text=True, check=True).stdout))
     for t in tools(Path(path).read_text()):
         if t in before: continue
-        ok = any(n.startswith(t[:-2] + '-') for n in base) if t.endswith('/*') else t.replace('/', '-', 1) in base
+        if t.endswith('/*'):
+            ok = any(n.startswith(t[:-2] + '-') for n in base)
+        elif t == 'web':
+            ok = 'web_search' in base
+        elif t == 'web_search':
+            ok = False
+        else:
+            ok = t.replace('/', '-', 1) in base
         if not ok: missing.append((agent, t))
 print('missing:', missing)
 EOF
 ```
 
-Pass condition: `missing` lists nothing but `('wintermute-core', 'exit_plan_mode')` and `('wintermute-core', 'web_search')`, the two documented exceptions above. Any other name is a typo or a tool the host doesn't offer. A host whose Azure MCP server names its namespaces differently can also list `azure/...` names; check them against that host's server before changing the list.
+Pass condition: `missing` may list `('wintermute-core', 'exit_plan_mode')` outside plan mode or `('wintermute-core', 'web')` when the default-agent baseline omits `web_search`. For `web`, check for `web_search` in a fresh filtered session's baseline instead. The bare `web_search` entry used in 1.13.0 is not a valid exception: the runtime dropped it from core. Any other missing name is a typo or a tool the host doesn't offer. A host whose Azure MCP server names its namespaces differently can also list `azure/...` names; check them against that host's server before changing the list.
 
 ---
 
@@ -83,10 +90,10 @@ git commit -m "docs: spec and plan for unblocking agent tools (#31)"
 **Interfaces:**
 - Produces: the section name "Limits on your app tools", which the other edits point to.
 
-- [ ] **Step 1: Frontmatter.** `description:` ends `Has shell, file, search and web tools for quick jobs, and app tools to show results and to open and edit its own PR, but no MCP tools.` The `tools:` line (added: `add_repository`, `get_session_automation`, `save_session_automation`, `navigate_to_my_work`, `rename_branch`, `exit_plan_mode`, `publish_chat_update`, `reply_to_comment`, `list_comment_threads`, `read_github_image`, `web_search`, `manage_agent_merge`, `session_store_sql`):
+- [ ] **Step 1: Frontmatter.** `description:` ends `Has shell, file, search and web tools for quick jobs, and app tools to show results and to open and edit its own PR, but no MCP tools.` The `tools:` line (shown with the `web` alias correction from 1.13.1):
 
 ```text
-tools: ["list_repositories", "add_repository", "create_session", "open_pr_session", "open_issue_session", "send_session_message", "relay_user_message", "get_session", "get_sessions_status", "list_sessions_and_chats", "respond_to_session_plan_v2", "answer_session_input", "relay_session_input", "archive_session", "get_session_automation", "save_session_automation", "navigate_to", "navigate_to_github_item", "navigate_to_my_work", "rename_session", "rename_branch", "exit_plan_mode", "publish_chat_update", "reply_to_comment", "list_comment_threads", "read_github_image", "bash", "read_bash", "write_bash", "stop_bash", "list_bash", "powershell", "read_powershell", "write_powershell", "stop_powershell", "list_powershell", "view", "create", "edit", "apply_patch", "str_replace_editor", "grep", "rg", "glob", "web_fetch", "web_search", "create_pull_request", "update_pull_request", "manage_agent_merge", "ask_user", "sql", "session_store_sql", "store_memory", "vote_memory", "skill", "open_canvas", "invoke_canvas_action", "list_canvas_capabilities"]
+tools: ["list_repositories", "add_repository", "create_session", "open_pr_session", "open_issue_session", "send_session_message", "relay_user_message", "get_session", "get_sessions_status", "list_sessions_and_chats", "respond_to_session_plan_v2", "answer_session_input", "relay_session_input", "archive_session", "get_session_automation", "save_session_automation", "navigate_to", "navigate_to_github_item", "navigate_to_my_work", "rename_session", "rename_branch", "exit_plan_mode", "publish_chat_update", "reply_to_comment", "list_comment_threads", "read_github_image", "bash", "read_bash", "write_bash", "stop_bash", "list_bash", "powershell", "read_powershell", "write_powershell", "stop_powershell", "list_powershell", "view", "create", "edit", "apply_patch", "str_replace_editor", "grep", "rg", "glob", "web_fetch", "web", "create_pull_request", "update_pull_request", "manage_agent_merge", "ask_user", "sql", "session_store_sql", "store_memory", "vote_memory", "skill", "open_canvas", "invoke_canvas_action", "list_canvas_capabilities"]
 ```
 
 - [ ] **Step 2: "Operating mode".** At the end of the first bullet add `Your other app tools have the limits in "Limits on your app tools".` After `You have no `task` tool, by design.` in the no-sub-agents bullet add `` `save_session_automation` can start runtime sub-agents too: you use it only to clear a child's automation (see "Limits on your app tools"). ``
@@ -179,7 +186,7 @@ Run `node --test --test-name-pattern="the worker lists exactly the nine WorkIQ t
 - Modify: `.github/copilot-instructions.md` (the `wintermute-peon` bullet and the `tools` list naming bullet)
 
 - [ ] **Step 1:** In the `wintermute-peon` bullet, after the sentence on GitHub MCP tools, add `Its WorkIQ tools are listed one by one too, to leave out WorkIQ's write tools, and its Azure MCP tools are listed by namespace, to leave out `sreagent`, `foundry`, `foundryextensions`, `resiliencyagent`, `extension_cli_generate`, `communication` and `eventgrid`, which start or run agents, hand work to remote agents or models, send messages or events, or schedule work, and `documentation`, which queries Microsoft Learn MCP. A test in `plugin/tests/agent-prompts.test.mjs` checks the WorkIQ list, the Azure exclusions and the ban on an Azure wildcard.`
-- [ ] **Step 2:** The naming bullet starts: `In a `tools` list, name tools directly, such as `grep`, `glob`, `web_fetch` and `web_search`; unknown names are dropped silently. Aliases change between runtime versions: `web` now gives `web_search`, which is how `wintermute-peon` gets it, and `search` matched nothing when last checked. Name an MCP tool `<server>/<tool>`, or `<server>/*` for all of a server's tools. A session's `session.tool_baseline` event in `~/.copilot/session-state/<id>/events.jsonl` lists the tools it got, with MCP tools as `<server>-<tool>`.` The sentence on sub-agent caps stays.
+- [ ] **Step 2:** Update the tool naming guidance in `.github/copilot-instructions.md`: use direct names when supported, but list `web` rather than `web_search`. Keep the MCP naming, baseline and sub-agent cap guidance.
 - [ ] **Step 3: Commit** `docs: correct the tools-list naming rules (#31)`.
 
 ### Task 5: Release 1.13.0
