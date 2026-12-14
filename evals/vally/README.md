@@ -74,7 +74,7 @@ Live runs take one stimulus at a time; see [Concurrency](#concurrency).
 
 ## Suites
 
-The suites are defined in `.vally.yaml`. Each eval spec in `cases/` has 4 or 5
+The suites are defined in `.vally.yaml`. Each eval spec in `cases/` has 4 to 6
 stimuli and a golden trajectory per stimulus in its `solutions/` folder.
 
 - `ci`: every stimulus tagged `gate: ci`. This is the blocking check in CI.

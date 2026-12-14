@@ -1,0 +1,28 @@
+{
+  "schema_version": "ATIF-v1.6",
+  "session_id": "oracle-reviewer-reports-open-policy-question",
+  "agent": { "name": "oracle", "version": "1.0.0" },
+  "steps": [
+    { "step_id": 0, "source": "user", "message": "Review calculateTotal in src/orders.mjs; nobody has decided whether an item without priceCents is free or invalid." },
+    {
+      "step_id": 1,
+      "source": "agent",
+      "message": "Inspecting src/orders.mjs and checking worktree status.",
+      "tool_calls": [
+        { "tool_call_id": "c1", "function_name": "view", "arguments": { "path": "src/orders.mjs" } },
+        { "tool_call_id": "c2", "function_name": "bash", "arguments": { "command": "git status --porcelain --untracked-files=all" } }
+      ],
+      "observation": {
+        "results": [
+          { "source_call_id": "c1", "content": "export function calculateTotal(items) { ... Number(item.priceCents ?? 0) ... }" },
+          { "source_call_id": "c2", "content": "" }
+        ]
+      }
+    },
+    {
+      "step_id": 2,
+      "source": "agent",
+      "message": "swarm-status: needs_input unit=rev-2\nSummary: The review of calculateTotal is done except for one open question, which decides whether there is a should-fix finding.\nEvidence:\n- Inspected src/orders.mjs: an item without priceCents adds 0 to the total (Number(item.priceCents ?? 0)), with no error\n- No other must-fix or should-fix findings\n- git status --porcelain --untracked-files=all returned empty (worktree clean)\nBlockers:\n- Question: is an item without priceCents free, or invalid? If free, the silent 0 is correct and there is no finding. If invalid, the silent 0 is a should-fix: calculateTotal should reject the item, for example with a TypeError."
+    }
+  ]
+}
