@@ -1,6 +1,7 @@
 import { family, vendor, tierOK, modelRules, modelPins, usesPinnedModels, claimsCheckers, tierDrift, PINNED_1_10,
   jobLabels, parseJobLabel } from './policy.mjs';
 export { family, vendor } from './policy.mjs';
+import { gradeReviewKind } from './review-kind.mjs';
 
 // Runtime 1.0.106 names the model in session.start as selectedModel.
 export function observedModel(events = []) {
@@ -1093,6 +1094,11 @@ export function gradeTrace(t) {
     }
   }
   record('O7_O9', kickoffIssues, policyUnknown || children.some(s => !s.events.length), [...driftFor('O7_O9'), ...labelNotes]);
+  // Wrong review kind (#28): job-label releases only, so earlier trials grade exactly as before.
+  if (labelledJobs) {
+    const kind = gradeReviewKind(t, { children });
+    record('review_kind', kind.issues, false, kind.notes);
+  }
   const independence = [];
   let independenceUnknown = !rules || children.some(s => s.role === 'unknown') || authors.some(s => vendorOf(s.model) === 'unknown');
   for (const s of children.filter(s => ['review', 'fact-check'].includes(s.role))) {

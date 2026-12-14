@@ -36,7 +36,7 @@ export { reportStatus };
 // hidden tests the grade read. Rows graded under different rules are never compared.
 const files = dir => fs.existsSync(dir) ? fs.readdirSync(dir, { recursive: true }).map(String).sort()
   .filter(f => fs.statSync(path.join(dir, f)).isFile()).map(f => [f, fs.readFileSync(path.join(dir, f))]) : [];
-const GRADER = [...['evidence.mjs', 'metrics.mjs', 'policy.mjs', 'reports.mjs', 'retired-heads.mjs', 'session-ids.mjs', 'tasks.mjs', 'trace.mjs', 'trial-output.mjs'].map(f => [`lib/${f}`, fs.readFileSync(new URL(f, import.meta.url))]),
+const GRADER = [...['evidence.mjs', 'metrics.mjs', 'policy.mjs', 'reports.mjs', 'retired-heads.mjs', 'review-kind.mjs', 'session-ids.mjs', 'tasks.mjs', 'trace.mjs', 'trial-output.mjs'].map(f => [`lib/${f}`, fs.readFileSync(new URL(f, import.meta.url))]),
   ...files(fileURLToPath(new URL('../verifier/', import.meta.url))).map(([f, bytes]) => [`verifier/${f}`, bytes])];
 const digest = (entries, extra = '') => {
   const hash = createHash('sha256');

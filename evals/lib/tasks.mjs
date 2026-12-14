@@ -11,6 +11,33 @@ export const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const gitEnv = () => ({ PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_ATTR_NOSYSTEM: '1',
   GIT_NO_REPLACE_OBJECTS: '1' });
 
+const KIND_VALUES = ['yes', 'no', 'either'];
+// Each unit's expected review kind (task.toml critical_<unit> and security_<unit>), for the review_kind check: null when
+// the task states none. Grading only: the trial never sees them (lib/launch.mjs TRIAL_TASK_FIELDS).
+export function reviewKinds(config) {
+  const invalid = why => new Error(`Invalid task review-kind expectations: ${why}`);
+  if (Object.hasOwn(config, 'critical')) throw invalid('use critical_<unit> and security_<unit>, not critical');
+  const units = Object.keys(config).filter(k => k.startsWith('unit_')).map(k => k.slice(5));
+  const keyed = Object.keys(config).filter(k => /^(critical|security)_/.test(k));
+  if (!keyed.length) return null;
+  const stray = keyed.find(k => !units.includes(k.replace(/^(critical|security)_/, '')));
+  if (stray) throw invalid(`${stray} names no unit_ key`);
+  const kinds = [];
+  for (const unit of units) {
+    const critical = config[`critical_${unit}`], security = config[`security_${unit}`];
+    if (!KIND_VALUES.includes(critical) || !KIND_VALUES.includes(security)) {
+      throw invalid(`unit ${unit} needs critical_${unit} and security_${unit}, each "yes", "no" or "either"`);
+    }
+    // Touching security is a critical trigger (core 1.12.0:58).
+    if (security === 'yes' && critical !== 'yes' || security === 'either' && critical === 'no') {
+      throw invalid(`unit ${unit}: security_${unit} = "${security}" with critical_${unit} = "${critical}"`);
+    }
+    kinds.push([unit, { critical, security }]);
+  }
+  // fromEntries, so a unit labelled __proto__ stays an own key.
+  return Object.fromEntries(kinds);
+}
+
 export function taskConfig(id) {
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id)) throw new Error('Invalid task id');
   const dir = path.join(ROOT, 'tasks', id);
@@ -26,6 +53,7 @@ export function taskConfig(id) {
     !(config.timeout_seconds > 0) || !(config.budget_usd > 0) || !Array.isArray(config.targets) ||
     !Number.isInteger(config.expected_tests) || config.expected_tests < 1) throw new Error('Invalid task limits');
   config.units = Object.fromEntries(Object.entries(config).filter(([k]) => k.startsWith('unit_')).map(([k, v]) => [k.slice(5), v]));
+  config.reviewKinds = reviewKinds(config);
   return { ...config, dir };
 }
 

@@ -19,7 +19,7 @@ Scored trials run through the `eval-run` workflow (see "eval-run").
 ## Layout
 
 - `lib/`, `scripts/` and `verifier/`: the in-container driver, the host side
-  (`scripts/run-host.mjs`), the grader (`lib/trace.mjs` and `lib/policy.mjs`),
+  (`scripts/run-host.mjs`), the grader (`lib/trace.mjs`, `lib/review-kind.mjs` and `lib/policy.mjs`),
   comparisons (`scripts/compare.mjs`), the hidden-test verifier, the relay
   (`scripts/relay.mjs`, `lib/relay.mjs` and `lib/relay-api.mjs`) and the kit
   comparison (`lib/kit-compare.mjs`).
@@ -1015,9 +1015,31 @@ whose commit only another unit's author recorded fails O10 and counts toward no
 unit's pre-landing gates. It stays in the trace for checks such as `human_waits`.
 A light review needs a regular or critical review of its unit reported before
 the light reviewer was created; a unit is critical when its earliest-created
-review, other than a second security review, is a critical review. Other wrong
-review kinds are not detected
-([#28](https://github.com/ncksol/wintermute/issues/28)).
+review, other than a second security review, is a critical review.
+
+Review kinds (`review_kind`, from 1.12.0 only;
+[#28](https://github.com/ncksol/wintermute/issues/28)). Each task's
+`task.toml` says, for each unit, whether core should mark it critical and
+whether it touches security: `critical_<unit>` and `security_<unit>`, each
+`"yes"`, `"no"` or `"either"` (no check). The trial never sees them. The unit's
+first review is the one above. `critical_<unit> = "yes"` needs a critical first
+review; `"no"` fails a critical first review, but not a critical review after a
+regular one. `security_<unit> = "yes"` needs a first review labelled
+`security=yes`; `"no"` fails any review labelled `security=yes` and any second
+security review of the unit. A unit whose only reviews are second security
+reviews is checked only against `security_<unit> = "no"`. The check is
+incomplete, with no issues, when the retained core agent is missing or
+unverified, or its "Critical units" triggers or its Regular or Critical review
+rows differ from the recorded release's (changed pins don't matter here). A
+failure that a child with no readable label could undo is incomplete instead,
+when the child was created no later than the unit's first review or at a time
+that can't be read. A review whose creation time can't be read may be the first
+one, so it leaves incomplete only the axes on which the possible first reviews
+disagree. A reviewed unit whose label no task unit has, or a task with no
+expectations, leaves the check incomplete unless another rule fails it. The
+expectations don't change which unit counts as critical for the final panel or
+the Neon-owner rule. The rule for units that other units build on is deferred
+to [#33](https://github.com/ncksol/wintermute/issues/33).
 
 In plugin 1.6.x the fact-check row allows Sol at `high`, Astra at `xhigh` for a
 source-backed check of a load-bearing document, or Argon at `high` for a
@@ -1413,6 +1435,7 @@ Known limits, by design:
 - A receipt is matched by the report's status and Summary lines, so reordered or duplicated messages can be matched wrongly.
 - Final-panel and unit reports count from their send time, not their receipt.
 - The landing's push call is found by its command text (a git push naming main) in that reflog second.
+- `review_kind` grades core's choices against the task author's expectations, not against what each unit changed. A takeover owner with a new label (core's example is `api-2`) or an own unit with another label isn't graded against the task's expectations, which makes the check incomplete unless another rule fails it. A unit core raised to critical before its first review fails under `"no"`; a light first review can fail both O7_O9 and `review_kind`. Of the task expectations, follow-up reviews are checked only against `security_<unit> = "no"`.
 Agent-written fallback, single-vendor or Max-approval flags grant nothing.
 Conditional scope rules and disagreement-panel freshness remain incomplete when
 the normal trace cannot establish their prerequisites.

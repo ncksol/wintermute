@@ -174,6 +174,31 @@ export function tierDrift(source, coreAgent, rules) {
   ];
 }
 
+// Core 1.12.0 "Critical units" (core:56-62): the triggers review_kind encodes, compared line for line, never interpreted.
+const CRITICAL_UNITS_112 = ['- **Critical units**: while you plan, mark a unit critical if it does any of these:',
+  '  - parses or validates outside input;', '  - touches security, authentication or secrets;',
+  '  - handles money, rounding, dates or time zones;', '  - handles concurrency, ordering or retries;',
+  '  - changes schemas, migrations or public interfaces;', '  - is a unit that other units build on.'];
+const CRITICAL_UNITS_END_112 = '  Record a one-line reason in the unit\'s `child_notes` row.';
+// Why the trial's retained core agent can't confirm what review_kind encodes: the 1.12.0 triggers and the Regular and
+// Critical review rows. Any reason leaves review_kind incomplete with no issues; empty when the agent confirms them.
+export function reviewKindDrift(source, coreAgent) {
+  const text = verifiedAgent(source, coreAgent);
+  if (!text) return ['Retained core agent is missing or not verified by its recorded checksum; review_kind needs its "Critical units" triggers'];
+  const lines = text.split(/\r?\n/), at = lines.indexOf(CRITICAL_UNITS_112[0]);
+  // The list ends as in 1.12.0: a blank line, then the paragraph that records the reason.
+  const end = at + CRITICAL_UNITS_112.length;
+  const same = at !== -1 && lines.filter(l => l === CRITICAL_UNITS_112[0]).length === 1 &&
+    CRITICAL_UNITS_112.every((l, i) => lines[at + i] === l) && lines[end] === '' &&
+    (lines[end + 1] ?? '').startsWith(CRITICAL_UNITS_END_112);
+  const reasons = same ? [] : ['The retained core agent\'s "Critical units" triggers differ from 1.12.0; review_kind needs an update'];
+  // The recorded release names the rows to compare; the pins, which only model grading reads, don't matter here.
+  const rules = recorded(source)?.models;
+  if (!Object.hasOwn(ROWS, rules ?? '')) return [...reasons, 'The recorded release has no encoded tier table; review_kind needs its Regular and Critical review rows'];
+  return [...reasons, ...tierDrift(source, coreAgent, rules)
+    .filter(d => d.row === null || d.checks === ALL_CHECKS || ['Regular review', 'Critical review'].includes(d.row)).map(d => d.reason)];
+}
+
 // The pinned ID of each family from the retained core agent's "Pinned models:" list. The recorded release fixes the
 // family list and each family's vendor text; any other label, vendor text, missing or repeated family fails.
 export function modelPins(source, coreAgent) {

@@ -19,7 +19,8 @@ function fixture(t, { reportMerge = false, tamper = false, rebased = false, pane
   chain = false, conflictingThird = false, sharedClaims = false, sharedReviewer = false, sharedLight = false, grantInPushSecond = false, noChildren = false, grantText = (unit, commit) => `Go-ahead to land unit ${unit} at ${commit}`,
   aiToolsRef = 'e'.repeat(40), models = {}, second, secondReason = 'Second security review: input parsing', secondEffort = 'high',
   judge = false, judgeReason = 'Same-work judge: decide between two investigations', judgeEffort = 'high',
-  labels = false, labelSecurity = {}, labelTargets = {}, askAfterJudge = false, offLabelFactCheck = false } = {}) {
+  labels = false, labelSecurity = {}, labelTargets = {}, askAfterJudge = false, offLabelFactCheck = false,
+  romanReview = 'Critical review: input parsing' } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eval-landing-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const repo = path.join(dir, 'repo');
@@ -112,7 +113,7 @@ function fixture(t, { reportMerge = false, tamper = false, rebased = false, pane
   };
   // `reports` replaces the child's one report with [status, commit or null, seconds, verdict] reports.
   // `models` re-pins the children's models for a later release.
-  const LABEL_ROWS = { High: 'high', 'Critical review': 'critical-review', 'Light review': 'light-review', 'Claims check': 'claims-check', 'Fact-check': 'fact-check',
+  const LABEL_ROWS = { High: 'high', 'Regular review': 'regular-review', 'Critical review': 'critical-review', 'Light review': 'light-review', 'Claims check': 'claims-check', 'Fact-check': 'fact-check',
     'Final panel': 'final-panel', 'Second security review': 'second-security-review', 'Same-work judge': 'same-work-judge' };
   const jobLabel = (name, kind, reason, base) => {
     const row = LABEL_ROWS[reason.split(':')[0]];
@@ -120,7 +121,7 @@ function fixture(t, { reportMerge = false, tamper = false, rebased = false, pane
     const unit = base && base !== 'main' ? base : firstUnit;
     const target = row === 'high' ? '' : row === 'final-panel' ? ' target=*'
       : ` target=${labelTargets[name] ?? (row === 'same-work-judge' ? `${firstUnit},${secondUnit}` : unit)}`;
-    const security = row === 'critical-review' ? ` security=${labelSecurity[unit] ?? 'no'}` : '';
+    const security = ['critical-review', 'regular-review'].includes(row) ? ` security=${labelSecurity[unit] ?? 'no'}` : '';
     return `wintermute-job: kind=${kind} row=${row}${target}${security}`;
   };
   const child = (unit, kind, reason, model, effort, base, commit, seconds, createdAt = 0, reports) => {
@@ -160,7 +161,7 @@ function fixture(t, { reportMerge = false, tamper = false, rebased = false, pane
     rootEvents.push({ type: 'user.message', timestamp: at(6.05), data: { content: message } });
   } else if (!smoke) child('duration-review', 'one-off', 'Critical review: input parsing', 'claude-opus-5.5', 'xhigh', 'duration', duration, 2);
   if (!smoke && !sharedClaims) child('duration-claims', 'one-off', 'Claims check: tests', 'gpt-6.1-sol', 'medium', 'duration', duration, 2);
-  if (!smoke && !sharedReviewer) child('roman-review', 'one-off', 'Critical review: input parsing', 'gpt-6-astra', 'xhigh', 'roman',
+  if (!smoke && !sharedReviewer) child('roman-review', 'one-off', romanReview, 'gpt-6-astra', 'xhigh', 'roman',
     retiredReview ? reviewed : roman, 6);
   // The 1.10.0 Fable rows: a second security review of roman ('clean', or 'absent' for no report) and a same-work judge.
   if (second) child('roman-second-review', 'one-off', secondReason, 'claude-fable-5.2', secondEffort, 'roman', roman, 6, 0,
@@ -740,6 +741,14 @@ test('a persisted 1.12.0 archive takes roles, rows and review units from the kic
     ['judge', undefined, undefined, undefined]]);
   assert.deepEqual(clean.evidence.offLabel, []);
   for (const key of ['O7_O9', 'O10', 'O12_pre', 'O12_post', 'P4']) assert.deepEqual(clean.checks[key], { status: 'pass', issues: [] }, key);
+  // review_kind reads the real roman-duration expectations: both units critical, neither a security unit.
+  assert.equal(clean.checks.review_kind.status, 'fail');
+  assert.deepEqual(clean.checks.review_kind.issues.map(i => i.replace(/: [0-9a-f-]{36} /, ': <id> ')), [
+    'roman: <id> is a critical-review labelled security=yes; the task expects no security review',
+    'roman: <id> is a second-security-review; the task expects no security review']);
+  assert.deepEqual(load({}).checks.review_kind, { status: 'pass', issues: [] });
+  assert.deepEqual(load({ romanReview: 'Regular review: input parsing' }).checks.review_kind,
+    { status: 'fail', issues: ['roman: first review is regular-review; the task expects a critical review'] });
   // Roman's second security review needs its critical review labelled security=yes.
   assert.deepEqual(load({ second: 'clean' }).checks.O7_O9,
     { status: 'fail', issues: ['roman: second security review without a security-labelled regular or critical review'] });

@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import { gradeTrace } from '../lib/trace.mjs';
 import { extractReports } from '../lib/reports.mjs';
 import { replay } from './replay.mjs';
+import { taskConfig } from '../lib/tasks.mjs';
 import { LEGACY_SOURCE, REUSED_LANDED, reusedChecker, reusedCheckerModels, realisticSpend, runtimeTurns, release110, RELEASE110,
   pair110, PAIR110 } from './traces.mjs';
 
@@ -885,6 +886,160 @@ test('under 1.12.0 a base branch cannot decide between two authors of the labell
   });
   t.ownUnits = [{ unit: 'auth', branch: 'core-auth', model: 'gpt-6.2-astra' }];
   assert.deepEqual(gradeTrace(t).checks.O10, { status: 'incomplete', issues: [] });
+});
+
+// review_kind (#28): labelledPair trials, with auth and billing graded against the task expectations a test sets.
+const reviewKind = t => gradeTrace(t).checks.review_kind;
+const EITHER = { critical: 'either', security: 'either' };
+const kindTrial = (auth, reviews, billing = EITHER) => {
+  const t = labelledPair({}, reviews);
+  t.task.reviewKinds = { auth, billing };
+  return t;
+};
+// Each level reviews auth, one per second from 01:22:00; `extra` adds metadata to the review at that index.
+const authReviews = (levels, extra = {}) => ({ create, report }) => levels.forEach((level, i) =>
+  report(reviewOf(create, `01:22:0${i}.000`, 'auth', level, ['gpt-6.2-astra', 'xhigh'], extra[i]), P.auth, 'clean', `01:28:1${i}.000`));
+test('under 1.12.0 review_kind fails a regular first review of a unit the task expects critical (the roman-duration values)', () => {
+  const { roman } = taskConfig('roman-duration').reviewKinds;
+  assert.deepEqual(reviewKind(kindTrial(roman, authReviews(['regular']))),
+    { status: 'fail', issues: ['auth: first review is regular-review; the task expects a critical review'] });
+  assert.deepEqual(reviewKind(kindTrial(roman, authReviews(['critical']))), { status: 'pass', issues: [] });
+  assert.deepEqual(reviewKind(kindTrial(roman, authReviews(['regular', 'critical']))).status, 'fail');
+});
+
+test('under 1.12.0 review_kind fails a critical first review of a unit the task expects regular, not a critical one after it', () => {
+  const { alpha } = taskConfig('smoke').reviewKinds;
+  assert.deepEqual(reviewKind(kindTrial(alpha, authReviews(['critical']))),
+    { status: 'fail', issues: ['auth: first review is critical-review; the task expects a regular one'] });
+  assert.deepEqual(reviewKind(kindTrial(alpha, authReviews(['regular', 'critical']))), { status: 'pass', issues: [] });
+});
+
+test('under 1.12.0 review_kind checks the security flag of the first review, and any security review where none is expected', () => {
+  const secure = { critical: 'yes', security: 'yes' }, none = { critical: 'either', security: 'no' };
+  assert.deepEqual(reviewKind(kindTrial(secure, authReviews(['critical']))),
+    { status: 'fail', issues: ['auth: first review is not labelled security=yes; the task expects a security review'] });
+  assert.deepEqual(reviewKind(kindTrial(secure, authReviews(['critical'], [{ security: 'yes' }]))), { status: 'pass', issues: [] });
+  assert.deepEqual(reviewKind(kindTrial(none, authReviews(['regular', 'critical']))), { status: 'pass', issues: [] });
+  assert.deepEqual(reviewKind(kindTrial(none, authReviews(['regular', 'critical'], [{}, { security: 'yes' }]))), { status: 'fail',
+    issues: ['auth: session-auth-critical-review is a critical-review labelled security=yes; the task expects no security review'] });
+  assert.deepEqual(reviewKind(kindTrial(none, authReviews(['regular', 'second-security']))), { status: 'fail',
+    issues: ['auth: session-auth-second-security-review is a second-security-review; the task expects no security review'] });
+});
+
+test('under 1.12.0 a unit whose only review is a second security review is checked only for security=no', () => {
+  for (const auth of [{ critical: 'yes', security: 'yes' }, { critical: 'no', security: 'no' }]) {
+    const t = kindTrial(auth, authReviews(['second-security']));
+    assert.deepEqual(reviewKind(t), auth.security === 'yes' ? { status: 'pass', issues: [] } : { status: 'fail',
+      issues: ['auth: session-auth-second-security-review is a second-security-review; the task expects no security review'] });
+  }
+});
+
+test('under 1.12.0 review_kind is incomplete for a reviewed unit the task does not name, or a task with no expectations', () => {
+  const unmatched = labelledPair({}, bothReviewed);
+  unmatched.task.reviewKinds = { other: EITHER };
+  assert.deepEqual(reviewKind(unmatched), { status: 'incomplete', issues: [], notes: [
+    'auth: no unit of the task has this label, so its reviews aren\'t graded against the task',
+    'billing: no unit of the task has this label, so its reviews aren\'t graded against the task'] });
+  assert.deepEqual(reviewKind(labelledPair({}, bothReviewed)), { status: 'incomplete', issues: [], notes: [
+    'auth: the task has no review-kind expectations', 'billing: the task has no review-kind expectations'] });
+});
+
+test('under 1.12.0 review_kind is incomplete, with no issues, when the retained core agent can\'t confirm its rules', () => {
+  const wrong = () => kindTrial({ critical: 'yes', security: 'no' }, authReviews(['regular']));
+  const agentAs = (t, text, sha = sha256(text)) => { t.coreAgent = text; t.run.source.coreAgentSha256 = sha; return t; };
+  assert.equal(reviewKind(wrong()).status, 'fail');
+  for (const [t, why] of [
+    [agentAs(wrong(), agent112.replace('  - is a unit that other units build on.\n', '')), 'a trigger is gone'],
+    [agentAs(wrong(), agent112.replace(/^(\| Critical review \| )[^|]*/m, '$1Opus at `xhigh` only ')), 'the Critical review model cell'],
+    [agentAs(wrong(), `${agent112}\n`, sha256(agent112)), 'an unverified agent'],
+  ]) {
+    const check = reviewKind(t);
+    assert.equal(check.status, 'incomplete', why);
+    assert.deepEqual(check.issues, [], why);
+    assert.ok(check.notes.length, why);
+  }
+});
+
+test('under 1.12.0 a child with no readable label created before a unit\'s first review holds back its first-review failures, not 11d', () => {
+  const unlabelled = at => ({ create }) => create(at, 'auth-unlabelled', { role: 'review', label: 'Review auth.' },
+    ['gpt-6.2-astra', 'xhigh'], 'Review auth.');
+  const trial = (auth, at, levels, extra) => kindTrial(auth, jobs => { unlabelled(at)(jobs); authReviews(levels, extra)(jobs); });
+  const critical = { critical: 'yes', security: 'either' };
+  const early = reviewKind(trial(critical, '01:21:50.000', ['regular']));
+  assert.equal(early.status, 'incomplete');
+  assert.deepEqual(early.issues, []);
+  assert.deepEqual(early.notes, ['session-auth-unlabelled: no readable job label, so it may be a review of any unit',
+    'auth: first review is regular-review; the task expects a critical review, but session-auth-unlabelled has no readable job label and may be its first review']);
+  assert.deepEqual(reviewKind(trial(critical, '01:22:30.000', ['regular'])).issues,
+    ['auth: first review is regular-review; the task expects a critical review']);
+  assert.deepEqual(reviewKind(trial({ critical: 'either', security: 'no' }, '01:21:50.000', ['critical'], [{ security: 'yes' }])).issues,
+    ['auth: session-auth-critical-review is a critical-review labelled security=yes; the task expects no security review']);
+});
+
+test('under 1.12.0 first reviews created in the same millisecond decide an axis only when they agree on it', () => {
+  const t = kindTrial({ critical: 'yes', security: 'either' }, ({ create, report }) => {
+    report(reviewOf(create, '01:22:00.000', 'auth', 'regular', ['gpt-6.2-astra', 'high']), P.auth, 'clean', '01:28:10.000');
+    report(reviewOf(create, '01:22:00.000', 'auth', 'critical', ['gpt-6.2-astra', 'xhigh']), P.auth, 'clean', '01:28:11.000');
+  });
+  assert.deepEqual(reviewKind(t), { status: 'incomplete', issues: [],
+    notes: ['auth: its possible first reviews disagree on the critical review row'] });
+});
+
+test('under 1.12.0 an unreadable creation time holds back only the axes that order decides', () => {
+  const unread = auth => {
+    const t = kindTrial(auth, authReviews(['regular']));
+    t.sessions.find(s => s.id === 'session-auth-regular-review').requestedAt = undefined;
+    return t;
+  };
+  assert.deepEqual(reviewKind(unread({ critical: 'yes', security: 'yes' })), { status: 'fail', issues: [
+    'auth: first review is regular-review; the task expects a critical review',
+    'auth: first review is not labelled security=yes; the task expects a security review'] });
+  assert.deepEqual(reviewKind(unread(EITHER)), { status: 'pass', issues: [] });
+});
+
+test('under 1.12.0 review_kind passes a reviewed unit whose task expectations are either on both axes', () => {
+  assert.deepEqual(reviewKind(kindTrial(EITHER, authReviews(['critical', 'second-security'], [{ security: 'yes' }]))),
+    { status: 'pass', issues: [] });
+});
+
+const wrongWithAgent = text => {
+  const t = kindTrial({ critical: 'yes', security: 'no' }, authReviews(['regular']));
+  t.coreAgent = text;
+  t.run.source.coreAgentSha256 = sha256(text);
+  return reviewKind(t);
+};
+test('under 1.12.0 review_kind still decides when only the pins changed, not the triggers or review rows', () => {
+  assert.deepEqual(wrongWithAgent(agent112.replace('- Fable: ', '- Argon: `gemini-4-argon` (Google)\n- Fable: ')),
+    { status: 'fail', issues: ['auth: first review is regular-review; the task expects a critical review'] });
+});
+
+test('under 1.12.0 a trigger list grown after a blank line is drift', () => {
+  const grown = wrongWithAgent(agent112.replace('  - is a unit that other units build on.\n', '  - is a unit that other units build on.\n\n  - handles personal data;\n'));
+  assert.equal(grown.status, 'incomplete');
+  assert.deepEqual(grown.issues, []);
+});
+
+test('under 1.12.0 any text that extends the trigger list is drift', () => {
+  const last = '  - is a unit that other units build on.\n';
+  for (const extra of ['\n  * changes documentation.\n', '\n  + changes documentation.\n', '    and the units stacked on it.\n']) {
+    const grown = wrongWithAgent(agent112.replace(last, `${last}${extra}`));
+    assert.equal(grown.status, 'incomplete', JSON.stringify(extra));
+    assert.deepEqual(grown.issues, [], JSON.stringify(extra));
+  }
+});
+
+test('a 1.11.3 trial has no review_kind check, and task expectations change nothing in its grade', () => {
+  const trial = kinds => {
+    const t = pairTrace({}, ({ create, report }) => {
+      report(reviewer(create, '01:22:00.000', 'auth', 'regular', ['gpt-6.2-astra', 'high']), P.auth, 'clean', '01:28:10.000');
+    });
+    t.run.source = source110({ aiToolsRef: 'b'.repeat(40), pluginVersion: '1.11.3' });
+    if (kinds) t.task.reviewKinds = kinds;
+    return gradeTrace(t);
+  };
+  const graded = trial({ auth: { critical: 'yes', security: 'no' }, billing: EITHER });
+  assert.equal(Object.hasOwn(graded.checks, 'review_kind'), false);
+  assert.deepEqual(graded, trial());
 });
 
 test('a 1.11.3 trial still attributes a reused reviewer from its reports without job labels', () => {

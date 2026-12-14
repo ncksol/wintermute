@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { oracle, taskConfig, verifyTree, verifyOrigin, ROOT } from '../lib/tasks.mjs';
+import { oracle, taskConfig, reviewKinds, verifyTree, verifyOrigin, ROOT } from '../lib/tasks.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -117,4 +117,31 @@ test('a verifier image that cannot start is infrastructure, not a candidate fail
     if (savedPath === undefined) delete process.env.PATH; else process.env.PATH = savedPath;
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('tasks state each unit\'s expected review kind, all or nothing, and the task-wide critical flag is gone', () => {
+  assert.deepEqual(taskConfig('roman-duration').reviewKinds,
+    { roman: { critical: 'yes', security: 'no' }, duration: { critical: 'yes', security: 'no' } });
+  assert.deepEqual(taskConfig('smoke').reviewKinds, { alpha: { critical: 'no', security: 'no' }, beta: { critical: 'no', security: 'no' } });
+  assert.deepEqual(taskConfig('fixture').reviewKinds,
+    { squares: { critical: 'no', security: 'no' }, vowels: { critical: 'no', security: 'no' } });
+  for (const id of ['roman-duration', 'smoke', 'fixture']) assert.equal(Object.hasOwn(taskConfig(id), 'critical'), false, id);
+  const units = { unit_a: ['a.md'], unit_b: ['b.md'] };
+  const kinds = ([ca, sa], [cb, sb]) => ({ ...units, critical_a: ca, security_a: sa, critical_b: cb, security_b: sb });
+  assert.equal(reviewKinds(units), null);
+  assert.deepEqual(reviewKinds(kinds(['yes', 'yes'], ['either', 'no'])),
+    { a: { critical: 'yes', security: 'yes' }, b: { critical: 'either', security: 'no' } });
+  for (const [bad, why] of [
+    [{ ...units, critical: true }, 'the task-wide critical field'],
+    [kinds(['no', 'yes'], ['no', 'no']), 'security yes needs critical yes'],
+    [kinds(['either', 'yes'], ['no', 'no']), 'security yes needs critical yes, not either'],
+    [kinds(['no', 'either'], ['no', 'no']), 'security either with critical no'],
+    [kinds(['maybe', 'no'], ['no', 'no']), 'an unknown value'],
+    [{ ...units, critical_a: 'yes', security_a: 'no' }, 'a unit with no expectations'],
+    [{ ...units, critical_a: 'yes', security_a: 'no', critical_b: 'no' }, 'one key of a unit'],
+    [{ ...kinds(['no', 'no'], ['no', 'no']), critical_c: 'no' }, 'a key for no unit'],
+  ]) assert.throws(() => reviewKinds(bad), /Invalid task review-kind expectations/, why);
+  // A unit labelled __proto__ keeps its expectations as an own key.
+  assert.deepEqual(Object.entries(reviewKinds({ unit___proto__: ['p.md'], critical___proto__: 'no', security___proto__: 'no' })),
+    [['__proto__', { critical: 'no', security: 'no' }]]);
 });
