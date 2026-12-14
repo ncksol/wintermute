@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { parseAgentFrontmatter } from '../scripts/lib/validate-package.mjs';
 
 // These are static checks on prompt text. They show what the agents are told, not what a running session does.
 
@@ -214,4 +215,15 @@ test('the orchestrator records a keep reason and archives kept children in a cle
   assert.doesNotMatch(sweep, /or its unit has ended\)/);
   assert.ok(text.includes('If the panel has already passed, or this was the last PR, nothing holds it: archive it in the cleanup sweep now.'));
   assert.ok(text.includes('reconcile what changed in the meantime. Then run the cleanup sweep (see "Lifecycle").'));
+});
+
+test('the worker lists exactly the nine WorkIQ tools, no Azure MCP wildcard and none of the excluded Azure MCP namespaces', () => {
+  const { errors, fields } = parseAgentFrontmatter(agent(WORKER));
+  assert.deepEqual(errors, []);
+  const workiq = fields.tools.filter(t => t.startsWith('workiq/')).sort();
+  assert.deepEqual(workiq, ['ask', 'call_function', 'discover', 'fetch', 'fetch_blob', 'get_schema', 'list_agents', 'retrieve', 'search_paths'].map(t => `workiq/${t}`));
+  const azure = fields.tools.filter(t => t.startsWith('azure/'));
+  assert.ok(azure.length > 0, 'Azure MCP namespaces are listed');
+  for (const t of azure) assert.match(t, /^azure\/[a-z_]+$/, 'one namespace per entry, no wildcard');
+  for (const ns of ['sreagent', 'foundry', 'foundryextensions', 'communication', 'resiliencyagent', 'documentation', 'eventgrid', 'extension_cli_generate']) assert.ok(!azure.includes(`azure/${ns}`), ns);
 });
