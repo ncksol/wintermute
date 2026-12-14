@@ -73,6 +73,7 @@ test('the orchestrator keeps nits out of fix rounds, holds the merge on an open 
   const helpers = section(text, 'Helper requests');
   for (const phrase of [
     '**Review questions.** A reviewer\'s `needs_input` report may carry review questions under `Blockers:` instead of a helper request',
+    'Route each new question at once, and tell the reviewer straight away who has it; a question that a later report repeats, for the same reviewed commit, keeps its route:',
     'goes to the unit\'s owner, as owned work. The owner answers with evidence, such as a file and lines, a test or a CI run, and changes no code for the question alone.',
     'Send its answer and evidence to the reviewer that raised the question, as a re-check of that answer only: it checks the evidence the answer cites, at the commit it reviewed.',
     'A product or policy decision goes to the user, as a question tagged with the unit (see "Talking to the user").',
@@ -80,6 +81,11 @@ test('the orchestrator keeps nits out of fix rounds, holds the merge on an open 
     'Record each question, its answer, who gave it and the commit SHA it applies to in the unit\'s `child_notes` row, or in `own_units` for your own unit.',
   ]) assert.ok(helpers.includes(phrase), phrase);
   assert.ok(review.includes('Record them in the unit\'s `child_notes` row, or in `own_units` for your own unit, and when the owner gets a fix job'), 'nits record for the own unit');
+});
+
+test('a reviewer waiting for the answer to its question is not silent, even after a notice of who has it', () => {
+  const idle = agent(ORCHESTRATOR).split('\n').find(l => l.startsWith('- When an active unit\'s child goes idle')) ?? '';
+  assert.ok(idle.includes('When you look for reports since your last message, skip a message that only said who has its question: until you send the answer, a reviewer whose last report is `needs_input` isn\'t silent.'));
 });
 
 test('a nit or other non-blocking panel finding in merged code is recorded, not sent as a fix PR', () => {

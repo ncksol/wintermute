@@ -157,6 +157,7 @@ test('a Project reviewer with an open question that could change a blocking find
   ]) assert.ok(findings.includes(phrase), `findings: ${phrase}`);
   for (const phrase of [
     '**Review questions.** A reviewer\'s `needs_input` report may carry review questions under `Blockers:` instead of a helper request',
+    'Route each new question at once, and tell the reviewer on its `assignment_id` who has it; a question that a later report repeats, for the same reviewed commit, keeps its route:',
     'goes to the unit\'s owner, as a new assignment. The owner answers with evidence',
     'Send its answer and evidence to the reviewer on its `assignment_id`, as a re-check of that answer only: it checks the evidence the answer cites, at the commit it reviewed.',
     'The reviewer settles each finding from the answer and reports on the same assignment: `needs_input` again while any of its questions is still open, and a handoff once all are settled.',
@@ -164,7 +165,7 @@ test('a Project reviewer with an open question that could change a blocking find
     'Record each question, its answer, who gave it and the commit it applies to in the unit\'s `child_notes` row.',
   ]) assert.ok(questions.includes(phrase), `routing: ${phrase}`);
   const checks = lines.find(l => l.startsWith('**Status checks.**')) ?? '';
-  assert.ok(checks.includes('Skip an assignment whose latest report is `needs_input`, such as a reviewer\'s routed question: that child is waiting for your reply, not the other way round.'), 'no nudge while a question is routed');
+  assert.ok(checks.includes('Skip an assignment while you still owe the answer to its latest `needs_input` report, such as a reviewer\'s routed question; a notice that says who has the question is not an answer. Once you have sent every answer it asked for, an idle child with no newer report gets this check as usual.'), 'no nudge only while an answer is owed');
   const rechecks = lines.find(l => l.startsWith('- **Re-checks**:')) ?? '';
   assert.ok(rechecks.startsWith('- **Re-checks**: a reviewer who re-checks new code reviews only the new diff'), 'diff-only rule is for new code');
   assert.ok(rechecks.includes('A reviewer who checks an owner\'s answer to its review question checks only the evidence the answer cites, at the commit it reviewed'), 'answer re-check');
