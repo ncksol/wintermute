@@ -225,5 +225,5 @@ test('the worker lists exactly the nine WorkIQ tools, no Azure MCP wildcard and 
   const azure = fields.tools.filter(t => t.startsWith('azure/'));
   assert.ok(azure.length > 0, 'Azure MCP namespaces are listed');
   for (const t of azure) assert.match(t, /^azure\/[a-z_]+$/, 'one namespace per entry, no wildcard');
-  for (const ns of ['sreagent', 'foundry', 'foundryextensions', 'communication', 'resiliencyagent', 'documentation', 'eventgrid']) assert.ok(!azure.includes(`azure/${ns}`), ns);
+  for (const ns of ['sreagent', 'foundry', 'foundryextensions', 'communication', 'resiliencyagent', 'documentation', 'eventgrid', 'extension_cli_generate']) assert.ok(!azure.includes(`azure/${ns}`), ns);
 });
