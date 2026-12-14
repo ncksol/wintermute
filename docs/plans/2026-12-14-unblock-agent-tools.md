@@ -218,7 +218,7 @@ git commit -m "feat(peon): add WorkIQ reads, Azure MCP, issue artifact tools and
 with
 
 ```text
-- In a `tools` list, name `grep`, `glob`, `web_fetch` and `web_search` directly, and don't rely on aliases: `web` now gives `web_search`, `search` matched nothing when last checked, and unknown names are dropped silently. Name an MCP tool `<server>/<tool>`, or `<server>/*` for all of a server's tools. A session's `session.tool_baseline` event in `~/.copilot/session-state/<id>/events.jsonl` lists the tools it got, with MCP tools as `<server>-<tool>`. A `tools` allowlist also caps the built-in sub-agents an agent starts (checked on Copilot CLI 1.0.95-3; not documented and may change).
+- In a `tools` list, name tools directly, such as `grep`, `glob`, `web_fetch` and `web_search`; unknown names are dropped silently. Aliases change between runtime versions: `web` now gives `web_search`, which is how `wintermute-peon` gets it, and `search` matched nothing when last checked. Name an MCP tool `<server>/<tool>`, or `<server>/*` for all of a server's tools. A session's `session.tool_baseline` event in `~/.copilot/session-state/<id>/events.jsonl` lists the tools it got, with MCP tools as `<server>-<tool>`. A `tools` allowlist also caps the built-in sub-agents an agent starts (checked on Copilot CLI 1.0.95-3; not documented and may change).
 ```
 
 - [ ] **Step 3: Commit**
