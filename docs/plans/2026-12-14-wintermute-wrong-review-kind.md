@@ -67,7 +67,7 @@ test('tasks state each unit\'s expected review kind, all or nothing, and the tas
     [{ ...units, critical_a: 'yes', security_a: 'no' }, 'a unit with no expectations'],
     [{ ...units, critical_a: 'yes', security_a: 'no', critical_b: 'no' }, 'one key of a unit'],
     [{ ...kinds(['no', 'no'], ['no', 'no']), critical_c: 'no' }, 'a key for no unit'],
-  ]) assert.throws(() => reviewKinds(bad), /^Error: Invalid task review-kind expectations/, why);
+  ]) assert.throws(() => reviewKinds(bad), /Invalid task review-kind expectations/, why);
 });
 ```
 
