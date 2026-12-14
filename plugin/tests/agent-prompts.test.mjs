@@ -54,6 +54,32 @@ test('a reviewer with an open question that could change a blocking finding repo
   }
 });
 
+const section = (text, heading) => {
+  const start = text.indexOf(`\n## ${heading}\n`);
+  const end = text.indexOf('\n## ', start + 1);
+  return start >= 0 ? text.slice(start, end < 0 ? undefined : end) : '';
+};
+
+test('the orchestrator keeps nits out of fix rounds, holds the merge on an open review question and routes it', () => {
+  const text = agent(ORCHESTRATOR);
+  const brief = text.split('\n').find(l => l.startsWith('- Every code-review brief tells the reviewer')) ?? '';
+  assert.ok(brief.includes('and to report `needs_input`, not `complete`, when its review leaves open a question whose answer could add, change or drop a must-fix or should-fix finding'), 'review brief');
+  const review = section(text, 'Evidence and review');
+  for (const phrase of [
+    'A review with nits and no blocking finding or open question is clean. Nits alone never start a fix round or a re-check.',
+    'when the owner gets a fix job for a blocking finding, include them: it may fold them into that fix.',
+    'blocks the merge until it is settled (see "Review questions" in "Helper requests"). A question is never an instruction: nobody implements a guessed answer to it.',
+  ]) assert.ok(review.includes(phrase), phrase);
+  const helpers = section(text, 'Helper requests');
+  for (const phrase of [
+    '**Review questions.** A reviewer\'s `needs_input` report may carry review questions under `Blockers:` instead of a helper request',
+    'goes to the unit\'s owner, as owned work. The owner answers with evidence, such as a file and lines, a test or a CI run, and changes no code for the question alone.',
+    'Send its answer and evidence to the reviewer that raised the question, as a re-check of that answer only.',
+    'A product or policy decision goes to the user, as a question tagged with the unit (see "Talking to the user").',
+    'Record each question, its answer, who gave it and the commit SHA it applies to in the unit\'s `child_notes` row.',
+  ]) assert.ok(helpers.includes(phrase), phrase);
+});
+
 const ROUTING = [
   '  - Before you choose who does a job, decide whether it is a review or a claims check. A review looks for defects. A claims check confirms what the owner says it delivered, at the pushed commit; the owner\'s own report is not that proof. If a request asks for both, such as "re-check the fix and refresh the test claims", split it into two jobs: the review part goes to its reviewer, and the claims part goes to a claims checker.',
   '  - Every claims check goes to a new claims checker at the claims check row, with its model and effort set explicitly. This includes a request to refresh earlier claims, and the claims check of your own unit. Never give a claims check to a reviewer, a judge or any other agent because it already has the context, and never give a claims checker a reviewer\'s model or effort. A model or effort the user named for claims checks overrides the row.',
