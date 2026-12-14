@@ -179,16 +179,18 @@ const CRITICAL_UNITS_112 = ['- **Critical units**: while you plan, mark a unit c
   '  - parses or validates outside input;', '  - touches security, authentication or secrets;',
   '  - handles money, rounding, dates or time zones;', '  - handles concurrency, ordering or retries;',
   '  - changes schemas, migrations or public interfaces;', '  - is a unit that other units build on.'];
+const CRITICAL_UNITS_END_112 = '  Record a one-line reason in the unit\'s `child_notes` row.';
 // Why the trial's retained core agent can't confirm what review_kind encodes: the 1.12.0 triggers and the Regular and
 // Critical review rows. Any reason leaves review_kind incomplete with no issues; empty when the agent confirms them.
 export function reviewKindDrift(source, coreAgent) {
   const text = verifiedAgent(source, coreAgent);
   if (!text) return ['Retained core agent is missing or not verified by its recorded checksum; review_kind needs its "Critical units" triggers'];
   const lines = text.split(/\r?\n/), at = lines.indexOf(CRITICAL_UNITS_112[0]);
-  // The list ends at the first line after a blank one that isn't another indented item.
-  const next = lines.slice(at + CRITICAL_UNITS_112.length).find(l => l.trim());
+  // The list ends as in 1.12.0: a blank line, then the paragraph that records the reason.
+  const end = at + CRITICAL_UNITS_112.length;
   const same = at !== -1 && lines.filter(l => l === CRITICAL_UNITS_112[0]).length === 1 &&
-    CRITICAL_UNITS_112.every((l, i) => lines[at + i] === l) && !/^\s+- /.test(next ?? '');
+    CRITICAL_UNITS_112.every((l, i) => lines[at + i] === l) && lines[end] === '' &&
+    (lines[end + 1] ?? '').startsWith(CRITICAL_UNITS_END_112);
   const reasons = same ? [] : ['The retained core agent\'s "Critical units" triggers differ from 1.12.0; review_kind needs an update'];
   // The recorded release names the rows to compare; the pins, which only model grading reads, don't matter here.
   const rules = recorded(source)?.models;

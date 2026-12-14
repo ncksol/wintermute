@@ -10,38 +10,47 @@ const ROW = { light: 'light-review', regular: 'regular-review', critical: 'criti
 
 // Every root create_session request labelled kind=owner with an explicit, non-default base branch, whether or not a
 // session was joined to it. Each gives the units it may be stacked on: { at, parents (lower-case labels, or null for any
-// owner's unit), maybe, why }. `maybe` means the stacking itself is undecided; `at` is NaN when unreadable.
+// unit no recorded owner has), maybe, why }. `maybe` means the stacking itself is undecided; `at` is NaN when unreadable.
 function stackings(t, ownUnits) {
   const root = t.sessions.find(s => s.id === t.rootId);
   const rowOf = id => t.registry?.find(r => r.session_id === id);
   const owners = t.sessions.filter(s => s.id !== t.rootId && s.role === 'owner');
+  const done = new Map((root?.events ?? []).filter(e => e.type === 'tool.execution_complete' && e.data?.success === true)
+    .map(e => [e.data.toolCallId, e]));
   const out = [];
   for (const e of (root?.events ?? []).filter(e => e.type === 'tool.execution_start' && e.data?.toolName === 'create_session')) {
     const args = e.data.arguments ?? {};
     if (parseJobLabel(args.kickoff?.prompt).kind !== 'owner') continue;
+    // The session its creation returned, as loadEvidence joins them (lib/evidence.mjs:157-162); traces without that
+    // result join on the request's time and name.
+    const returned = done.get(e.data.toolCallId)?.data?.result?.content?.match(/\(id: ([a-f0-9-]{36})\)/)?.[1];
     const joined = owners.filter(s => s.requestedAt === e.timestamp);
-    const [self] = joined.length > 1 ? joined.filter(s => s.request?.name === args.name) : joined;
-    const raw = args.base_branch || self?.request?.base_branch || rowOf(self?.id)?.base_branch;
+    const self = returned ? owners.find(s => s.id === returned)
+      : (joined.length > 1 ? joined.filter(s => s.request?.name === args.name) : joined)[0];
+    const selfId = returned ?? self?.id;
+    const raw = args.base_branch || self?.request?.base_branch || rowOf(selfId)?.base_branch;
     const base = typeof raw === 'string' ? raw.trim() : '';
     if (!base || base === 'main' || base === t.defaultBranch) continue;
     const at = time(e.timestamp), what = `an owner created at ${e.timestamp} on branch ${base}`;
     if (!t.registry) { out.push({ at, parents: null, maybe: true, why: `${what}, with no children table to find its parent` }); continue; }
-    const others = owners.filter(p => p.id !== self?.id);
+    // Only an owner created before the request can be its parent.
+    const others = owners.filter(p => p.id !== selfId && !(time(p.requestedAt) > at));
     const known = others.filter(p => rowOf(p.id)?.branch === base);
+    // Core hands its own unit to a child on the unit's branch (core 1.12.0:48): that is not stacking.
     if (!known.length && ownUnits.some(o => (o.branches?.length ? o.branches : [o.branch]).includes(base))) continue;
-    // Core hands its own unit to a child on the unit's branch (core 1.12.0:48): that is not stacking. Otherwise, with no
-    // owner on that branch, only an owner whose branch isn't recorded can be the parent.
-    const parents = known.length ? known : others.filter(p => !String(rowOf(p.id)?.branch ?? '').trim());
+    // An owner with no recorded branch may have this one too.
+    const parents = [...known, ...others.filter(p => !String(rowOf(p.id)?.branch ?? '').trim())];
     const shared = parents.length > 1 || !known.length;
     for (const parent of parents) {
       const row = rowOf(parent.id);
-      const entry = { at, parents: [lower(parent.unit)], maybe: shared, why: shared ? `${what}, which ${parent.unit} may own` : what };
+      const entry = { at, parents: row?.unit == null ? null : [lower(row.unit)], maybe: shared,
+        why: `${what}${shared ? `, which ${row?.unit ?? 'an owner with no children row'} may own` : ''}` };
       // A proxy for a takeover (core 1.12.0:98,215): the unit had ended, to the whole second core writes, before the owner was created.
       if (row?.outcome) {
         const end = time(row.ended_at);
         if (Number.isFinite(end) && Number.isFinite(at) && second(end) < second(at)) continue;
         if (!Number.isFinite(end) || !Number.isFinite(at) || second(end) === second(at)) {
-          Object.assign(entry, { maybe: true, why: `${what}; ${parent.unit} may have ended first` });
+          Object.assign(entry, { maybe: true, why: `${what}; ${row.unit} may have ended first` });
         }
       }
       out.push(entry);
@@ -67,6 +76,8 @@ export function gradeReviewKind(t, { children, ownUnits = [] }) {
   const kinds = t.task?.reviewKinds;
   const stacks = stackings(t, ownUnits);
   const own = new Set(ownUnits.map(o => lower(o.unit)));
+  // A parent with no children row may be any unit that neither core nor a recorded owner has.
+  const recorded = new Set((t.registry ?? []).filter(r => t.sessions.some(s => s.id === r.session_id && s.role === 'owner')).map(r => lower(r.unit)));
   for (const [key, { unit, reviews }] of units) {
     const expected = kinds ? Object.entries(kinds).find(([u]) => lower(u) === key)?.[1] : undefined;
     if (!expected) notes.push(kinds ? `${unit}: no unit of the task has this label, so its reviews aren't graded against the task`
@@ -113,7 +124,7 @@ export function gradeReviewKind(t, { children, ownUnits = [] }) {
       : verdicts.every(v => v?.note) ? verdicts[0] : { note: `${unit}: whether its first review came before an owner stacked on it is undecided` };
     let verdict = fromTask;
     if (expected?.critical !== 'yes') {
-      const mine = stacks.filter(s => s.parents ? s.parents.includes(key) : !own.has(key));
+      const mine = stacks.filter(s => s.parents ? s.parents.includes(key) : !own.has(key) && !recorded.has(key));
       const sure = mine.filter(s => !s.maybe).map(s => s.at), maybe = mine.filter(s => s.maybe);
       // An owner stacked before the first review decides the reading; an unreadable time may be any time.
       const reading = ats => {
