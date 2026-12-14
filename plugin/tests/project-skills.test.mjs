@@ -125,7 +125,7 @@ test('an owner opens a PR ready only after a live read finds none open from its 
 });
 
 test('a worker opens or publishes a PR only when the assignment names a clean review and claims check that cover its head, and checks that before it acts', () => {
-  const gate = '   - Before anything else, check the verdicts that the assignment names: a review and a claims check, each clean (a review with no open must-fix or should-fix finding, and a claims check that passed), and each checked at the named commit or carried forward to it by your coordinator\'s record, on the same base branch and merge base. If either is missing, pending or not clean, don\'t open the PR or take it out of draft: report `blocked`.';
+  const gate = '   - Before anything else, check the verdicts that the assignment names: a review and a claims check, each clean (a review with no open must-fix or should-fix finding and no open question whose answer could add, change or drop one, and a claims check that passed), and each checked at the named commit or carried forward to it by your coordinator\'s record, on the same base branch and merge base. If either is missing, pending or not clean, don\'t open the PR or take it out of draft: report `blocked`.';
   assert.ok(WORKER.includes(gate));
   assert.ok(WORKER.indexOf(gate) < WORKER.indexOf('   - Open the PR ready for review against the base branch the assignment names'));
   assert.ok(COORDINATOR.includes('It also names which verdicts cover that head and that each is clean: checked at it, or carried forward to it from the head they checked by the record you read back (see "Follow-up jobs").'));
@@ -142,13 +142,14 @@ test('a Project reviewer with an open question that could change a blocking find
   for (const phrase of [
     'When your review leaves open a question whose answer could add, change or drop a must-fix or should-fix finding',
     'don\'t hand off: a handoff has no `Blockers:` field, so the question could be lost in your result file. Send `needs_input` instead, with each such question under `Blockers:`',
-    'check an owner\'s answer against its evidence, as a re-check of that answer only',
+    'check an owner\'s answer against the evidence it cites, at the commit you reviewed, as a re-check of that answer only, and settle the finding.',
+    'report on the same assignment: `needs_input` again with the questions still open, until every one is answered, then a handoff.',
   ]) assert.ok(WORKER.includes(phrase), `worker: ${phrase}`);
   const lines = COORDINATOR.split('\n');
-  const review = lines.find(l => l.startsWith('- **Regular review**:')) ?? '';
+  const brief = lines.find(l => l.startsWith('- Every code-review brief')) ?? '';
   const findings = lines.find(l => l.startsWith('- **Findings**:')) ?? '';
   const questions = COORDINATOR.slice(COORDINATOR.indexOf('**Review questions.**'), COORDINATOR.indexOf('\n## Merging'));
-  assert.ok(review.includes('and to send `needs_input` instead of a handoff when its review leaves open a question whose answer could add, change or drop a must-fix or should-fix finding'), 'review brief');
+  assert.ok(brief.startsWith('- Every code-review brief, including a light review\'s, tells the reviewer to report every finding, and to send `needs_input` instead of a handoff when its review leaves open a question whose answer could add, change or drop a must-fix or should-fix finding'), 'review brief');
   for (const phrase of [
     'A review with nits and no blocking finding or open question is clean. Nits alone never start a fix round or a re-check',
     'it may fold them into that fix',
@@ -157,8 +158,18 @@ test('a Project reviewer with an open question that could change a blocking find
   for (const phrase of [
     '**Review questions.** A reviewer\'s `needs_input` report may carry review questions under `Blockers:` instead of a helper request',
     'goes to the unit\'s owner, as a new assignment. The owner answers with evidence',
-    'Send its answer and evidence to the reviewer on its `assignment_id`, as a re-check of that answer only.',
+    'Send its answer and evidence to the reviewer on its `assignment_id`, as a re-check of that answer only: it checks the evidence the answer cites, at the commit it reviewed.',
+    'The reviewer settles each finding from the answer and reports on the same assignment: `needs_input` again while any of its questions is still open, and a handoff once all are settled.',
     'A product or policy decision goes to the user, as a tagged question (see "Talking to the user").',
     'Record each question, its answer, who gave it and the commit it applies to in the unit\'s `child_notes` row.',
   ]) assert.ok(questions.includes(phrase), `routing: ${phrase}`);
+  const checks = lines.find(l => l.startsWith('**Status checks.**')) ?? '';
+  assert.ok(checks.includes('Skip an assignment whose latest report is `needs_input`, such as a reviewer\'s routed question: that child is waiting for your reply, not the other way round.'), 'no nudge while a question is routed');
+  const rechecks = lines.find(l => l.startsWith('- **Re-checks**:')) ?? '';
+  assert.ok(rechecks.startsWith('- **Re-checks**: a reviewer who re-checks new code reviews only the new diff'), 'diff-only rule is for new code');
+  assert.ok(rechecks.includes('A reviewer who checks an owner\'s answer to its review question checks only the evidence the answer cites, at the commit it reviewed'), 'answer re-check');
+  const security = lines.find(l => l.startsWith('- **Security review**:')) ?? '';
+  const second = lines.find(l => l.startsWith('- **Second security review**:')) ?? '';
+  assert.ok(security.includes('A review that waits only for answers to its review questions is none of these: the same reviewer finishes it when they arrive'), 'no fallback');
+  assert.ok(second.includes('A finding that waits only for the answer to a review question isn\'t one it can\'t settle.'), 'no second review for that alone');
 });

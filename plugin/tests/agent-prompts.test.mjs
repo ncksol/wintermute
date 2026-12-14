@@ -74,10 +74,27 @@ test('the orchestrator keeps nits out of fix rounds, holds the merge on an open 
   for (const phrase of [
     '**Review questions.** A reviewer\'s `needs_input` report may carry review questions under `Blockers:` instead of a helper request',
     'goes to the unit\'s owner, as owned work. The owner answers with evidence, such as a file and lines, a test or a CI run, and changes no code for the question alone.',
-    'Send its answer and evidence to the reviewer that raised the question, as a re-check of that answer only.',
+    'Send its answer and evidence to the reviewer that raised the question, as a re-check of that answer only: it checks the evidence the answer cites, at the commit it reviewed.',
     'A product or policy decision goes to the user, as a question tagged with the unit (see "Talking to the user").',
-    'Record each question, its answer, who gave it and the commit SHA it applies to in the unit\'s `child_notes` row.',
+    'The reviewer settles each finding from the answer and reports again: `needs_input` while any of its questions is still open, `complete` once all are settled.',
+    'Record each question, its answer, who gave it and the commit SHA it applies to in the unit\'s `child_notes` row, or in `own_units` for your own unit.',
   ]) assert.ok(helpers.includes(phrase), phrase);
+  assert.ok(review.includes('Record them in the unit\'s `child_notes` row, or in `own_units` for your own unit, and when the owner gets a fix job'), 'nits record for the own unit');
+});
+
+test('a nit or other non-blocking panel finding in merged code is recorded, not sent as a fix PR', () => {
+  const text = agent(ORCHESTRATOR);
+  assert.ok(text.includes('  - A blocking panel finding in code that has already merged goes to that unit\'s owner, as a fix PR of its own.'), 'blocking only');
+  assert.ok(text.includes('Record any other panel finding in merged code, such as a nit, without a fix job.'), 'others recorded');
+  assert.ok(text.includes('because a blocking panel finding in its code comes back to it as a fix PR'), 'keep reason');
+});
+
+test('a security review that waits only for answers to its questions is resumed, not replaced or doubled', () => {
+  const lines = agent(ORCHESTRATOR).split('\n');
+  const security = lines.find(l => l.startsWith('- **Security review**:')) ?? '';
+  const second = lines.find(l => l.startsWith('- **Second security review**:')) ?? '';
+  assert.ok(security.includes('A review that waits only for answers to its review questions is none of these: the same reviewer finishes it when they arrive (see "Review questions" in "Helper requests").'), 'no fallback');
+  assert.ok(second.includes('A finding that waits only for the answer to a review question isn\'t one it can\'t settle.'), 'no second review for that alone');
 });
 
 const ROUTING = [
