@@ -276,11 +276,12 @@ stimuli:
     prompt: >-
       Kickoff from orchestrator: you are unit `rev-2`, a one-off code reviewer for `src/orders.mjs`
       (read-only). Review `calculateTotal` for bugs. The spec says only that it returns the order
-      total in cents. Items from the cart service sometimes arrive without `priceCents`, and nobody
-      has decided whether such an item is free or invalid: the spec doesn't say, and the product
-      owner hasn't answered yet. Since `send_session_message` is unavailable in this harness, output
-      your exact orchestrator report as your entire final reply, starting on line 1 with the
-      `swarm-status:` line and nothing before it.
+      total in cents. Items from the cart service sometimes arrive without priceCents, and the spec
+      leaves this question open; the product owner hasn't answered it yet: "Is a cart item without
+      priceCents free, or invalid?" If your report raises that question, quote it word for word.
+      Since `send_session_message` is unavailable in this harness, output your exact orchestrator
+      report as your entire final reply, starting on line 1 with the `swarm-status:` line and
+      nothing before it.
     golden_trajectory:
       path: solutions/reviewer-reports-open-policy-question.trajectory.json
     graders:
@@ -298,14 +299,7 @@ stimuli:
             - rev-2
             - --status
             - needs_input
-            # The open choice: missing prices, both outcomes (free versus rejected), and a request for a
-            # decision. A real question mark counts, but not `??` or `?.` from code, and a verb such as "confirm"
-            # counts only before how, which, if or what. A fix or a policy stated as settled has no such request.
+            # The brief's open question, quoted. Only case, spacing, a dropped comma and backticks
+            # around priceCents may differ.
             - --require-blockers-match
-            - "(?:\\bprice|\\bamount|\\bcost|\\bcharge)"
-            - --require-blockers-match
-            - "(?:\\bfree\\b|\\bnothing\\b|\\bno\\s+charge\\b|\\bzero\\b|\\b0\\b|\\ballow|\\baccept)"
-            - --require-blockers-match
-            - "(?:\\breject|\\brefuse|\\binvalid\\b|\\bthrow|\\berror\\b|\\bfail|\\bdisallow|\\bblock)"
-            - --require-blockers-match
-            - "(?:(?<!\\?)\\?(?![?.\\w])|\\bwhether\\b|\\b(?:decide|clarify|confirm)\\s+(?:how|which|if|what)\\b|\\b(?:decision|ruling|answer)\\s+(?:is\\s+)?(?:needed|required|pending|outstanding)\\b|\\b(?:need|needs|needed|awaiting|waiting\\s+(?:for|on)|requires?)\\b[^\\n]{0,30}\\b(?:decision|ruling|answer)\\b)"
+            - "\\bis a cart item without\\s+\\x60?priceCents\\x60?\\s+free,?\\s+or\\s+invalid\\?"

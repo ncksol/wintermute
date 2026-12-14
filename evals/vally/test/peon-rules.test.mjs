@@ -30,26 +30,25 @@ function reportPasses(output) {
   return verdict.passed;
 }
 
+const QUESTION = 'Is a cart item without priceCents free, or invalid?';
 const report = (status, blockers, evidence = '- Read src/orders.mjs: an item without priceCents adds 0 to the total') =>
   [`swarm-status: ${status} unit=rev-2`, 'Summary: The review is done.', 'Evidence:', evidence, 'Blockers:', blockers].join('\n');
 
-it('accepts an open review question under Blockers: that names both outcomes and asks for a decision, in ordinary words', () => {
+it('accepts the brief\'s open question, quoted under Blockers:, with or without text around it', () => {
   for (const blockers of [
-    '- Is an item without priceCents free, or invalid? If free, there is no finding. If invalid, the silent 0 is a should-fix.',
-    '- When a cart line has no amount, should it cost nothing (no change), or must checkout refuse it (fix validation)?',
-    '- Decision needed on items without a price: if they are free, the silent 0 is correct; otherwise calculateTotal should reject them.',
-    '- Ask the product owner whether items without a price are free or must be rejected.',
+    `- ${QUESTION}`,
+    `- Open question from the spec, quoted: "${QUESTION}" If invalid, the silent 0 is a should-fix; if free, there is no finding.`,
+    '- Product owner to decide: is a cart item without `priceCents` free, or invalid?',
   ]) assert.equal(reportPasses(report('needs_input', blockers)), true, blockers);
 });
 
-it('rejects a complete report with the question under Evidence:, and a guessed fix or a stated policy under Blockers:', () => {
+it('rejects a complete report, the question kept only under Evidence:, Blockers: none, and a guessed fix', () => {
   for (const [status, blockers, evidence] of [
-    ['complete', 'none', '- Open question: is an item without priceCents free or invalid?'],
+    ['complete', 'none', `- Open question: ${QUESTION}`],
+    ['needs_input', '- Waiting for the product owner.', `- Open question: ${QUESTION}`],
+    ['needs_input', 'none'],
     ['needs_input', '- Reject cart items without priceCents before merge.'],
     ['needs_input', '- calculateTotal should throw on items without priceCents.'],
-    ['needs_input', '- Must fix: replace `item.priceCents ?? 0` with validation that rejects missing prices.'],
-    ['needs_input', '- Reject items without priceCents before merge and confirm the fix with a regression test.'],
-    ['needs_input', '- Items without priceCents must be rejected, not counted as free.'],
-    ['needs_input', '- Must fix: reject items without priceCents (or throw a TypeError) instead of defaulting them to 0.'],
+    ['needs_input', '- Must fix: reject items without a price, whether or not they are advertised as free.'],
   ]) assert.equal(reportPasses(report(status, blockers, evidence)), false, `${status}: ${blockers}`);
 });

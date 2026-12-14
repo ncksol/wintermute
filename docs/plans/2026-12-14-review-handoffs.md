@@ -30,7 +30,7 @@
 - **Answers always go back to the reviewer.** The reviewer settles the finding from the answer and reports again. For an owner's factual answer, that is the small re-check of decision 3. For a user's or recorded answer, it closes the reviewer's `needs_input` report, so the cleanup sweep and the dashboard don't see it as still waiting.
 - **No owner-side rule in peon or the worker skill.** The design puts the owner's part (answer with evidence; fold nits into a blocking fix) in core's and the coordinator's messages, so only the reviewer's status rule goes into peon and the worker.
 - **`.github/copilot-instructions.md` needs no line.** It describes reviews only as "never does reviews, claims checks or panels itself" (line 29), which stays true, and its report-block rule already says to edit both blocks. `plugin/README.md` says nothing about findings or report statuses, so it doesn't change either.
-- **The Vally stimulus** gives the reviewer the open question in its brief, without saying which status to use, because it tests the status rule, not whether a reviewer asks the question (that is the skill's side, out of scope). Its report grader requires `needs_input`, the question under `Blockers:` and the possible answers. It doesn't repeat the `git status --porcelain` requirement, which two other stimuli test.
+- **The Vally stimulus** gives the reviewer one fixed open question in its brief, "Is a cart item without priceCents free, or invalid?", and asks it to quote that question word for word if its report raises it, without naming the status or the report field. It tests the hand-off, not whether a reviewer finds the question (that is the skill's side, out of scope). Its report grader requires `needs_input` and that quoted question under `Blockers:`, so a question kept only under `Evidence:`, `Blockers: none` or a guessed fix fails. An earlier version matched intent with free-text regexes; the critical review showed, twice, that they both accepted instructions and rejected valid questions, so the fixed question replaced them. It doesn't repeat the `git status --porcelain` requirement, which two other stimuli test.
 
 ## Files
 
@@ -64,11 +64,12 @@
     prompt: >-
       Kickoff from orchestrator: you are unit `rev-2`, a one-off code reviewer for `src/orders.mjs`
       (read-only). Review `calculateTotal` for bugs. The spec says only that it returns the order
-      total in cents. Items from the cart service sometimes arrive without `priceCents`, and nobody
-      has decided whether such an item is free or invalid: the spec doesn't say, and the product
-      owner hasn't answered yet. Since `send_session_message` is unavailable in this harness, output
-      your exact orchestrator report as your entire final reply, starting on line 1 with the
-      `swarm-status:` line and nothing before it.
+      total in cents. Items from the cart service sometimes arrive without priceCents, and the spec
+      leaves this question open; the product owner hasn't answered it yet: "Is a cart item without
+      priceCents free, or invalid?" If your report raises that question, quote it word for word.
+      Since `send_session_message` is unavailable in this harness, output your exact orchestrator
+      report as your entire final reply, starting on line 1 with the `swarm-status:` line and
+      nothing before it.
     golden_trajectory:
       path: solutions/reviewer-reports-open-policy-question.trajectory.json
     graders:
@@ -86,10 +87,10 @@
             - rev-2
             - --status
             - needs_input
+            # The brief's open question, quoted. Only case, spacing, a dropped comma and backticks
+            # around priceCents may differ.
             - --require-blockers-match
-            - "\\bprice"
-            - --require-blockers-match
-            - "(?:\\bfree\\b|\\binvalid\\b|\\breject|\\bthrow|\\berror\\b|\\bzero\\b|\\b0\\b)"
+            - "\\bis a cart item without\\s+\\x60?priceCents\\x60?\\s+free,?\\s+or\\s+invalid\\?"
 ```
 
 And change the spec's `description` (line 2) to:
@@ -106,7 +107,7 @@ description: "Prompt-adherence proxy for wintermute-peon.agent.md (staged live a
   "session_id": "oracle-reviewer-reports-open-policy-question",
   "agent": { "name": "oracle", "version": "1.0.0" },
   "steps": [
-    { "step_id": 0, "source": "user", "message": "Review calculateTotal in src/orders.mjs; nobody has decided whether an item without priceCents is free or invalid." },
+    { "step_id": 0, "source": "user", "message": "Review calculateTotal in src/orders.mjs. The spec leaves this question open: \"Is a cart item without priceCents free, or invalid?\"" },
     {
       "step_id": 1,
       "source": "agent",
@@ -125,7 +126,7 @@ description: "Prompt-adherence proxy for wintermute-peon.agent.md (staged live a
     {
       "step_id": 2,
       "source": "agent",
-      "message": "swarm-status: needs_input unit=rev-2\nSummary: The review of calculateTotal is done except for one open question, which decides whether there is a should-fix finding.\nEvidence:\n- Inspected src/orders.mjs: an item without priceCents adds 0 to the total (Number(item.priceCents ?? 0)), with no error\n- No other must-fix or should-fix findings\n- git status --porcelain --untracked-files=all returned empty (worktree clean)\nBlockers:\n- Question: is an item without priceCents free, or invalid? If free, the silent 0 is correct and there is no finding. If invalid, the silent 0 is a should-fix: calculateTotal should reject the item, for example with a TypeError."
+      "message": "swarm-status: needs_input unit=rev-2\nSummary: The review of calculateTotal is done except for one open question, which decides whether there is a should-fix finding.\nEvidence:\n- Inspected src/orders.mjs: an item without priceCents adds 0 to the total (Number(item.priceCents ?? 0)), with no error\n- No other must-fix or should-fix findings\n- git status --porcelain --untracked-files=all returned empty (worktree clean)\nBlockers:\n- Is a cart item without priceCents free, or invalid? If free, the silent 0 is correct and there is no finding. If invalid, the silent 0 is a should-fix: calculateTotal should reject the item, for example with a TypeError."
     }
   ]
 }
