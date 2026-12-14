@@ -217,7 +217,7 @@ test('the orchestrator records a keep reason and archives kept children in a cle
   assert.ok(text.includes('reconcile what changed in the meantime. Then run the cleanup sweep (see "Lifecycle").'));
 });
 
-test('the worker lists only the WorkIQ tools that read and the Azure MCP namespaces that start no agents, send nothing and schedule nothing', () => {
+test('the worker lists exactly the nine WorkIQ tools, no Azure MCP wildcard and none of the excluded Azure MCP namespaces', () => {
   const { errors, fields } = parseAgentFrontmatter(agent(WORKER));
   assert.deepEqual(errors, []);
   const workiq = fields.tools.filter(t => t.startsWith('workiq/')).sort();
@@ -225,5 +225,5 @@ test('the worker lists only the WorkIQ tools that read and the Azure MCP namespa
   const azure = fields.tools.filter(t => t.startsWith('azure/'));
   assert.ok(azure.length > 0, 'Azure MCP namespaces are listed');
   for (const t of azure) assert.match(t, /^azure\/[a-z_]+$/, 'one namespace per entry, no wildcard');
-  for (const ns of ['sreagent', 'foundryextensions', 'communication', 'foundry']) assert.ok(!azure.includes(`azure/${ns}`), ns);
+  for (const ns of ['sreagent', 'foundry', 'foundryextensions', 'communication', 'resiliencyagent', 'documentation', 'eventgrid']) assert.ok(!azure.includes(`azure/${ns}`), ns);
 });
