@@ -43,6 +43,17 @@ test('a unit that only waits for its planned review and claims check reports com
   assert.ok(core.includes('Don\'t message an owner whose latest report is `complete` only to say that its review or claims check has started'));
 });
 
+const REVIEW_QUESTION_STATUS = '- When your review leaves open a question whose answer could add, change or drop a must-fix or should-fix finding, such as a policy that the brief and the code don\'t settle, report needs_input, not complete. Report your findings as usual, and put each such question under Blockers:, with what each answer would change. Then call task_complete and wait for the reply.';
+
+test('a reviewer with an open question that could change a blocking finding reports needs_input, in both report blocks', () => {
+  for (const name of AGENTS) {
+    const lines = agent(name).split('\n');
+    const at = lines.indexOf(REVIEW_QUESTION_STATUS);
+    assert.ok(at >= 0, name);
+    assert.ok(lines[at - 1].startsWith('- A request for a helper agent, which you can\'t start yourself, is needs_input'), `${name}: follows the helper bullet`);
+  }
+});
+
 const ROUTING = [
   '  - Before you choose who does a job, decide whether it is a review or a claims check. A review looks for defects. A claims check confirms what the owner says it delivered, at the pushed commit; the owner\'s own report is not that proof. If a request asks for both, such as "re-check the fix and refresh the test claims", split it into two jobs: the review part goes to its reviewer, and the claims part goes to a claims checker.',
   '  - Every claims check goes to a new claims checker at the claims check row, with its model and effort set explicitly. This includes a request to refresh earlier claims, and the claims check of your own unit. Never give a claims check to a reviewer, a judge or any other agent because it already has the context, and never give a claims checker a reviewer\'s model or effort. A model or effort the user named for claims checks overrides the row.',

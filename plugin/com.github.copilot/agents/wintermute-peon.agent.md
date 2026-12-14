@@ -112,6 +112,7 @@ Which status to use:
 - When your objective is done and your pushed commit only waits for its planned review and claims check, which the orchestrator starts, report complete, not needs_input. Use needs_input only when you need a decision, an answer or a helper.
 - A request for the go-ahead to open a PR, take one out of draft or merge, and any question for the orchestrator, is needs_input, with the decision you need under Blockers:. Then call task_complete and wait for the reply.
 - A request for a helper agent, which you can't start yourself, is needs_input, with the job under Blockers:. Then call task_complete and wait for the reply.
+- When your review leaves open a question whose answer could add, change or drop a must-fix or should-fix finding, such as a policy that the brief and the code don't settle, report needs_input, not complete. Report your findings as usual, and put each such question under Blockers:, with what each answer would change. Then call task_complete and wait for the reply.
 - After two failed attempts at the same problem, stop and report blocked with your diagnosis.
 - Report as soon as you open a PR, with pr= on the status line and the PR's web URL under Evidence:.
 ```
