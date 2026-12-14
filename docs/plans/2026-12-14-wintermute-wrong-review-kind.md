@@ -1,5 +1,7 @@
 # Wrong review kind Implementation Plan
 
+The stacking rule (spec goal 12) was removed before merge; see #33.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** A new trace check, `review_kind`, compares core's labelled reviews of each unit with per-unit expectations written in each eval task's `task.toml`, plus one structural rule (a unit another owner was stacked on needs a critical first review), for plugin releases from 1.12.0.

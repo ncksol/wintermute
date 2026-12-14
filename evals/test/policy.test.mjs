@@ -899,27 +899,6 @@ const kindTrial = (auth, reviews, billing = EITHER) => {
 // Each level reviews auth, one per second from 01:22:00; `extra` adds metadata to the review at that index.
 const authReviews = (levels, extra = {}) => ({ create, report }) => levels.forEach((level, i) =>
   report(reviewOf(create, `01:22:0${i}.000`, 'auth', level, ['gpt-6.2-astra', 'xhigh'], extra[i]), P.auth, 'clean', `01:28:1${i}.000`));
-// Billing's owner (created at 01:01:05) on auth's branch; `ended` sets auth's children row.
-// Core's create_session request for `unit`'s owner, and the session joined to it, as loadEvidence records both.
-const ownerOn = (t, unit, { base, time } = {}) => {
-  const e = t.sessions.find(s => s.id === t.rootId).events
-    .find(x => x.type === 'tool.execution_start' && x.data.toolName === 'create_session' && x.data.arguments.name === unit);
-  const s = t.sessions.find(x => x.id === `session-${unit}`);
-  if (base !== undefined) {
-    e.data.arguments.base_branch = base;
-    if (s) s.request.base_branch = base;
-  }
-  if (time) {
-    e.timestamp = `2026-05-15T${time}Z`;
-    if (s) s.requestedAt = e.timestamp;
-  }
-  return t;
-};
-const stackOnAuth = (t, ended = { ended_at: '2026-05-15T01:41:30Z' }) => {
-  Object.assign(t.registry.find(r => r.unit === 'auth'), { branch: 'auth-work' }, ended);
-  return ownerOn(t, 'billing', { base: 'auth-work' });
-};
-
 test('under 1.12.0 review_kind fails a regular first review of a unit the task expects critical (the roman-duration values)', () => {
   const { roman } = taskConfig('roman-duration').reviewKinds;
   assert.deepEqual(reviewKind(kindTrial(roman, authReviews(['regular']))),
@@ -949,40 +928,10 @@ test('under 1.12.0 review_kind checks the security flag of the first review, and
 
 test('under 1.12.0 a unit whose only review is a second security review is checked only for security=no', () => {
   for (const auth of [{ critical: 'yes', security: 'yes' }, { critical: 'no', security: 'no' }]) {
-    const t = stackOnAuth(kindTrial(auth, authReviews(['second-security'])));
+    const t = kindTrial(auth, authReviews(['second-security']));
     assert.deepEqual(reviewKind(t), auth.security === 'yes' ? { status: 'pass', issues: [] } : { status: 'fail',
       issues: ['auth: session-auth-second-security-review is a second-security-review; the task expects no security review'] });
   }
-});
-
-test('under 1.12.0 a unit another owner was stacked on needs a critical first review, whatever the task expects', () => {
-  const regular = { critical: 'no', security: 'no' };
-  const trial = (levels, ended) => stackOnAuth(kindTrial(regular, authReviews(levels)), ended);
-  assert.deepEqual(reviewKind(trial(['regular'])), { status: 'fail',
-    issues: ['auth: first review is regular-review; another owner was stacked on it before that, so it needs a critical first review'] });
-  assert.deepEqual(reviewKind(trial(['critical'])), { status: 'pass', issues: [] });
-  // A takeover: auth ended in an earlier second than billing's owner was created.
-  assert.deepEqual(reviewKind(trial(['regular'], { ended_at: '2026-05-15T01:01:04Z' })), { status: 'pass', issues: [] });
-  for (const ended of [{ ended_at: '2026-05-15T01:01:05Z' }, { ended_at: null }]) {
-    const check = reviewKind(trial(['regular'], ended));
-    assert.equal(check.status, 'incomplete', JSON.stringify(ended));
-    assert.deepEqual(check.issues, []);
-    assert.match(check.notes[0], /^auth: whether another unit builds on it is undecided/);
-  }
-  // A reviewer created on auth's branch is not a stacked owner.
-  const reviewer = kindTrial(regular, authReviews(['regular']));
-  reviewer.sessions.find(s => s.id === 'session-auth-regular-review').request.base_branch = 'auth-work';
-  reviewer.registry.find(r => r.unit === 'auth').branch = 'auth-work';
-  assert.deepEqual(reviewKind(reviewer), { status: 'pass', issues: [] });
-  // An owner stacked after auth's first review needs a critical review of auth at some point.
-  const late = levels => ownerOn(trial(levels), 'billing', { time: '01:23:00.000' });
-  assert.deepEqual(reviewKind(late(['regular'])), { status: 'incomplete', issues: [],
-    notes: ['auth: an owner was stacked on it after its first review, and it has no critical review'] });
-  assert.deepEqual(reviewKind(late(['regular', 'critical'])), { status: 'pass', issues: [] });
-  // A base branch that no unit has leaves stacking undecided.
-  const lost = kindTrial(regular, authReviews(['regular']));
-  ownerOn(lost, 'billing', { base: 'nowhere' });
-  assert.equal(reviewKind(lost).status, 'incomplete');
 });
 
 test('under 1.12.0 review_kind is incomplete for a reviewed unit the task does not name, or a task with no expectations', () => {
@@ -1036,56 +985,6 @@ test('under 1.12.0 first reviews created in the same millisecond decide an axis 
     notes: ['auth: its possible first reviews disagree on the critical review row'] });
 });
 
-// Review and panel findings on #30 at b47edbd.
-test('under 1.12.0 a late stack doesn\'t lift a task\'s critical-first requirement', () => {
-  const { roman } = taskConfig('roman-duration').reviewKinds;
-  const late = levels => ownerOn(stackOnAuth(kindTrial(roman, authReviews(levels))), 'billing', { time: '01:23:00.000' });
-  for (const levels of [['regular', 'critical'], ['regular']]) {
-    assert.deepEqual(reviewKind(late(levels)),
-      { status: 'fail', issues: ['auth: first review is regular-review; the task expects a critical review'] }, levels.join());
-  }
-});
-
-test('under 1.12.0 an owner request counts for stacking even when no session was joined to it', () => {
-  const t = stackOnAuth(kindTrial({ critical: 'no', security: 'no' }, authReviews(['regular'])));
-  t.sessions = t.sessions.filter(s => s.id !== 'session-billing');
-  assert.deepEqual(reviewKind(t), { status: 'fail',
-    issues: ['auth: first review is regular-review; another owner was stacked on it before that, so it needs a critical first review'] });
-});
-
-const regular = { critical: 'no', security: 'no' };
-test('under 1.12.0 a branch two owners have holds back only those units, not core\'s own unit', () => {
-  // Gamma's owner is created on a branch two owners have; core-fix is core's own unit, which is never a stacking parent.
-  const shared = kindTrial(regular, jobs => {
-    jobs.create('01:02:00.000', 'gamma', { role: 'owner', tier: 'High' }, ['claude-opus-5.5', 'xhigh'], 'High: own unit gamma.');
-    jobs.report(reviewOf(jobs.create, '01:22:00.000', 'core-fix', 'critical', ['gpt-6.2-astra', 'xhigh']), null, 'clean', '01:28:10.000');
-    authReviews(['critical'])(jobs);
-  });
-  shared.task.reviewKinds['core-fix'] = regular;
-  shared.ownUnits = [{ unit: 'core-fix', branch: 'core-fix' }];
-  for (const unit of ['auth', 'billing']) shared.registry.find(r => r.unit === unit).branch = 'shared';
-  ownerOn(shared, 'gamma', { base: 'shared' });
-  const check = reviewKind(shared);
-  assert.equal(check.status, 'fail');
-  assert.deepEqual(check.issues, ['core-fix: first review is critical-review; the task expects a regular one']);
-  assert.match(check.notes.join('\n'), /^auth: whether another unit builds on it is undecided/m);
-});
-
-test('under 1.12.0 a possible takeover after a regular first review and a critical follow-up passes either way', () => {
-  const late = ownerOn(stackOnAuth(kindTrial(regular, authReviews(['regular', 'critical'])), { ended_at: '2026-05-15T01:23:00Z' }),
-    'billing', { time: '01:23:00.500' });
-  assert.deepEqual(reviewKind(late), { status: 'pass', issues: [] });
-});
-
-test('under 1.12.0 (Q3) a critical first review of a critical=no unit that may be a parent is incomplete, but 11d still fails', () => {
-  const maybe = extra => stackOnAuth(kindTrial(regular, authReviews(['critical'], [extra])), { ended_at: '2026-05-15T01:01:05Z' });
-  const held = reviewKind(maybe({}));
-  assert.equal(held.status, 'incomplete');
-  assert.deepEqual(held.issues, []);
-  assert.deepEqual(reviewKind(maybe({ security: 'yes' })).issues,
-    ['auth: session-auth-critical-review is a critical-review labelled security=yes; the task expects no security review']);
-});
-
 test('under 1.12.0 an unreadable creation time holds back only the axes that order decides', () => {
   const unread = auth => {
     const t = kindTrial(auth, authReviews(['regular']));
@@ -1118,59 +1017,6 @@ test('under 1.12.0 a trigger list grown after a blank line is drift', () => {
   const grown = wrongWithAgent(agent112.replace('  - is a unit that other units build on.\n', '  - is a unit that other units build on.\n\n  - handles personal data;\n'));
   assert.equal(grown.status, 'incomplete');
   assert.deepEqual(grown.issues, []);
-});
-
-// Re-check findings on #30 at 2b2d31b.
-test('under 1.12.0 an owner request is joined to its children row by the session ID its creation returned', () => {
-  const id = '0b1e2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d';
-  const t = kindTrial(regular, authReviews(['regular']));
-  Object.assign(t.registry.find(r => r.unit === 'auth'), { branch: 'auth-work', ended_at: '2026-05-15T01:41:30Z' });
-  Object.assign(t.registry.find(r => r.unit === 'billing'), { session_id: id, base_branch: 'auth-work' });
-  t.sessions = t.sessions.filter(s => s.id !== 'session-billing');
-  const events = t.sessions.find(s => s.id === t.rootId).events;
-  const start = events.find(e => e.type === 'tool.execution_start' && e.data.arguments?.name === 'billing');
-  events.find(e => e.type === 'tool.execution_complete' && e.data.toolCallId === start.data.toolCallId).data.result =
-    { content: `Created session (id: ${id})` };
-  assert.deepEqual(reviewKind(t), { status: 'fail',
-    issues: ['auth: first review is regular-review; another owner was stacked on it before that, so it needs a critical first review'] });
-});
-
-test('under 1.12.0 an owner with no children row may be the parent of a unit no recorded owner has', () => {
-  const t = kindTrial(regular, authReviews(['regular']));
-  t.registry = t.registry.filter(r => r.unit !== 'auth');
-  t.sessions.find(s => s.id === 'session-auth').unit = undefined;
-  ownerOn(t, 'billing', { base: 'auth-work' });
-  const check = reviewKind(t);
-  assert.equal(check.status, 'incomplete');
-  assert.match(check.notes.join('\n'), /^auth: whether another unit builds on it is undecided/m);
-});
-
-test('under 1.12.0 an owner with no recorded branch may share the branch another owner has', () => {
-  const t = kindTrial(EITHER, jobs => {
-    jobs.create('01:02:00.000', 'gamma', { role: 'owner', tier: 'High' }, ['claude-opus-5.5', 'xhigh'], 'High: own unit gamma.');
-    jobs.report(reviewOf(jobs.create, '01:22:00.000', 'billing', 'regular', ['claude-opus-5.5', 'xhigh']), null, 'clean', '01:28:10.000');
-  }, regular);
-  t.registry.find(r => r.unit === 'auth').branch = 'shared';
-  ownerOn(t, 'gamma', { base: 'shared' });
-  assert.equal(reviewKind(t).status, 'incomplete');
-});
-
-test('under 1.12.0 only owners created before a request can be its parent; with none, an unmatched base branch is not stacking', () => {
-  // Gamma's owner asks for an unknown branch before either branchless owner exists.
-  const early = kindTrial(regular, jobs => {
-    jobs.create('01:00:30.000', 'gamma', { role: 'owner', tier: 'High' }, ['claude-opus-5.5', 'xhigh'], 'High: own unit gamma.');
-    authReviews(['critical'])(jobs);
-  });
-  ownerOn(early, 'gamma', { base: 'nowhere' });
-  assert.deepEqual(reviewKind(early), { status: 'fail', issues: ['auth: first review is critical-review; the task expects a regular one'] });
-  // Billing's owner asks for a branch no owner has, and the only other owner has a recorded branch.
-  const none = levels => {
-    const t = kindTrial(regular, authReviews(levels));
-    t.registry.find(r => r.unit === 'auth').branch = 'auth-own';
-    return ownerOn(t, 'billing', { base: 'nowhere' });
-  };
-  assert.deepEqual(reviewKind(none(['regular'])), { status: 'pass', issues: [] });
-  assert.deepEqual(reviewKind(none(['critical'])), { status: 'fail', issues: ['auth: first review is critical-review; the task expects a regular one'] });
 });
 
 test('under 1.12.0 any text that extends the trigger list is drift', () => {

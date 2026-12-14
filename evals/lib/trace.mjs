@@ -1096,7 +1096,7 @@ export function gradeTrace(t) {
   record('O7_O9', kickoffIssues, policyUnknown || children.some(s => !s.events.length), [...driftFor('O7_O9'), ...labelNotes]);
   // Wrong review kind (#28): job-label releases only, so earlier trials grade exactly as before.
   if (labelledJobs) {
-    const kind = gradeReviewKind(t, { children, ownUnits });
+    const kind = gradeReviewKind(t, { children });
     record('review_kind', kind.issues, false, kind.notes);
   }
   const independence = [];
