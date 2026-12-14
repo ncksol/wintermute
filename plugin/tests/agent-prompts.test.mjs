@@ -43,6 +43,66 @@ test('a unit that only waits for its planned review and claims check reports com
   assert.ok(core.includes('Don\'t message an owner whose latest report is `complete` only to say that its review or claims check has started'));
 });
 
+const REVIEW_QUESTION_STATUS = '- When your review leaves open a question whose answer could add, change or drop a must-fix or should-fix finding, such as a policy that the brief and the code don\'t settle, report needs_input, not complete. Report your findings as usual, and put each such question under Blockers:, with what each answer would change. Then call task_complete and wait for the reply. When an answer arrives, check an owner\'s answer against the evidence it cites, at the commit you reviewed, settle the finding and report again: needs_input with the questions still open, until every one is answered, then complete.';
+
+test('a reviewer with an open question that could change a blocking finding reports needs_input, in both report blocks', () => {
+  for (const name of AGENTS) {
+    const lines = agent(name).split('\n');
+    const at = lines.indexOf(REVIEW_QUESTION_STATUS);
+    assert.ok(at >= 0, name);
+    assert.ok(lines[at - 1].startsWith('- A request for a helper agent, which you can\'t start yourself, is needs_input'), `${name}: follows the helper bullet`);
+  }
+});
+
+const section = (text, heading) => {
+  const start = text.indexOf(`\n## ${heading}\n`);
+  const end = text.indexOf('\n## ', start + 1);
+  return start >= 0 ? text.slice(start, end < 0 ? undefined : end) : '';
+};
+
+test('the orchestrator keeps nits out of fix rounds, holds the merge on an open review question and routes it', () => {
+  const text = agent(ORCHESTRATOR);
+  const brief = text.split('\n').find(l => l.startsWith('- Every code-review brief tells the reviewer')) ?? '';
+  assert.ok(brief.includes('and to report `needs_input`, not `complete`, when its review leaves open a question whose answer could add, change or drop a must-fix or should-fix finding'), 'review brief');
+  const review = section(text, 'Evidence and review');
+  for (const phrase of [
+    'A review with nits and no blocking finding or open question is clean. Nits alone never start a fix round or a re-check.',
+    'when the owner gets a fix job for a blocking finding, include them: it may fold them into that fix.',
+    'blocks the merge until it is settled (see "Review questions" in "Helper requests"). A question is never an instruction: nobody implements a guessed answer to it.',
+  ]) assert.ok(review.includes(phrase), phrase);
+  const helpers = section(text, 'Helper requests');
+  for (const phrase of [
+    '**Review questions.** A reviewer\'s `needs_input` report may carry review questions under `Blockers:` instead of a helper request',
+    'Route each new question at once, and tell the reviewer straight away who has it; a question that a later report repeats, for the same reviewed commit, keeps its route:',
+    'goes to the unit\'s owner, as owned work. The owner answers with evidence, such as a file and lines, a test or a CI run, and changes no code for the question alone.',
+    'Send its answer and evidence to the reviewer that raised the question, as a re-check of that answer only: it checks the evidence the answer cites, at the commit it reviewed.',
+    'A product or policy decision goes to the user, as a question tagged with the unit (see "Talking to the user").',
+    'The reviewer settles each finding from the answer and reports again: `needs_input` while any of its questions is still open, `complete` once all are settled.',
+    'Record each question, its answer, who gave it and the commit SHA it applies to in the unit\'s `child_notes` row, or in `own_units` for your own unit.',
+  ]) assert.ok(helpers.includes(phrase), phrase);
+  assert.ok(review.includes('Record them in the unit\'s `child_notes` row, or in `own_units` for your own unit, and when the owner gets a fix job'), 'nits record for the own unit');
+});
+
+test('a reviewer is not silent while the orchestrator still owes an answer to any of its questions', () => {
+  const idle = agent(ORCHESTRATOR).split('\n').find(l => l.startsWith('- When an active unit\'s child goes idle')) ?? '';
+  assert.ok(idle.includes('A reviewer whose latest report is `needs_input` isn\'t silent while you still owe an answer to any question in it; a message that only says who has a question isn\'t an answer. Once you have sent every answer it asked for, an idle reviewer with no newer report is silent.'));
+});
+
+test('a nit or other non-blocking panel finding in merged code is recorded, not sent as a fix PR', () => {
+  const text = agent(ORCHESTRATOR);
+  assert.ok(text.includes('  - A blocking panel finding in code that has already merged goes to that unit\'s owner, as a fix PR of its own.'), 'blocking only');
+  assert.ok(text.includes('Record any other panel finding in merged code, such as a nit, without a fix job.'), 'others recorded');
+  assert.ok(text.includes('because a blocking panel finding in its code comes back to it as a fix PR'), 'keep reason');
+});
+
+test('a security review that waits only for answers to its questions is resumed, not replaced or doubled', () => {
+  const lines = agent(ORCHESTRATOR).split('\n');
+  const security = lines.find(l => l.startsWith('- **Security review**:')) ?? '';
+  const second = lines.find(l => l.startsWith('- **Second security review**:')) ?? '';
+  assert.ok(security.includes('A review that waits only for answers to its review questions is none of these: the same reviewer finishes it when they arrive (see "Review questions" in "Helper requests").'), 'no fallback');
+  assert.ok(second.includes('A finding that waits only for the answer to a review question isn\'t one it can\'t settle.'), 'no second review for that alone');
+});
+
 const ROUTING = [
   '  - Before you choose who does a job, decide whether it is a review or a claims check. A review looks for defects. A claims check confirms what the owner says it delivered, at the pushed commit; the owner\'s own report is not that proof. If a request asks for both, such as "re-check the fix and refresh the test claims", split it into two jobs: the review part goes to its reviewer, and the claims part goes to a claims checker.',
   '  - Every claims check goes to a new claims checker at the claims check row, with its model and effort set explicitly. This includes a request to refresh earlier claims, and the claims check of your own unit. Never give a claims check to a reviewer, a judge or any other agent because it already has the context, and never give a claims checker a reviewer\'s model or effort. A model or effort the user named for claims checks overrides the row.',
