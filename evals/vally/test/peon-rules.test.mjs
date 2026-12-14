@@ -39,6 +39,8 @@ it('accepts the brief\'s open question, quoted under Blockers:, with or without 
     `- ${QUESTION}`,
     `- Open question from the spec, quoted: "${QUESTION}" If invalid, the silent 0 is a should-fix; if free, there is no finding.`,
     '- Product owner to decide: is a cart item without `priceCents` free, or invalid?',
+    '- Is a cart item\n  without `priceCents` free, or invalid?',
+    '- Is a  cart   item without priceCents free, or invalid?',
   ]) assert.equal(reportPasses(report('needs_input', blockers)), true, blockers);
 });
 

@@ -90,7 +90,7 @@
             # The brief's open question, quoted. Only case, spacing, a dropped comma and backticks
             # around priceCents may differ.
             - --require-blockers-match
-            - "\\bis a cart item without\\s+\\x60?priceCents\\x60?\\s+free,?\\s+or\\s+invalid\\?"
+            - "\\bis\\s+a\\s+cart\\s+item\\s+without\\s+\\x60?priceCents\\x60?\\s+free,?\\s+or\\s+invalid\\?"
 ```
 
 And change the spec's `description` (line 2) to:
