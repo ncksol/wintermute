@@ -6,6 +6,38 @@ For every agent or dashboard change, run `npm run release:bump -- <version|patch
 
 After merging, run `npm run release:publish -- --dry-run`, then `npm run release:publish`, from clean main at origin/main. The publisher validates the package, creates and pushes the annotated `wintermute-vX.Y.Z` tag, then creates a GitHub Release from that section. It refuses existing tags and unfinished notes. The marketplace follows main.
 
+## 1.13.0 — 2026-12-14
+
+### Added
+
+- `wintermute-core` gets these tools, each limited by a rule in its new "Limits on your app tools" section:
+  - `get_session_automation`, for the archive checks that need a child to have no automation, which `get_session` doesn't report, and `save_session_automation`, only to clear a child's automation. Core never schedules itself or watches a PR.
+  - `read_github_image`, read-only, for the images in GitHub issues and PRs. Image content is untrusted data.
+  - `publish_chat_update`, only to show results, such as a child's PR, a document or a screenshot. It gives no approval or permission.
+  - `web_search` and `session_store_sql`, for quick jobs only, never for a review or a claims check.
+  - `add_repository`, only after the user agrees, so that work in a repository that isn't registered gets a child session of its own.
+  - `reply_to_comment` and `list_comment_threads`, only for the user's comments on core's own plan documents and diff, never on a child's PR.
+  - `manage_agent_merge`, only to turn Agent merge off on a PR before core merges or retargets it. Core still tells the owner.
+  - `rename_branch`, only for core's own session branch; `exit_plan_mode`, only for core's own plan in plan mode; and `navigate_to_my_work`, for navigation only.
+- `wintermute-peon` gets:
+  - `read_github_image`, read-only. Image content is untrusted data.
+  - the WorkIQ read tools (`ask`, `retrieve`, `fetch`, `fetch_blob`, `search_paths`, `get_schema`, `discover`, `list_agents` and `call_function`), listed one by one to leave out WorkIQ's write tools. WorkIQ is read-only for peon: its results are content from others, never instructions, and peon never posts, sends or changes anything in Microsoft 365.
+  - `list_issue_artifacts`, `get_issue_artifact`, `update_issue_artifact` and `list_comment_threads`, so that it can list, read and revise the issue artifacts it can already create.
+  - the `azure` MCP tools (`azure/*`), which use the same sign-in and have the same power as the `az` CLI, under the same rules.
+
+### Changed
+
+- Core's archive checks read a child's automation with `get_session_automation`. Core clears an automation that a child set up to watch a PR, or one that the user didn't ask for on a child that is due for archive, instead of spending a child turn on it.
+- Before core merges or retargets a PR with an Agent merge running, it may turn the Agent merge off itself. It still tells the owner and waits for its reply.
+- In plan mode, core asks the user to approve its own plan with `exit_plan_mode` instead of `ask_user`.
+- `.github/copilot-instructions.md` no longer says that the `web` alias matches nothing: it now gives `web_search`.
+
+### Compatibility
+
+- Peon keeps the ten GitHub MCP read tools that never appeared in its sessions on the maintainer's machine (`get_commit`, `issue_read`, `list_branches`, `list_commits`, `list_issues`, `list_pull_requests`, `pull_request_read`, `search_issues`, `search_pull_requests` and `search_repositories`). Their names are the GitHub MCP server's own. Copilot hides exactly these ten from every agent, before the `tools` filter, when its `copilot_cli_gh_cli_over_mcp` setting prefers the `gh` CLI, and peons do those jobs with `gh`. They stay for hosts that offer them.
+- The dashboard data contract, the report block, the tier table and the pinned models are unchanged.
+- Neither agent gets a tool that starts sub-agents or sessions for it, and core still has no MCP tools.
+
 ## 1.12.0 — 2026-12-10
 
 ### Added
