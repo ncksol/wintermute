@@ -298,10 +298,14 @@ stimuli:
             - rev-2
             - --status
             - needs_input
-            # The subject, in ordinary words.
+            # The open choice: missing prices, both outcomes (free versus rejected), and a request for a
+            # decision. A real question mark counts, but not `??` or `?.` from code, and a verb such as "confirm"
+            # counts only before how, which, if or what. A fix or a policy stated as settled has no such request.
             - --require-blockers-match
             - "(?:\\bprice|\\bamount|\\bcost|\\bcharge)"
-            # A request for a decision, or alternatives stated as conditions; a bare fix such as "Reject items
-            # without priceCents" is a guessed answer, not a question. No literal question mark is required.
             - --require-blockers-match
-            - "(?:\\?|\\b(?:decide|decided|decision|confirm|clarify|whether|question|answer|ruling)\\b|\\bshould\\s+(?:it|they|such|an?|the|this|that|items?|lines?|we)\\b|\\bif\\b.*\\b(?:if|otherwise|else)\\b|\\beither\\b.*\\bor\\b)"
+            - "(?:\\bfree\\b|\\bnothing\\b|\\bno\\s+charge\\b|\\bzero\\b|\\b0\\b|\\ballow|\\baccept)"
+            - --require-blockers-match
+            - "(?:\\breject|\\brefuse|\\binvalid\\b|\\bthrow|\\berror\\b|\\bfail|\\bdisallow|\\bblock)"
+            - --require-blockers-match
+            - "(?:(?<!\\?)\\?(?![?.\\w])|\\bwhether\\b|\\b(?:decide|clarify|confirm)\\s+(?:how|which|if|what)\\b|\\b(?:decision|ruling|answer)\\s+(?:is\\s+)?(?:needed|required|pending|outstanding)\\b|\\b(?:need|needs|needed|awaiting|waiting\\s+(?:for|on)|requires?)\\b[^\\n]{0,30}\\b(?:decision|ruling|answer)\\b)"
