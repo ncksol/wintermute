@@ -12,7 +12,7 @@
 
 ## Why
 
-The Mid row lists four models. Its "Use it for" cell says "Start with Opus at `medium` or Sol at `high`", and names Neon only "for a Google model". It doesn't say how to choose when several models fit a job. Public evidence supports an order by kind of job:
+The Mid row lists four models. Its "Use it for" cell says "Start with Opus at `medium` or Sol at `high`", and names Neon only "for a Google model". It says how to choose only between Sol and Opus. Public evidence supports an order by kind of job:
 
 - At the same effort, Neon scores above Opus: 6.65 Artificial Analysis Intelligence Index points higher at `medium` and 8.04 at `high`, at 0.78x and 1.08x Opus's cost per task ([AA Neon](https://artificialanalysis.ai/models/gemini-4-neon), [AA Opus](https://artificialanalysis.ai/models/claude-opus-5-5)). On [CursorBench](https://cursor.com/cursorbench), it is 7.7 and 9.2 points higher.
 - Sol costs much less: Neon costs 4.7x as much as Sol at `medium` and 6.6x at `high` ([AA Sol](https://artificialanalysis.ai/models/gpt-6-2-sol)). So Sol stays first when a test or another runnable check confirms the result.
@@ -73,7 +73,7 @@ Expected: 1.15.0 in the three version files, and a new `## 1.15.0 — 2026-12-18
 ```markdown
 ### Changed
 
-- The Mid row of the tier table now says which model to pick for an implementation job: Sol when tests, a reproducer or another runnable check confirm the result; Opus when the job depends on reading or refactoring a large existing codebase that tests cover poorly; and Neon for other implementation jobs. Neon now starts at `medium`, and moves to `high` for harder jobs, beside Sol and Opus, instead of being named only "for a Google model". Before, the row didn't say how to choose when several models fitted a job. The change is in `wintermute-core` and in its word-for-word copy in the `wintermute-project` skill. On public benchmarks (the Artificial Analysis Intelligence Index and CursorBench), Neon scores above Opus at the same effort, at 0.78x to 1.08x Opus's cost per task, and Sol costs far less than both.
+- The Mid row of the tier table now says which model to pick for an implementation job: Sol when tests, a reproducer or another runnable check confirm the result; Opus when the job depends on reading or refactoring a large existing codebase that tests cover poorly; and Neon for other implementation jobs. Neon, still at `medium` and at `high` for harder jobs, is now one of the starting choices beside Sol and Opus, instead of being named only "for a Google model". Before, the row said how to choose only between Sol and Opus. The change is in `wintermute-core` and in its word-for-word copy in the `wintermute-project` skill. At the same effort, Neon scores above Opus on the Artificial Analysis Intelligence Index and on CursorBench. On the Intelligence Index it costs 0.78x to 1.08x as much as Opus per task, and Sol costs far less than both.
 
 ### Compatibility
 
