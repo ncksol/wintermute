@@ -6,6 +6,16 @@ For every agent or dashboard change, run `npm run release:bump -- <version|patch
 
 After merging, run `npm run release:publish -- --dry-run`, then `npm run release:publish`, from clean main at origin/main. The publisher validates the package, creates and pushes the annotated `wintermute-vX.Y.Z` tag, then creates a GitHub Release from that section. It refuses existing tags and unfinished notes. The marketplace follows main.
 
+## 1.15.0 — 2026-12-18
+
+### Changed
+
+- The Mid row of the tier table now says which model to pick for an implementation job: Sol when tests, a reproducer or another runnable check confirm the result; Opus when the job depends on reading or refactoring a large existing codebase that tests cover poorly; and Neon for other implementation jobs. Neon now starts at `medium`, and moves to `high` for harder jobs, beside Sol and Opus, instead of being named only "for a Google model". Before, the row didn't say how to choose when several models fitted a job. The change is in `wintermute-core` and in its word-for-word copy in the `wintermute-project` skill. On public benchmarks (the Artificial Analysis Intelligence Index and CursorBench), Neon scores above Opus at the same effort, at 0.78x to 1.08x Opus's cost per task, and Sol costs far less than both.
+
+### Compatibility
+
+- Only the Mid row's "Use it for" cell changed. The "Model and effort" cells, the pinned models and the "Never use these:" list are unchanged, so the eval grader needs no new rule set: `evals/lib/policy.mjs` doesn't read that cell. The dashboard and report contracts are unchanged.
+
 ## 1.14.0 — 2026-12-14
 
 ### Added
